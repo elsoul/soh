@@ -1,0 +1,16 @@
+# Soh の既定ローカル言語モデル（Soh-LM v1）の公開配布マニフェスト。scripts/build-lm.sh が検証・取得する。タブ区切り。
+# 採用モデル: Soh-LM v1（37.4M パラメータ Q8_0 39.2 MB、Apache-2.0 蒸留重み + rinna/japanese-gpt2-xsmall MIT ベース）。
+# 教師モデル: llm-jp/llm-jp-4-8b-base (Apache-2.0) + tokyotech-llm/Qwen3-Swallow-8B-CPT-v0.2 (Apache-2.0)。
+# @source	<base URL>	<release tag>
+# @label	<compile_sohlm.py --label value>
+# @prebuilt	<asset filename>	<bytes>	<sha256>
+# <asset filename>	<bytes>	<sha256>	<use: data|notice>
+@source	https://github.com/elsoul/soh/releases/download	soh-lm-v1
+@label	soh-lm-v1-phase-b-s1b-ens
+@prebuilt	soh-lm-v1.sohlm	39195456	08d223ab76293daeac675edc154da9ffcbf8ad5b9ac51f77d6ef7bf4b3818972
+rinna-LICENSE	3726	848693f4ef0ca777ea0c7ae3efbdd72ca6382deac2c05f244391fd18a57b2d14	notice
+soh-lm-v1-NOTICE.txt	1102	e96de547a046ab1b7eda713ce93ce1d03279c90f30a3b1c608b5d967f06c47ea	notice
+config.json	845	97c629a9c8f141b1f384e819e6f9ab9f50be62fd50e8f8e64e6e5856aa49de15	data
+tokenizer_config.json	282	bea5023449df29f226cc37cd583f7317758256a343ac042dfa141d55fe57c464	data
+spiece.model	805634	b5cbdfa8aa7c54c8c5af85b78c309c54a5f2749a20468bf6f60eee007fe6fec1	data
+model.safetensors	149599592	7a057c7b39399e9ffb9387b76fc2fd525d903f048a8cb4edff438a90a46c3357	data

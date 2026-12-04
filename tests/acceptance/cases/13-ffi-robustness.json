@@ -1,0 +1,380 @@
+{
+  "schema": 2,
+  "suite": "ffi-robustness",
+  "title": "契約 5、6: NULL、未知の値、不正なスカラー値、範囲外の添字、検査の順序、OK 以外での出力のゼロ埋め、借用文字列の寿命、多数のセッション、同時利用",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面に由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 3 の契約）と include/soh_core.h から、製品コードを読まずに導出した。期待値は作成者が決め、JSON への書き出しにだけ補助スクリプトを使った。この JSON が正本である。",
+  "created": "2026-11-29",
+  "context": "なし。入力開始前の文脈、学習状態、作業範囲を使わない条件（文脈なし）。エンジンは soh_engine_new（組み込みの人工辞書）。",
+  "cases": [
+    {
+      "id": "FFI-NULL-SESSION",
+      "purpose": "セッションが NULL の呼び出しは常に SOH_STATUS_INVALID_ARGUMENT で、出力はゼロで埋まる",
+      "contract": ["6 エラー、panic、スレッド", "6 出力先やセッションが null なら常に SOH_STATUS_INVALID_ARGUMENT", "6 OK 以外を返すとき、null でない出力先はゼロで埋める"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "handle_key_null_session", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "commit_null_session", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "cancel_null_session", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "snapshot_null_session", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "select_null_session", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "choose_null_session", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "candidate_null_session", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "segment_null_session", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "set_mode_null_session", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "reconvert_null_session", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "session_new_null_engine", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "session_new_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "engine_new_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "engine_free_null"},
+        {"op": "ffi", "call": "session_free_null"}
+      ]
+    },
+    {
+      "id": "FFI-NULL-OUT-IDLE",
+      "purpose": "出力先が NULL の呼び出しは SOH_STATUS_INVALID_ARGUMENT で、IDLE の状態を変えない",
+      "contract": ["6 エラー、panic、スレッド", "6 出力先やセッションが null なら常に SOH_STATUS_INVALID_ARGUMENT", "6 状態を変えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "handle_key_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "commit_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "cancel_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "snapshot_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "select_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "choose_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "candidate_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "segment_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "set_mode_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "reconvert_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "handle_key_null_event", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "IDLE", "unchanged": true}}
+      ],
+      "final": {"A": {"committed": "", "state": "IDLE"}}
+    },
+    {
+      "id": "FFI-NULL-OUT-COMPOSING",
+      "purpose": "出力先が NULL の呼び出しは SOH_STATUS_INVALID_ARGUMENT で、COMPOSING の状態を変えない",
+      "contract": ["6 エラー、panic、スレッド", "6 出力先やセッションが null なら常に SOH_STATUS_INVALID_ARGUMENT", "6 状態を変えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan"},
+        {"op": "ffi", "call": "handle_key_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "commit_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "cancel_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "snapshot_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "select_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "choose_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "candidate_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "segment_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "set_mode_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "reconvert_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "handle_key_null_event", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "COMPOSING", "unchanged": true}}
+      ],
+      "final": {"A": {"committed": "", "state": "COMPOSING"}}
+    },
+    {
+      "id": "FFI-NULL-OUT-CONVERTING",
+      "purpose": "出力先が NULL の呼び出しは SOH_STATUS_INVALID_ARGUMENT で、CONVERTING の状態を変えない",
+      "contract": ["6 エラー、panic、スレッド", "6 出力先やセッションが null なら常に SOH_STATUS_INVALID_ARGUMENT", "6 状態を変えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "right"},
+        {"op": "key", "kind": "space"},
+        {"op": "ffi", "call": "handle_key_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "commit_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "cancel_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "snapshot_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "select_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "choose_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "candidate_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "segment_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "set_mode_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "reconvert_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "handle_key_null_event", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "CONVERTING", "unchanged": true}}
+      ],
+      "final": {"A": {"committed": "", "state": "CONVERTING"}}
+    },
+    {
+      "id": "FFI-UNKNOWN-KEY-KIND-IDLE",
+      "purpose": "未知のキー種別は SOH_STATUS_INVALID_ARGUMENT で、IDLE の状態を変えない",
+      "contract": ["6 エラー、panic、スレッド", "6 未知のキー種別…は SOH_STATUS_INVALID_ARGUMENT で、状態を変えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "raw_key", "kind": 0, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 14, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 100, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 254, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 256, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 65535, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 4294967295, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "IDLE", "unchanged": true}}
+      ],
+      "final": {"A": {"committed": "", "state": "IDLE"}}
+    },
+    {
+      "id": "FFI-UNKNOWN-KEY-KIND-COMPOSING",
+      "purpose": "未知のキー種別は SOH_STATUS_INVALID_ARGUMENT で、COMPOSING の状態を変えない",
+      "contract": ["6 エラー、panic、スレッド", "6 未知のキー種別…は SOH_STATUS_INVALID_ARGUMENT で、状態を変えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan"},
+        {"op": "ffi", "call": "raw_key", "kind": 0, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 14, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 100, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 254, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 256, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 65535, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 4294967295, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "COMPOSING", "unchanged": true}}
+      ],
+      "final": {"A": {"committed": "", "state": "COMPOSING"}}
+    },
+    {
+      "id": "FFI-UNKNOWN-KEY-KIND-CONVERTING",
+      "purpose": "未知のキー種別は SOH_STATUS_INVALID_ARGUMENT で、CONVERTING の状態を変えない",
+      "contract": ["6 エラー、panic、スレッド", "6 未知のキー種別…は SOH_STATUS_INVALID_ARGUMENT で、状態を変えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "space"},
+        {"op": "ffi", "call": "raw_key", "kind": 0, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 14, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 100, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 254, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 256, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 65535, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 4294967295, "codepoint": 97, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "CONVERTING", "unchanged": true}}
+      ],
+      "final": {"A": {"committed": "", "state": "CONVERTING"}}
+    },
+    {
+      "id": "FFI-INVALID-SCALAR-IDLE",
+      "purpose": "文字キーの不正なスカラー値は SOH_STATUS_INVALID_ARGUMENT で、IDLE の状態を変えない",
+      "contract": ["6 エラー、panic、スレッド", "6 不正なスカラー値は SOH_STATUS_INVALID_ARGUMENT で、状態を変えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 55296, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 56319, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 56320, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 57343, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 1114112, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 2147483647, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 4294967295, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "IDLE", "unchanged": true}}
+      ],
+      "final": {"A": {"committed": "", "state": "IDLE"}}
+    },
+    {
+      "id": "FFI-INVALID-SCALAR-COMPOSING",
+      "purpose": "文字キーの不正なスカラー値は SOH_STATUS_INVALID_ARGUMENT で、COMPOSING の状態を変えない",
+      "contract": ["6 エラー、panic、スレッド", "6 不正なスカラー値は SOH_STATUS_INVALID_ARGUMENT で、状態を変えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan"},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 55296, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 56319, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 56320, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 57343, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 1114112, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 2147483647, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 4294967295, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "COMPOSING", "unchanged": true}}
+      ],
+      "final": {"A": {"committed": "", "state": "COMPOSING"}}
+    },
+    {
+      "id": "FFI-INVALID-SCALAR-CONVERTING",
+      "purpose": "文字キーの不正なスカラー値は SOH_STATUS_INVALID_ARGUMENT で、CONVERTING の状態を変えない",
+      "contract": ["6 エラー、panic、スレッド", "6 不正なスカラー値は SOH_STATUS_INVALID_ARGUMENT で、状態を変えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 55296, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 56319, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 56320, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 57343, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 1114112, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 2147483647, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 4294967295, "modifiers": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "CONVERTING", "unchanged": true}}
+      ],
+      "final": {"A": {"committed": "", "state": "CONVERTING"}}
+    },
+    {
+      "id": "FFI-INVALID-WITH-MODIFIERS",
+      "purpose": "未知のキー種別や不正なスカラー値は、修飾キーが付いていても SOH_STATUS_INVALID_ARGUMENT。未確定文字列は確定されない",
+      "contract": ["6 エラー、panic、スレッド", "6 未知のキー種別や不正なスカラー値は、修飾キーが付いていても SOH_STATUS_INVALID_ARGUMENT"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan"},
+        {"op": "ffi", "call": "raw_key", "kind": 0, "codepoint": 97, "modifiers": 2, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 300, "codepoint": 0, "modifiers": 8, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 55296, "modifiers": 2, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 1114112, "modifiers": 4, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 4294967295, "modifiers": 10, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_key", "kind": 14, "codepoint": 104, "modifiers": 2, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "COMPOSING", "preedit": "かn", "unchanged": true}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かん"}}
+      ],
+      "final": {"A": {"committed": "かん", "client": "かん"}}
+    },
+    {
+      "id": "FFI-NONCHAR-KIND-IGNORES-BAD-CODEPOINT",
+      "purpose": "文字キー以外の種別では codepoint を見ないので、不正な値が入っていても OK",
+      "contract": ["4.1 SOH_KEY_CHAR 以外での codepoint は無視する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan"},
+        {"op": "ffi", "call": "raw_key", "kind": 7, "codepoint": 55296, "modifiers": 0, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "preedit": "かん", "caret_utf16": 1}},
+        {"op": "ffi", "call": "raw_key", "kind": 3, "codepoint": 4294967295, "modifiers": 0, "expect": {"status": "OK", "handled": 1, "state": "IDLE", "commit": "かん"}}
+      ],
+      "final": {"A": {"committed": "かん"}}
+    },
+    {
+      "id": "FFI-ODD-CHARACTERS",
+      "purpose": "妥当なスカラー値で制御文字でないものは、非文字、結合文字、ゼロ幅の文字、私用領域も含めて文字として扱い OK を返す",
+      "contract": ["6 エラー、panic、スレッド", "6 妥当なスカラー値で制御文字でないものは、非文字、結合文字、ゼロ幅の文字、私用領域も含めて、コアは文字として扱い OK を返す"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "char", "codepoint": 65534, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "codepoint": 65535, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "codepoint": 769, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "codepoint": 8203, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "codepoint": 8205, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "codepoint": 57344, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "codepoint": 63743, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "codepoint": 65279, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "codepoint": 1114111, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "codepoint": 127995, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "codepoint": 160, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "codepoint": 12288, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "enter", "expect": {"state": "IDLE"}},
+        {"op": "key", "kind": "char", "codepoint": 8203, "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE"}},
+        {"op": "key", "kind": "char", "codepoint": 65534, "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE"}}
+      ],
+      "final": {"A": {"state": "IDLE"}}
+    },
+    {
+      "id": "FFI-INDEX-OUT-OF-RANGE",
+      "purpose": "範囲外の添字は SOH_STATUS_INVALID_ARGUMENT で、状態を変えない",
+      "contract": ["6 エラー、panic、スレッド", "6 範囲外の添字は SOH_STATUS_INVALID_ARGUMENT で、状態を変えない", "include/soh_core.h soh_session_candidate、soh_session_segment"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "candidate", "index": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "segment", "index": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "candidate", "index": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "key", "kind": "space"},
+        {"op": "candidate", "index": 0, "expect": {"status": "OK"}},
+        {"op": "candidate", "index": "last", "expect": {"status": "OK"}},
+        {"op": "candidate", "index": "count", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "candidate", "index": "max", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "segment", "index": 1, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "segment", "index": "max", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "CONVERTING", "preedit": "漢字", "unchanged": true}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    },
+    {
+      "id": "FFI-BORROWED-TEXT-STAYS-VALID",
+      "purpose": "借用した文字列は、soh_session_candidate、soh_session_segment、soh_session_snapshot を呼んだ後も有効",
+      "contract": ["5 SohStr が指すメモリは…同じセッションに対する次の呼び出し（soh_session_candidate、soh_session_segment、soh_session_snapshot を除く）まで有効"],
+      "basis": "explicit",
+      "note": "AddressSanitizer 付きの実行（SOH_ACCEPTANCE_SANITIZE=address）では、解放済みのメモリを読んだ場合に検出される。",
+      "steps": [
+        {"op": "ffi", "call": "borrow_check", "kind": 1, "codepoint": 107, "modifiers": 0},
+        {"op": "type", "text": "anji"},
+        {"op": "ffi", "call": "borrow_check", "kind": 2, "codepoint": 0, "modifiers": 0},
+        {"op": "ffi", "call": "borrow_check", "kind": 2, "codepoint": 0, "modifiers": 0},
+        {"op": "ffi", "call": "borrow_check", "kind": 3, "codepoint": 0, "modifiers": 0},
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "ffi", "call": "borrow_check", "kind": 2, "codepoint": 0, "modifiers": 0},
+        {"op": "ffi", "call": "borrow_check", "kind": 8, "codepoint": 0, "modifiers": 0},
+        {"op": "ffi", "call": "borrow_check", "kind": 10, "codepoint": 0, "modifiers": 0},
+        {"op": "ffi", "call": "borrow_check", "kind": 7, "codepoint": 0, "modifiers": 1},
+        {"op": "ffi", "call": "borrow_check", "kind": 1, "codepoint": 97, "modifiers": 0}
+      ],
+      "final": {"A": {"state": "COMPOSING", "preedit": "あ"}}
+    },
+    {
+      "id": "FFI-MANY-SESSIONS",
+      "purpose": "1000 個のセッションを同時に持ち、交互に操作しても混ざらない",
+      "contract": ["3 ホストの入力コンテキスト一つにつき、コアのセッションを一つ作る", "6 異なるセッションは別スレッドで同時に使える"],
+      "basis": "robustness",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "ffi", "call": "many_sessions", "count": 1000}
+      ]
+    },
+    {
+      "id": "FFI-ENGINE-CHURN",
+      "purpose": "エンジンとセッションの作成と解放を 1000 回繰り返しても、エンジン解放後のセッションが使える",
+      "contract": ["3 エンジンを先に解放しても、作成済みのセッションは有効である"],
+      "basis": "robustness",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "ffi", "call": "engine_churn", "count": 1000}
+      ]
+    },
+    {
+      "id": "FFI-CONCURRENT-SESSIONS",
+      "purpose": "8 スレッドが別々のセッションで同時に変換と確定を繰り返しても、結果が期待どおり",
+      "contract": ["6 異なるセッションは別スレッドで同時に使える。エンジンは作成後に変化しない", "4.4 必須人工例"],
+      "basis": "robustness",
+      "note": "明らかな破綻がないことの確認で、スレッド安全性の証明ではない。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "ffi", "call": "concurrent", "threads": 8, "iterations": 200}
+      ]
+    },
+    {
+      "id": "FFI-LONG-INPUT",
+      "purpose": "長い入力（2000 打鍵）でも、未確定文字列と確定が欠けない",
+      "contract": ["4.3 打鍵を捨てない", "5 preedit_len_utf16"],
+      "basis": "robustness",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "type", "text": "ka", "repeat": 1000, "expect": {"preedit_len_utf16": 1000, "caret_utf16": 1000, "state": "COMPOSING"}},
+        {"op": "key", "kind": "home", "expect": {"caret_utf16": 0}},
+        {"op": "type", "text": "sa", "expect": {"preedit_len_utf16": 1001, "caret_utf16": 1}},
+        {"op": "key", "kind": "end", "expect": {"caret_utf16": 1001}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "さかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかか", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "さかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかかか"}}
+    },
+    {
+      "id": "FFI-LONG-CONVERSION",
+      "purpose": "長い読み（300 単位と 200 単位）を変換しても、常時検査を満たし、読みへ戻れる",
+      "contract": ["4.5 文節", "4.5 読みが 256 単位を超えるとき"],
+      "basis": "robustness",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "type", "text": "nihongo", "repeat": 40},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING"}},
+        {"op": "key", "kind": "end"},
+        {"op": "key", "kind": "home"},
+        {"op": "key", "kind": "right"},
+        {"op": "key", "kind": "right", "mods": ["shift"]},
+        {"op": "key", "kind": "left", "mods": ["shift"]},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "escape", "expect": {"state": "COMPOSING", "preedit": "にほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんごにほんご", "caret_utf16": 160}},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "enter", "expect": {"state": "IDLE"}},
+        {"op": "type", "text": "kanji", "repeat": 100},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "segment_count": 1}},
+        {"op": "key", "kind": "escape", "expect": {"preedit": "かんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじかんじ"}},
+        {"op": "cancel"}
+      ],
+      "final": {"A": {"state": "IDLE"}}
+    }
+  ]
+}

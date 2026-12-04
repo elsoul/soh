@@ -1,0 +1,721 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-OKURI-001",
+      "tier": "required",
+      "tags": ["送り仮名", "短文"],
+      "keys": "kyouhaharedesu",
+      "reading": "きょうははれです",
+      "segments": [
+        { "reading": "きょうは", "accept": ["今日は"] },
+        { "reading": "はれです", "accept": ["晴れです"] }
+      ],
+      "accept": ["今日は晴れです"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-002",
+      "tier": "required",
+      "tags": ["送り仮名", "短文"],
+      "keys": "hanashiwosuru",
+      "reading": "はなしをする",
+      "segments": [
+        { "reading": "はなしを", "accept": ["話を"] },
+        { "reading": "する", "accept": ["する"] }
+      ],
+      "accept": ["話をする"],
+      "require": "top1",
+      "note": "名詞の「話」には送り仮名を付けない。"
+    },
+    {
+      "id": "BS-OKURI-003",
+      "tier": "required",
+      "tags": ["送り仮名", "短文"],
+      "keys": "tatemononihairu",
+      "reading": "たてものにはいる",
+      "segments": [
+        { "reading": "たてものに", "accept": ["建物に"] },
+        { "reading": "はいる", "accept": ["入る"] }
+      ],
+      "accept": ["建物に入る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-004",
+      "tier": "required",
+      "tags": ["活用", "送り仮名", "形容詞", "短文"],
+      "keys": "akaruiheya",
+      "reading": "あかるいへや",
+      "segments": [
+        { "reading": "あかるい", "accept": ["明るい"] },
+        { "reading": "へや", "accept": ["部屋"] }
+      ],
+      "accept": ["明るい部屋"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-005",
+      "tier": "measured",
+      "tags": ["活用", "送り仮名", "形容詞", "短文"],
+      "keys": "hitogasukunai",
+      "reading": "ひとがすくない",
+      "segments": [
+        { "reading": "ひとが", "accept": ["人が"] },
+        { "reading": "すくない", "accept": ["少ない"] }
+      ],
+      "accept": ["人が少ない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-006",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "shikenwookonau",
+      "reading": "しけんをおこなう",
+      "segments": [
+        { "reading": "しけんを", "accept": ["試験を"] },
+        { "reading": "おこなう", "accept": ["行う", "行なう"] }
+      ],
+      "accept": ["試験を行う", "試験を行なう"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 行う／行なう。"
+    },
+    {
+      "id": "BS-OKURI-007",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "kimochiwoarawasu",
+      "reading": "きもちをあらわす",
+      "segments": [
+        { "reading": "きもちを", "accept": ["気持ちを"] },
+        { "reading": "あらわす", "accept": ["表す", "表わす"] }
+      ],
+      "accept": ["気持ちを表す", "気持ちを表わす"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 表す／表わす。"
+    },
+    {
+      "id": "BS-OKURI-008",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "jugyougaowaru",
+      "reading": "じゅぎょうがおわる",
+      "segments": [
+        { "reading": "じゅぎょうが", "accept": ["授業が"] },
+        { "reading": "おわる", "accept": ["終わる", "終る"] }
+      ],
+      "accept": ["授業が終わる", "授業が終る"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 終わる／終る。"
+    },
+    {
+      "id": "BS-OKURI-009",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "kisetsugakawaru",
+      "reading": "きせつがかわる",
+      "segments": [
+        { "reading": "きせつが", "accept": ["季節が"] },
+        { "reading": "かわる", "accept": ["変わる", "変る"] }
+      ],
+      "accept": ["季節が変わる", "季節が変る"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 変わる／変る。"
+    },
+    {
+      "id": "BS-OKURI-010",
+      "tier": "measured",
+      "tags": ["活用", "送り仮名", "形容詞", "同音異義語", "カタカナ語", "短文"],
+      "keys": "atatakaisu-pu",
+      "reading": "あたたかいすーぷ",
+      "segments": [
+        { "reading": "あたたかい", "accept": ["温かい"] },
+        { "reading": "すーぷ", "accept": ["スープ"] }
+      ],
+      "accept": ["温かいスープ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-011",
+      "tier": "measured",
+      "tags": ["活用", "送り仮名", "形容詞", "同音異義語", "短文"],
+      "keys": "atatakaihi",
+      "reading": "あたたかいひ",
+      "segments": [
+        { "reading": "あたたかい", "accept": ["暖かい"] },
+        { "reading": "ひ", "accept": ["日"] }
+      ],
+      "accept": ["暖かい日"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-012",
+      "tier": "measured",
+      "tags": ["送り仮名", "文節"],
+      "keys": "uketsukedenamaewokaku",
+      "reading": "うけつけでなまえをかく",
+      "segments": [
+        { "reading": "うけつけで", "accept": ["受付で", "受け付けで"] },
+        { "reading": "なまえを", "accept": ["名前を"] },
+        { "reading": "かく", "accept": ["書く"] }
+      ],
+      "accept": ["受付で名前を書く", "受け付けで名前を書く"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 受付で／受け付けで。"
+    },
+    {
+      "id": "BS-OKURI-013",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "moushikomiwouketsukeru",
+      "reading": "もうしこみをうけつける",
+      "segments": [
+        { "reading": "もうしこみを", "accept": ["申し込みを", "申込みを", "申込を"] },
+        { "reading": "うけつける", "accept": ["受け付ける", "受付ける"] }
+      ],
+      "accept": [
+        "申し込みを受け付ける",
+        "申し込みを受付ける",
+        "申込みを受け付ける",
+        "申込みを受付ける",
+        "申込を受け付ける",
+        "申込を受付ける"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 申し込みを／申込みを／申込を、受け付ける／受付ける。"
+    },
+    {
+      "id": "BS-OKURI-014",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "uchiawasewosuru",
+      "reading": "うちあわせをする",
+      "segments": [
+        { "reading": "うちあわせを", "accept": ["打ち合わせを", "打合せを", "打ち合せを"] },
+        { "reading": "する", "accept": ["する"] }
+      ],
+      "accept": [
+        "打ち合わせをする",
+        "打合せをする",
+        "打ち合せをする"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 打ち合わせを／打合せを／打ち合せを。"
+    },
+    {
+      "id": "BS-OKURI-015",
+      "tier": "measured",
+      "tags": ["送り仮名", "文節"],
+      "keys": "tsukuenohikidashiwoakeru",
+      "reading": "つくえのひきだしをあける",
+      "segments": [
+        { "reading": "つくえの", "accept": ["机の"] },
+        { "reading": "ひきだしを", "accept": ["引き出しを", "引出しを"] },
+        { "reading": "あける", "accept": ["開ける"] }
+      ],
+      "accept": ["机の引き出しを開ける", "机の引出しを開ける"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 引き出しを／引出しを。"
+    },
+    {
+      "id": "BS-OKURI-016",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "uriageganobiru",
+      "reading": "うりあげがのびる",
+      "segments": [
+        { "reading": "うりあげが", "accept": ["売り上げが", "売上が", "売上げが"] },
+        { "reading": "のびる", "accept": ["伸びる"] }
+      ],
+      "accept": [
+        "売り上げが伸びる",
+        "売上が伸びる",
+        "売上げが伸びる"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 売り上げが／売上が／売上げが。"
+    },
+    {
+      "id": "BS-OKURI-017",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "mitsumoriwoonegaishimasu",
+      "reading": "みつもりをおねがいします",
+      "segments": [
+        { "reading": "みつもりを", "accept": ["見積もりを", "見積りを", "見積を"] },
+        { "reading": "おねがいします", "accept": ["お願いします"] }
+      ],
+      "accept": [
+        "見積もりをお願いします",
+        "見積りをお願いします",
+        "見積をお願いします"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 見積もりを／見積りを／見積を。"
+    },
+    {
+      "id": "BS-OKURI-018",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "gakuseiwaribikigaaru",
+      "reading": "がくせいわりびきがある",
+      "segments": [
+        { "reading": "がくせいわりびきが", "accept": ["学生割引が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["学生割引がある"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-019",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "yoyakuwotorikesu",
+      "reading": "よやくをとりけす",
+      "segments": [
+        { "reading": "よやくを", "accept": ["予約を"] },
+        { "reading": "とりけす", "accept": ["取り消す", "取消す"] }
+      ],
+      "accept": ["予約を取り消す", "予約を取消す"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 取り消す／取消す。"
+    },
+    {
+      "id": "BS-OKURI-020",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "otoshimonowotodokeru",
+      "reading": "おとしものをとどける",
+      "segments": [
+        { "reading": "おとしものを", "accept": ["落とし物を", "落し物を"] },
+        { "reading": "とどける", "accept": ["届ける"] }
+      ],
+      "accept": ["落とし物を届ける", "落し物を届ける"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 落とし物を／落し物を。"
+    },
+    {
+      "id": "BS-OKURI-021",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "ashitahakumoridesu",
+      "reading": "あしたはくもりです",
+      "segments": [
+        { "reading": "あしたは", "accept": ["明日は"] },
+        { "reading": "くもりです", "accept": ["曇りです"] }
+      ],
+      "accept": ["明日は曇りです"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-022",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "minnnadehanashiau",
+      "reading": "みんなではなしあう",
+      "segments": [
+        { "reading": "みんなで", "accept": ["みんなで", "皆で"] },
+        { "reading": "はなしあう", "accept": ["話し合う"] }
+      ],
+      "accept": ["みんなで話し合う", "皆で話し合う"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: みんなで／皆で。"
+    },
+    {
+      "id": "BS-OKURI-023",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "kotaewokaku",
+      "reading": "こたえをかく",
+      "segments": [
+        { "reading": "こたえを", "accept": ["答えを", "答を"] },
+        { "reading": "かく", "accept": ["書く"] }
+      ],
+      "accept": ["答えを書く", "答を書く"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 答えを／答を。"
+    },
+    {
+      "id": "BS-OKURI-024",
+      "tier": "measured",
+      "tags": ["送り仮名", "文節"],
+      "keys": "kaerinikaimonowosuru",
+      "reading": "かえりにかいものをする",
+      "segments": [
+        { "reading": "かえりに", "accept": ["帰りに"] },
+        { "reading": "かいものを", "accept": ["買い物を", "買物を"] },
+        { "reading": "する", "accept": ["する"] }
+      ],
+      "accept": ["帰りに買い物をする", "帰りに買物をする"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 買い物を／買物を。"
+    },
+    {
+      "id": "BS-OKURI-025",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "mukashiwoomoidasu",
+      "reading": "むかしをおもいだす",
+      "segments": [
+        { "reading": "むかしを", "accept": ["昔を"] },
+        { "reading": "おもいだす", "accept": ["思い出す"] }
+      ],
+      "accept": ["昔を思い出す"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-026",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "kodomogaumareta",
+      "reading": "こどもがうまれた",
+      "segments": [
+        { "reading": "こどもが", "accept": ["子供が", "子どもが"] },
+        { "reading": "うまれた", "accept": ["生まれた", "産まれた"] }
+      ],
+      "accept": [
+        "子供が生まれた",
+        "子供が産まれた",
+        "子どもが生まれた",
+        "子どもが産まれた"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 子供が／子どもが、生まれた／産まれた。"
+    },
+    {
+      "id": "BS-OKURI-027",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "nomimonowokau",
+      "reading": "のみものをかう",
+      "segments": [
+        { "reading": "のみものを", "accept": ["飲み物を"] },
+        { "reading": "かう", "accept": ["買う"] }
+      ],
+      "accept": ["飲み物を買う"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-028",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "renshuuwotsudukeru",
+      "reading": "れんしゅうをつづける",
+      "segments": [
+        { "reading": "れんしゅうを", "accept": ["練習を"] },
+        { "reading": "つづける", "accept": ["続ける"] }
+      ],
+      "accept": ["練習を続ける"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-029",
+      "tier": "measured",
+      "tags": ["活用", "送り仮名", "形容詞", "文節"],
+      "keys": "komakaijiwoyomu",
+      "reading": "こまかいじをよむ",
+      "segments": [
+        { "reading": "こまかい", "accept": ["細かい"] },
+        { "reading": "じを", "accept": ["字を"] },
+        { "reading": "よむ", "accept": ["読む"] }
+      ],
+      "accept": ["細かい字を読む"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-030",
+      "tier": "measured",
+      "tags": ["活用", "送り仮名", "形容詞", "文節"],
+      "keys": "mezurashiitoriwomita",
+      "reading": "めずらしいとりをみた",
+      "segments": [
+        { "reading": "めずらしい", "accept": ["珍しい"] },
+        { "reading": "とりを", "accept": ["鳥を"] },
+        { "reading": "みた", "accept": ["見た"] }
+      ],
+      "accept": ["珍しい鳥を見た"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-031",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "nimotsuwoazukeru",
+      "reading": "にもつをあずける",
+      "segments": [
+        { "reading": "にもつを", "accept": ["荷物を"] },
+        { "reading": "あずける", "accept": ["預ける"] }
+      ],
+      "accept": ["荷物を預ける"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-032",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "sasoiwokotowaru",
+      "reading": "さそいをことわる",
+      "segments": [
+        { "reading": "さそいを", "accept": ["誘いを"] },
+        { "reading": "ことわる", "accept": ["断る", "断わる"] }
+      ],
+      "accept": ["誘いを断る", "誘いを断わる"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 断る／断わる。"
+    },
+    {
+      "id": "BS-OKURI-033",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "kazuwokazoeru",
+      "reading": "かずをかぞえる",
+      "segments": [
+        { "reading": "かずを", "accept": ["数を"] },
+        { "reading": "かぞえる", "accept": ["数える"] }
+      ],
+      "accept": ["数を数える"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-034",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "jikanwotashikameru",
+      "reading": "じかんをたしかめる",
+      "segments": [
+        { "reading": "じかんを", "accept": ["時間を"] },
+        { "reading": "たしかめる", "accept": ["確かめる"] }
+      ],
+      "accept": ["時間を確かめる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-035",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "hitogaatsumaru",
+      "reading": "ひとがあつまる",
+      "segments": [
+        { "reading": "ひとが", "accept": ["人が"] },
+        { "reading": "あつまる", "accept": ["集まる"] }
+      ],
+      "accept": ["人が集まる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-036",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "kawaganagareru",
+      "reading": "かわがながれる",
+      "segments": [
+        { "reading": "かわが", "accept": ["川が"] },
+        { "reading": "ながれる", "accept": ["流れる"] }
+      ],
+      "accept": ["川が流れる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-037",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "ekimademiokuru",
+      "reading": "えきまでみおくる",
+      "segments": [
+        { "reading": "えきまで", "accept": ["駅まで"] },
+        { "reading": "みおくる", "accept": ["見送る"] }
+      ],
+      "accept": ["駅まで見送る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-038",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "shigotowohikiukeru",
+      "reading": "しごとをひきうける",
+      "segments": [
+        { "reading": "しごとを", "accept": ["仕事を"] },
+        { "reading": "ひきうける", "accept": ["引き受ける", "引受ける"] }
+      ],
+      "accept": ["仕事を引き受ける", "仕事を引受ける"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 引き受ける／引受ける。"
+    },
+    {
+      "id": "BS-OKURI-039",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "omoidenoshashin",
+      "reading": "おもいでのしゃしん",
+      "segments": [
+        { "reading": "おもいでの", "accept": ["思い出の"] },
+        { "reading": "しゃしん", "accept": ["写真"] }
+      ],
+      "accept": ["思い出の写真"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-040",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "heyawokatadukeru",
+      "reading": "へやをかたづける",
+      "segments": [
+        { "reading": "へやを", "accept": ["部屋を"] },
+        { "reading": "かたづける", "accept": ["片付ける", "片づける"] }
+      ],
+      "accept": ["部屋を片付ける", "部屋を片づける"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 片付ける／片づける。"
+    },
+    {
+      "id": "BS-OKURI-041",
+      "tier": "measured",
+      "tags": ["活用", "送り仮名", "サ変", "短文"],
+      "keys": "raigetsuhikkoshisuru",
+      "reading": "らいげつひっこしする",
+      "segments": [
+        { "reading": "らいげつ", "accept": ["来月"] },
+        { "reading": "ひっこしする", "accept": ["引っ越しする", "引越しする", "引越する"] }
+      ],
+      "accept": [
+        "来月引っ越しする",
+        "来月引越しする",
+        "来月引越する"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 引っ越しする／引越しする／引越する。"
+    },
+    {
+      "id": "BS-OKURI-042",
+      "tier": "measured",
+      "tags": ["活用", "送り仮名", "形容詞", "かな書き", "短文"],
+      "keys": "subarashiikeshiki",
+      "reading": "すばらしいけしき",
+      "segments": [
+        { "reading": "すばらしい", "accept": ["素晴らしい", "すばらしい"] },
+        { "reading": "けしき", "accept": ["景色"] }
+      ],
+      "accept": ["素晴らしい景色", "すばらしい景色"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 素晴らしい／すばらしい。"
+    },
+    {
+      "id": "BS-OKURI-043",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "kanarazurenrakushimasu",
+      "reading": "かならずれんらくします",
+      "segments": [
+        { "reading": "かならず", "accept": ["必ず"] },
+        { "reading": "れんらくします", "accept": ["連絡します"] }
+      ],
+      "accept": ["必ず連絡します"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-044",
+      "tier": "measured",
+      "tags": ["送り仮名", "かな書き", "短文"],
+      "keys": "mattakuwakaranai",
+      "reading": "まったくわからない",
+      "segments": [
+        { "reading": "まったく", "accept": ["全く", "まったく"] },
+        { "reading": "わからない", "accept": ["分からない", "わからない"] }
+      ],
+      "accept": [
+        "全く分からない",
+        "全くわからない",
+        "まったく分からない",
+        "まったくわからない"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 全く／まったく、分からない／わからない。"
+    },
+    {
+      "id": "BS-OKURI-045",
+      "tier": "measured",
+      "tags": ["活用", "送り仮名", "形容詞", "文節"],
+      "keys": "mottomotakaiyama",
+      "reading": "もっともたかいやま",
+      "segments": [
+        { "reading": "もっとも", "accept": ["最も"] },
+        { "reading": "たかい", "accept": ["高い"] },
+        { "reading": "やま", "accept": ["山"] }
+      ],
+      "accept": ["最も高い山"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-046",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "sukoshiyasumimashou",
+      "reading": "すこしやすみましょう",
+      "segments": [
+        { "reading": "すこし", "accept": ["少し"] },
+        { "reading": "やすみましょう", "accept": ["休みましょう"] }
+      ],
+      "accept": ["少し休みましょう"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-047",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "futatabiotozureru",
+      "reading": "ふたたびおとずれる",
+      "segments": [
+        { "reading": "ふたたび", "accept": ["再び"] },
+        { "reading": "おとずれる", "accept": ["訪れる"] }
+      ],
+      "accept": ["再び訪れる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-OKURI-048",
+      "tier": "measured",
+      "tags": ["送り仮名", "短文"],
+      "keys": "monowootosu",
+      "reading": "ものをおとす",
+      "segments": [
+        { "reading": "ものを", "accept": ["物を", "ものを"] },
+        { "reading": "おとす", "accept": ["落とす", "落す"] }
+      ],
+      "accept": [
+        "物を落とす",
+        "物を落す",
+        "ものを落とす",
+        "ものを落す"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 物を／ものを、落とす／落す。"
+    }
+  ]
+}

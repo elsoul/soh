@@ -1,0 +1,990 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-DOUSHI-001",
+      "tier": "required",
+      "tags": ["活用", "五段", "ます形", "文節"],
+      "keys": "maiasashinbunwoyomimasu",
+      "reading": "まいあさしんぶんをよみます",
+      "segments": [
+        { "reading": "まいあさ", "accept": ["毎朝"] },
+        { "reading": "しんぶんを", "accept": ["新聞を"] },
+        { "reading": "よみます", "accept": ["読みます"] }
+      ],
+      "accept": ["毎朝新聞を読みます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-002",
+      "tier": "required",
+      "tags": ["活用", "五段", "た形", "ます形", "短文"],
+      "keys": "tegamiwokakimashita",
+      "reading": "てがみをかきました",
+      "segments": [
+        { "reading": "てがみを", "accept": ["手紙を"] },
+        { "reading": "かきました", "accept": ["書きました"] }
+      ],
+      "accept": ["手紙を書きました"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-003",
+      "tier": "required",
+      "tags": ["活用", "五段", "た形", "短文"],
+      "keys": "ekimadearuita",
+      "reading": "えきまであるいた",
+      "segments": [
+        { "reading": "えきまで", "accept": ["駅まで"] },
+        { "reading": "あるいた", "accept": ["歩いた"] }
+      ],
+      "accept": ["駅まで歩いた"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-004",
+      "tier": "required",
+      "tags": ["活用", "五段", "て形", "短文"],
+      "keys": "senseitohanashiteiru",
+      "reading": "せんせいとはなしている",
+      "segments": [
+        { "reading": "せんせいと", "accept": ["先生と"] },
+        { "reading": "はなしている", "accept": ["話している"] }
+      ],
+      "accept": ["先生と話している"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-005",
+      "tier": "required",
+      "tags": ["活用", "五段", "否定", "短文"],
+      "keys": "mizuwonomanai",
+      "reading": "みずをのまない",
+      "segments": [
+        { "reading": "みずを", "accept": ["水を"] },
+        { "reading": "のまない", "accept": ["飲まない"] }
+      ],
+      "accept": ["水を飲まない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-006",
+      "tier": "required",
+      "tags": ["活用", "五段", "て形", "短文"],
+      "keys": "nimotsuwomottekudasai",
+      "reading": "にもつをもってください",
+      "segments": [
+        { "reading": "にもつを", "accept": ["荷物を"] },
+        { "reading": "もってください", "accept": ["持ってください", "持って下さい"] }
+      ],
+      "accept": ["荷物を持ってください", "荷物を持って下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 持ってください／持って下さい。"
+    },
+    {
+      "id": "BS-DOUSHI-007",
+      "tier": "required",
+      "tags": ["活用", "五段", "て形", "短文"],
+      "keys": "amegafutteiru",
+      "reading": "あめがふっている",
+      "segments": [
+        { "reading": "あめが", "accept": ["雨が"] },
+        { "reading": "ふっている", "accept": ["降っている"] }
+      ],
+      "accept": ["雨が降っている"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-008",
+      "tier": "required",
+      "tags": ["活用", "一段", "た形", "ます形", "カタカナ語", "文節"],
+      "keys": "hirunipanwotabemashita",
+      "reading": "ひるにぱんをたべました",
+      "segments": [
+        { "reading": "ひるに", "accept": ["昼に"] },
+        { "reading": "ぱんを", "accept": ["パンを"] },
+        { "reading": "たべました", "accept": ["食べました"] }
+      ],
+      "accept": ["昼にパンを食べました"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-009",
+      "tier": "required",
+      "tags": ["活用", "一段", "ます形", "文節"],
+      "keys": "maiasahayakuokimasu",
+      "reading": "まいあさはやくおきます",
+      "segments": [
+        { "reading": "まいあさ", "accept": ["毎朝"] },
+        { "reading": "はやく", "accept": ["早く"] },
+        { "reading": "おきます", "accept": ["起きます"] }
+      ],
+      "accept": ["毎朝早く起きます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-010",
+      "tier": "required",
+      "tags": ["活用", "一段", "た形", "短文"],
+      "keys": "madowoshimeta",
+      "reading": "まどをしめた",
+      "segments": [
+        { "reading": "まどを", "accept": ["窓を"] },
+        { "reading": "しめた", "accept": ["閉めた"] }
+      ],
+      "accept": ["窓を閉めた"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-011",
+      "tier": "required",
+      "tags": ["活用", "一段", "否定", "短文"],
+      "keys": "yasaiwotabenai",
+      "reading": "やさいをたべない",
+      "segments": [
+        { "reading": "やさいを", "accept": ["野菜を"] },
+        { "reading": "たべない", "accept": ["食べない"] }
+      ],
+      "accept": ["野菜を食べない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-012",
+      "tier": "required",
+      "tags": ["活用", "サ変", "ます形", "短文"],
+      "keys": "mainichibenkyoushimasu",
+      "reading": "まいにちべんきょうします",
+      "segments": [
+        { "reading": "まいにち", "accept": ["毎日"] },
+        { "reading": "べんきょうします", "accept": ["勉強します"] }
+      ],
+      "accept": ["毎日勉強します"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-013",
+      "tier": "required",
+      "tags": ["活用", "サ変", "短文"],
+      "keys": "kaiginisankasuru",
+      "reading": "かいぎにさんかする",
+      "segments": [
+        { "reading": "かいぎに", "accept": ["会議に"] },
+        { "reading": "さんかする", "accept": ["参加する"] }
+      ],
+      "accept": ["会議に参加する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-014",
+      "tier": "required",
+      "tags": ["活用", "サ変", "た形", "短文"],
+      "keys": "shiryouwojunbishita",
+      "reading": "しりょうをじゅんびした",
+      "segments": [
+        { "reading": "しりょうを", "accept": ["資料を"] },
+        { "reading": "じゅんびした", "accept": ["準備した"] }
+      ],
+      "accept": ["資料を準備した"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-015",
+      "tier": "required",
+      "tags": ["活用", "カ変", "た形", "文節"],
+      "keys": "senseigakyoushitsunikita",
+      "reading": "せんせいがきょうしつにきた",
+      "segments": [
+        { "reading": "せんせいが", "accept": ["先生が"] },
+        { "reading": "きょうしつに", "accept": ["教室に"] },
+        { "reading": "きた", "accept": ["来た"] }
+      ],
+      "accept": ["先生が教室に来た"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-016",
+      "tier": "required",
+      "tags": ["活用", "カ変", "否定", "短文"],
+      "keys": "karehakonai",
+      "reading": "かれはこない",
+      "segments": [
+        { "reading": "かれは", "accept": ["彼は"] },
+        { "reading": "こない", "accept": ["来ない"] }
+      ],
+      "accept": ["彼は来ない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-017",
+      "tier": "required",
+      "tags": ["活用", "五段", "受身", "た形", "短文"],
+      "keys": "namaewoyobareta",
+      "reading": "なまえをよばれた",
+      "segments": [
+        { "reading": "なまえを", "accept": ["名前を"] },
+        { "reading": "よばれた", "accept": ["呼ばれた"] }
+      ],
+      "accept": ["名前を呼ばれた"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-018",
+      "tier": "required",
+      "tags": ["活用", "五段", "可能", "短文"],
+      "keys": "kanjigayomeru",
+      "reading": "かんじがよめる",
+      "segments": [
+        { "reading": "かんじが", "accept": ["漢字が"] },
+        { "reading": "よめる", "accept": ["読める"] }
+      ],
+      "accept": ["漢字が読める"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-019",
+      "tier": "required",
+      "tags": ["活用", "五段", "可能", "ます形", "短文"],
+      "keys": "nihongogahanasemasu",
+      "reading": "にほんごがはなせます",
+      "segments": [
+        { "reading": "にほんごが", "accept": ["日本語が"] },
+        { "reading": "はなせます", "accept": ["話せます"] }
+      ],
+      "accept": ["日本語が話せます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-020",
+      "tier": "required",
+      "tags": ["活用", "五段", "使役", "文節"],
+      "keys": "otoutonihonwoyomaseru",
+      "reading": "おとうとにほんをよませる",
+      "segments": [
+        { "reading": "おとうとに", "accept": ["弟に"] },
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "よませる", "accept": ["読ませる"] }
+      ],
+      "accept": ["弟に本を読ませる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-021",
+      "tier": "measured",
+      "tags": ["活用", "五段", "受身", "た形", "短文"],
+      "keys": "saifuwonusumareta",
+      "reading": "さいふをぬすまれた",
+      "segments": [
+        { "reading": "さいふを", "accept": ["財布を"] },
+        { "reading": "ぬすまれた", "accept": ["盗まれた"] }
+      ],
+      "accept": ["財布を盗まれた"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-022",
+      "tier": "measured",
+      "tags": ["活用", "五段", "た形", "文節"],
+      "keys": "kinouhahayakukaetta",
+      "reading": "きのうははやくかえった",
+      "segments": [
+        { "reading": "きのうは", "accept": ["昨日は"] },
+        { "reading": "はやく", "accept": ["早く"] },
+        { "reading": "かえった", "accept": ["帰った"] }
+      ],
+      "accept": ["昨日は早く帰った"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-023",
+      "tier": "measured",
+      "tags": ["活用", "五段", "ます形", "文節"],
+      "keys": "raishuusenseiniaimasu",
+      "reading": "らいしゅうせんせいにあいます",
+      "segments": [
+        { "reading": "らいしゅう", "accept": ["来週"] },
+        { "reading": "せんせいに", "accept": ["先生に"] },
+        { "reading": "あいます", "accept": ["会います"] }
+      ],
+      "accept": ["来週先生に会います"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-024",
+      "tier": "measured",
+      "tags": ["活用", "一段", "短文"],
+      "keys": "namaewooboeru",
+      "reading": "なまえをおぼえる",
+      "segments": [
+        { "reading": "なまえを", "accept": ["名前を"] },
+        { "reading": "おぼえる", "accept": ["覚える"] }
+      ],
+      "accept": ["名前を覚える"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-025",
+      "tier": "measured",
+      "tags": ["活用", "一段", "て形", "文節"],
+      "keys": "karehamadaneteiru",
+      "reading": "かれはまだねている",
+      "segments": [
+        { "reading": "かれは", "accept": ["彼は"] },
+        { "reading": "まだ", "accept": ["まだ"] },
+        { "reading": "ねている", "accept": ["寝ている"] }
+      ],
+      "accept": ["彼はまだ寝ている"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-026",
+      "tier": "measured",
+      "tags": ["活用", "サ変", "ます形", "短文"],
+      "keys": "kekkawohoukokushimasu",
+      "reading": "けっかをほうこくします",
+      "segments": [
+        { "reading": "けっかを", "accept": ["結果を"] },
+        { "reading": "ほうこくします", "accept": ["報告します"] }
+      ],
+      "accept": ["結果を報告します"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-027",
+      "tier": "measured",
+      "tags": ["活用", "サ変", "て形", "短文"],
+      "keys": "yoteiwokakuninshitekudasai",
+      "reading": "よていをかくにんしてください",
+      "segments": [
+        { "reading": "よていを", "accept": ["予定を"] },
+        { "reading": "かくにんしてください", "accept": ["確認してください", "確認して下さい"] }
+      ],
+      "accept": ["予定を確認してください", "予定を確認して下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 確認してください／確認して下さい。"
+    },
+    {
+      "id": "BS-DOUSHI-028",
+      "tier": "measured",
+      "tags": ["活用", "カ変", "ます形", "文節"],
+      "keys": "ashitamatakimasu",
+      "reading": "あしたまたきます",
+      "segments": [
+        { "reading": "あした", "accept": ["明日"] },
+        { "reading": "また", "accept": ["また"] },
+        { "reading": "きます", "accept": ["来ます"] }
+      ],
+      "accept": ["明日また来ます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-029",
+      "tier": "measured",
+      "tags": ["活用", "カ変", "て形", "短文"],
+      "keys": "kocchinikitekudasai",
+      "reading": "こっちにきてください",
+      "segments": [
+        { "reading": "こっちに", "accept": ["こっちに"] },
+        { "reading": "きてください", "accept": ["来てください", "来て下さい"] }
+      ],
+      "accept": ["こっちに来てください", "こっちに来て下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 来てください／来て下さい。"
+    },
+    {
+      "id": "BS-DOUSHI-030",
+      "tier": "measured",
+      "tags": ["活用", "カ変", "た形", "短文"],
+      "keys": "harugakita",
+      "reading": "はるがきた",
+      "segments": [
+        { "reading": "はるが", "accept": ["春が"] },
+        { "reading": "きた", "accept": ["来た"] }
+      ],
+      "accept": ["春が来た"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-031",
+      "tier": "measured",
+      "tags": ["活用", "一段", "可能", "受身", "短文"],
+      "keys": "zenbutaberareru",
+      "reading": "ぜんぶたべられる",
+      "segments": [
+        { "reading": "ぜんぶ", "accept": ["全部"] },
+        { "reading": "たべられる", "accept": ["食べられる"] }
+      ],
+      "accept": ["全部食べられる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-032",
+      "tier": "measured",
+      "tags": ["活用", "五段", "一段", "て形", "文節"],
+      "keys": "kaowoaratteneru",
+      "reading": "かおをあらってねる",
+      "segments": [
+        { "reading": "かおを", "accept": ["顔を"] },
+        { "reading": "あらって", "accept": ["洗って"] },
+        { "reading": "ねる", "accept": ["寝る"] }
+      ],
+      "accept": ["顔を洗って寝る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-033",
+      "tier": "measured",
+      "tags": ["活用", "一段", "否定", "て形", "ます形", "短文"],
+      "keys": "madakimeteimasen",
+      "reading": "まだきめていません",
+      "segments": [
+        { "reading": "まだ", "accept": ["まだ"] },
+        { "reading": "きめていません", "accept": ["決めていません"] }
+      ],
+      "accept": ["まだ決めていません"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-034",
+      "tier": "measured",
+      "tags": ["活用", "五段", "否定", "た形", "短文"],
+      "keys": "nanimoiwanakatta",
+      "reading": "なにもいわなかった",
+      "segments": [
+        { "reading": "なにも", "accept": ["何も"] },
+        { "reading": "いわなかった", "accept": ["言わなかった"] }
+      ],
+      "accept": ["何も言わなかった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-035",
+      "tier": "measured",
+      "tags": ["活用", "五段", "ます形", "否定", "短文"],
+      "keys": "isshoniikimasenka",
+      "reading": "いっしょにいきませんか",
+      "segments": [
+        { "reading": "いっしょに", "accept": ["一緒に"] },
+        { "reading": "いきませんか", "accept": ["行きませんか"] }
+      ],
+      "accept": ["一緒に行きませんか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-036",
+      "tier": "measured",
+      "tags": ["活用", "一段", "て形", "短文"],
+      "keys": "okuretesumimasen",
+      "reading": "おくれてすみません",
+      "segments": [
+        { "reading": "おくれて", "accept": ["遅れて"] },
+        { "reading": "すみません", "accept": ["すみません"] }
+      ],
+      "accept": ["遅れてすみません"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-037",
+      "tier": "measured",
+      "tags": ["活用", "五段", "て形", "仮定", "文節"],
+      "keys": "kasawomotteikebayokatta",
+      "reading": "かさをもっていけばよかった",
+      "segments": [
+        { "reading": "かさを", "accept": ["傘を"] },
+        { "reading": "もっていけば", "accept": ["持っていけば", "持って行けば"] },
+        { "reading": "よかった", "accept": ["よかった", "良かった"] }
+      ],
+      "accept": [
+        "傘を持っていけばよかった",
+        "傘を持っていけば良かった",
+        "傘を持って行けばよかった",
+        "傘を持って行けば良かった"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 持っていけば／持って行けば、よかった／良かった。"
+    },
+    {
+      "id": "BS-DOUSHI-038",
+      "tier": "measured",
+      "tags": ["活用", "一段", "て形", "た形", "短文"],
+      "keys": "shukudaiwowasureteshimatta",
+      "reading": "しゅくだいをわすれてしまった",
+      "segments": [
+        { "reading": "しゅくだいを", "accept": ["宿題を"] },
+        { "reading": "わすれてしまった", "accept": ["忘れてしまった"] }
+      ],
+      "accept": ["宿題を忘れてしまった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-039",
+      "tier": "measured",
+      "tags": ["活用", "五段", "否定", "仮定", "短文"],
+      "keys": "yatteminakerebawakaranai",
+      "reading": "やってみなければわからない",
+      "segments": [
+        { "reading": "やってみなければ", "accept": ["やってみなければ"] },
+        { "reading": "わからない", "accept": ["分からない", "わからない"] }
+      ],
+      "accept": ["やってみなければ分からない", "やってみなければわからない"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 分からない／わからない。「やって｜みなければ」と分ける区切りもありうる。"
+    },
+    {
+      "id": "BS-DOUSHI-040",
+      "tier": "measured",
+      "tags": ["活用", "一段", "可能", "否定", "た形", "文節"],
+      "keys": "asahayakuokirarenakatta",
+      "reading": "あさはやくおきられなかった",
+      "segments": [
+        { "reading": "あさ", "accept": ["朝"] },
+        { "reading": "はやく", "accept": ["早く"] },
+        { "reading": "おきられなかった", "accept": ["起きられなかった"] }
+      ],
+      "accept": ["朝早く起きられなかった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-041",
+      "tier": "measured",
+      "tags": ["活用", "一段", "使役", "受身", "た形", "文節"],
+      "keys": "kirainayasaiwotabesaserareta",
+      "reading": "きらいなやさいをたべさせられた",
+      "segments": [
+        { "reading": "きらいな", "accept": ["嫌いな"] },
+        { "reading": "やさいを", "accept": ["野菜を"] },
+        { "reading": "たべさせられた", "accept": ["食べさせられた"] }
+      ],
+      "accept": ["嫌いな野菜を食べさせられた"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-042",
+      "tier": "measured",
+      "tags": ["活用", "五段", "使役", "て形", "短文"],
+      "keys": "mataseteshimattegomennnasai",
+      "reading": "またせてしまってごめんなさい",
+      "segments": [
+        { "reading": "またせてしまって", "accept": ["待たせてしまって"] },
+        { "reading": "ごめんなさい", "accept": ["ごめんなさい"] }
+      ],
+      "accept": ["待たせてしまってごめんなさい"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-043",
+      "tier": "measured",
+      "tags": ["活用", "五段", "て形", "文節"],
+      "keys": "shiryouwoyondeoitekudasai",
+      "reading": "しりょうをよんでおいてください",
+      "segments": [
+        { "reading": "しりょうを", "accept": ["資料を"] },
+        { "reading": "よんで", "accept": ["読んで"] },
+        { "reading": "おいてください", "accept": ["おいてください", "おいて下さい"] }
+      ],
+      "accept": ["資料を読んでおいてください", "資料を読んでおいて下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: おいてください／おいて下さい。「読んでおいてください」を一文節とする区切りもありうる。"
+    },
+    {
+      "id": "BS-DOUSHI-044",
+      "tier": "measured",
+      "tags": ["活用", "五段", "意向", "短文"],
+      "keys": "sorosorokaerou",
+      "reading": "そろそろかえろう",
+      "segments": [
+        { "reading": "そろそろ", "accept": ["そろそろ"] },
+        { "reading": "かえろう", "accept": ["帰ろう"] }
+      ],
+      "accept": ["そろそろ帰ろう"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-045",
+      "tier": "measured",
+      "tags": ["活用", "一段", "意向", "短文"],
+      "keys": "isshonitabeyou",
+      "reading": "いっしょにたべよう",
+      "segments": [
+        { "reading": "いっしょに", "accept": ["一緒に"] },
+        { "reading": "たべよう", "accept": ["食べよう"] }
+      ],
+      "accept": ["一緒に食べよう"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-046",
+      "tier": "measured",
+      "tags": ["活用", "五段", "仮定", "サ変", "ます形", "文節"],
+      "keys": "amegafurebachuushishimasu",
+      "reading": "あめがふればちゅうしします",
+      "segments": [
+        { "reading": "あめが", "accept": ["雨が"] },
+        { "reading": "ふれば", "accept": ["降れば"] },
+        { "reading": "ちゅうしします", "accept": ["中止します"] }
+      ],
+      "accept": ["雨が降れば中止します"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-047",
+      "tier": "measured",
+      "tags": ["活用", "サ変", "仮定", "文節"],
+      "keys": "renshuusurebajouzuninaru",
+      "reading": "れんしゅうすればじょうずになる",
+      "segments": [
+        { "reading": "れんしゅうすれば", "accept": ["練習すれば"] },
+        { "reading": "じょうずに", "accept": ["上手に"] },
+        { "reading": "なる", "accept": ["なる"] }
+      ],
+      "accept": ["練習すれば上手になる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-048",
+      "tier": "measured",
+      "tags": ["活用", "カ変", "仮定", "一段", "ます形", "文節"],
+      "keys": "karegakurebahajimemasu",
+      "reading": "かれがくればはじめます",
+      "segments": [
+        { "reading": "かれが", "accept": ["彼が"] },
+        { "reading": "くれば", "accept": ["来れば"] },
+        { "reading": "はじめます", "accept": ["始めます"] }
+      ],
+      "accept": ["彼が来れば始めます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-049",
+      "tier": "measured",
+      "tags": ["活用", "カ変", "可能", "ます形", "短文"],
+      "keys": "kokomadekoraremasuka",
+      "reading": "ここまでこられますか",
+      "segments": [
+        { "reading": "ここまで", "accept": ["ここまで"] },
+        { "reading": "こられますか", "accept": ["来られますか"] }
+      ],
+      "accept": ["ここまで来られますか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-050",
+      "tier": "measured",
+      "tags": ["活用", "カ変", "意向", "五段", "ます形", "文節"],
+      "keys": "matakoyoutoomoimasu",
+      "reading": "またこようとおもいます",
+      "segments": [
+        { "reading": "また", "accept": ["また"] },
+        { "reading": "こようと", "accept": ["来ようと"] },
+        { "reading": "おもいます", "accept": ["思います"] }
+      ],
+      "accept": ["また来ようと思います"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-051",
+      "tier": "measured",
+      "tags": ["活用", "カ変", "命令", "短文"],
+      "keys": "hayakukoi",
+      "reading": "はやくこい",
+      "segments": [
+        { "reading": "はやく", "accept": ["早く"] },
+        { "reading": "こい", "accept": ["来い"] }
+      ],
+      "accept": ["早く来い"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-052",
+      "tier": "measured",
+      "tags": ["活用", "サ変", "受身", "た形", "短文"],
+      "keys": "senseinishitsumonsareta",
+      "reading": "せんせいにしつもんされた",
+      "segments": [
+        { "reading": "せんせいに", "accept": ["先生に"] },
+        { "reading": "しつもんされた", "accept": ["質問された"] }
+      ],
+      "accept": ["先生に質問された"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-053",
+      "tier": "measured",
+      "tags": ["活用", "サ変", "使役", "短文"],
+      "keys": "kodomonisoujisaseru",
+      "reading": "こどもにそうじさせる",
+      "segments": [
+        { "reading": "こどもに", "accept": ["子供に", "子どもに"] },
+        { "reading": "そうじさせる", "accept": ["掃除させる"] }
+      ],
+      "accept": ["子供に掃除させる", "子どもに掃除させる"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 子供に／子どもに。"
+    },
+    {
+      "id": "BS-DOUSHI-054",
+      "tier": "measured",
+      "tags": ["活用", "サ変", "可能", "ます形", "短文"],
+      "keys": "daredemosankadekimasu",
+      "reading": "だれでもさんかできます",
+      "segments": [
+        { "reading": "だれでも", "accept": ["誰でも"] },
+        { "reading": "さんかできます", "accept": ["参加できます", "参加出来ます"] }
+      ],
+      "accept": ["誰でも参加できます", "誰でも参加出来ます"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 参加できます／参加出来ます。"
+    },
+    {
+      "id": "BS-DOUSHI-055",
+      "tier": "measured",
+      "tags": ["活用", "五段", "可能", "否定", "短文"],
+      "keys": "konshuuhaaenai",
+      "reading": "こんしゅうはあえない",
+      "segments": [
+        { "reading": "こんしゅうは", "accept": ["今週は"] },
+        { "reading": "あえない", "accept": ["会えない"] }
+      ],
+      "accept": ["今週は会えない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-056",
+      "tier": "measured",
+      "tags": ["活用", "五段", "た形", "文節"],
+      "keys": "tomodachinihonwokashita",
+      "reading": "ともだちにほんをかした",
+      "segments": [
+        { "reading": "ともだちに", "accept": ["友達に", "友だちに"] },
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "かした", "accept": ["貸した"] }
+      ],
+      "accept": ["友達に本を貸した", "友だちに本を貸した"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 友達に／友だちに。"
+    },
+    {
+      "id": "BS-DOUSHI-057",
+      "tier": "measured",
+      "tags": ["活用", "五段", "て形", "文節"],
+      "keys": "michiwowatattemiginimagaru",
+      "reading": "みちをわたってみぎにまがる",
+      "segments": [
+        { "reading": "みちを", "accept": ["道を"] },
+        { "reading": "わたって", "accept": ["渡って"] },
+        { "reading": "みぎに", "accept": ["右に"] },
+        { "reading": "まがる", "accept": ["曲がる"] }
+      ],
+      "accept": ["道を渡って右に曲がる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-058",
+      "tier": "measured",
+      "tags": ["活用", "五段", "ます形", "否定", "文節"],
+      "keys": "kyouhadokonimoikimasen",
+      "reading": "きょうはどこにもいきません",
+      "segments": [
+        { "reading": "きょうは", "accept": ["今日は"] },
+        { "reading": "どこにも", "accept": ["どこにも"] },
+        { "reading": "いきません", "accept": ["行きません"] }
+      ],
+      "accept": ["今日はどこにも行きません"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-059",
+      "tier": "measured",
+      "tags": ["活用", "一段", "た形", "文節"],
+      "keys": "atarashiiiewotateta",
+      "reading": "あたらしいいえをたてた",
+      "segments": [
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "いえを", "accept": ["家を"] },
+        { "reading": "たてた", "accept": ["建てた"] }
+      ],
+      "accept": ["新しい家を建てた"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-060",
+      "tier": "measured",
+      "tags": ["活用", "五段", "受身", "て形", "ます形", "文節"],
+      "keys": "konohonhahirokuyomareteimasu",
+      "reading": "このほんはひろくよまれています",
+      "segments": [
+        { "reading": "この", "accept": ["この"] },
+        { "reading": "ほんは", "accept": ["本は"] },
+        { "reading": "ひろく", "accept": ["広く"] },
+        { "reading": "よまれています", "accept": ["読まれています"] }
+      ],
+      "accept": ["この本は広く読まれています"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-061",
+      "tier": "measured",
+      "tags": ["活用", "五段", "使役", "受身", "た形", "短文"],
+      "keys": "ichijikanmomatasareta",
+      "reading": "いちじかんもまたされた",
+      "segments": [
+        { "reading": "いちじかんも", "accept": ["一時間も", "1時間も"] },
+        { "reading": "またされた", "accept": ["待たされた"] }
+      ],
+      "accept": ["一時間も待たされた", "1時間も待たされた"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 一時間も／1時間も。"
+    },
+    {
+      "id": "BS-DOUSHI-062",
+      "tier": "measured",
+      "tags": ["活用", "サ変", "て形", "ます形", "短文"],
+      "keys": "denwadeyoyakushiteokimasu",
+      "reading": "でんわでよやくしておきます",
+      "segments": [
+        { "reading": "でんわで", "accept": ["電話で"] },
+        { "reading": "よやくしておきます", "accept": ["予約しておきます"] }
+      ],
+      "accept": ["電話で予約しておきます"],
+      "require": "top1",
+      "note": "「予約して｜おきます」と分ける区切りもありうる。"
+    },
+    {
+      "id": "BS-DOUSHI-063",
+      "tier": "measured",
+      "tags": ["活用", "サ変", "否定", "て形", "短文"],
+      "keys": "muriwoshinaidekudasai",
+      "reading": "むりをしないでください",
+      "segments": [
+        { "reading": "むりを", "accept": ["無理を"] },
+        { "reading": "しないでください", "accept": ["しないでください", "しないで下さい"] }
+      ],
+      "accept": ["無理をしないでください", "無理をしないで下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: しないでください／しないで下さい。"
+    },
+    {
+      "id": "BS-DOUSHI-064",
+      "tier": "measured",
+      "tags": ["活用", "一段", "ます形", "否定", "た形", "文節"],
+      "keys": "kinouhananimotabemasendeshita",
+      "reading": "きのうはなにもたべませんでした",
+      "segments": [
+        { "reading": "きのうは", "accept": ["昨日は"] },
+        { "reading": "なにも", "accept": ["何も"] },
+        { "reading": "たべませんでした", "accept": ["食べませんでした"] }
+      ],
+      "accept": ["昨日は何も食べませんでした"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-065",
+      "tier": "measured",
+      "tags": ["活用", "五段", "文節"],
+      "keys": "atarashiikutsugakaitai",
+      "reading": "あたらしいくつがかいたい",
+      "segments": [
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "くつが", "accept": ["靴が"] },
+        { "reading": "かいたい", "accept": ["買いたい"] }
+      ],
+      "accept": ["新しい靴が買いたい"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-066",
+      "tier": "measured",
+      "tags": ["活用", "一段", "否定", "短文"],
+      "keys": "madanetakunai",
+      "reading": "まだねたくない",
+      "segments": [
+        { "reading": "まだ", "accept": ["まだ"] },
+        { "reading": "ねたくない", "accept": ["寝たくない"] }
+      ],
+      "accept": ["まだ寝たくない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUSHI-067",
+      "tier": "measured",
+      "tags": ["活用", "一段", "否定", "て形", "短文"],
+      "keys": "wasurenaidekudasai",
+      "reading": "わすれないでください",
+      "segments": [
+        { "reading": "わすれないでください", "accept": ["忘れないでください", "忘れないで下さい"] }
+      ],
+      "accept": ["忘れないでください", "忘れないで下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 忘れないでください／忘れないで下さい。"
+    },
+    {
+      "id": "BS-DOUSHI-068",
+      "tier": "measured",
+      "tags": ["活用", "五段", "て形", "た形", "文節"],
+      "keys": "honwoyondeiruaidanineteshimatta",
+      "reading": "ほんをよんでいるあいだにねてしまった",
+      "segments": [
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "よんでいる", "accept": ["読んでいる"] },
+        { "reading": "あいだに", "accept": ["間に"] },
+        { "reading": "ねてしまった", "accept": ["寝てしまった"] }
+      ],
+      "accept": ["本を読んでいる間に寝てしまった"],
+      "require": "top1",
+      "note": ""
+    }
+  ]
+}

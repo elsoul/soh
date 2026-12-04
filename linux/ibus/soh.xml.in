@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <name>org.freedesktop.IBus.Soh</name>
+  <description>Soh Japanese Input Method (On-device local LM)</description>
+  <exec>@EXEC_PATH@ --ibus</exec>
+  <version>@VERSION@</version>
+  <author>ELSOUL LABO</author>
+  <license>Apache-2.0</license>
+  <homepage>https://soh.elsoul.nl</homepage>
+  <textdomain>ibus-soh</textdomain>
+  <engines>
+    <engine>
+      <name>soh</name>
+      <language>ja</language>
+      <license>Apache-2.0</license>
+      <author>ELSOUL LABO</author>
+      <layout>default</layout>
+      <longname>Soh</longname>
+      <description>Soh — Local-first, context-aware Japanese IME</description>
+      <icon>@ICON_PATH@</icon>
+      <rank>80</rank>
+      <symbol>あ</symbol>
+    </engine>
+  </engines>
+</component>

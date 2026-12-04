@@ -1,0 +1,354 @@
+{
+  "schema": 2,
+  "suite": "required-examples",
+  "title": "契約 4.4: 必須人工例（組み込みの人工辞書）の全行、文字種を変える例、文節の伸縮の例",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面に由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 3 の契約）と include/soh_core.h から、製品コードを読まずに導出した。期待値は作成者が決め、JSON への書き出しにだけ補助スクリプトを使った。この JSON が正本である。",
+  "created": "2026-11-29",
+  "context": "なし。入力開始前の文脈、学習状態、作業範囲を使わない条件（文脈なし）。エンジンは soh_engine_new（組み込みの人工辞書）。",
+  "notes": "ここで先頭になること、候補にあることは、限定した人工辞書での取り決めで、変換品質の根拠ではない。",
+  "cases": [
+    {
+      "id": "EX-NIHONGO",
+      "purpose": "nihongo: 読み にほんご、表示 日本語、候補に にほんご と ニホンゴ",
+      "contract": ["4.4 必須人工例"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "nihongo", "expect": {"preedit": "にほんご"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "日本語", "segments": ["日本語"], "segment_readings": ["にほんご"], "first_candidate": "日本語", "candidates_include": ["日本語", "にほんご", "ニホンゴ"], "candidates_reading": "にほんご"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "日本語", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "日本語"}}
+    },
+    {
+      "id": "EX-KANJI",
+      "purpose": "kanji: 表示 漢字、候補に 感じ、幹事、かんじ、カンジ、ｶﾝｼﾞ、ｋａｎｊｉ、kanji。文字種の形は辞書の候補より後ろ",
+      "contract": ["4.4 必須人工例", "4.2 5 種の文字種の形", "4.2 文字種の形は、辞書から得た候補より後ろに並ぶ"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji", "expect": {"preedit": "かんじ"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字", "segments": ["漢字"], "first_candidate": "漢字", "candidates_include": ["感じ", "幹事", "かんじ", "カンジ", "ｶﾝｼﾞ", "ｋａｎｊｉ", "kanji"], "candidates_reading": "かんじ", "candidates_groups": [["漢字", "感じ", "幹事"], ["かんじ", "カンジ", "ｶﾝｼﾞ", "ｋａｎｊｉ", "kanji"]], "candidate_count_min": 8}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    },
+    {
+      "id": "EX-KANJI-SELECT-EACH",
+      "purpose": "kanji: どの候補も、位置でも id でも選んで確定できる",
+      "contract": ["4.4 必須人工例", "4.2 候補", "4.1 CONVERTING/Enter"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "move_to", "text": "感じ", "via": "space", "expect": {"preedit": "感じ", "selected_text": "感じ"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "感じ", "state": "IDLE"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "move_to", "text": "幹事", "via": "space", "expect": {"preedit": "幹事", "selected_text": "幹事"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "幹事", "state": "IDLE"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "move_to", "text": "カンジ", "via": "space", "expect": {"preedit": "カンジ", "selected_text": "カンジ"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "カンジ", "state": "IDLE"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "move_to", "text": "ｋａｎｊｉ", "via": "space", "expect": {"preedit": "ｋａｎｊｉ", "selected_text": "ｋａｎｊｉ"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "ｋａｎｊｉ", "state": "IDLE"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "select", "text": "ｶﾝｼﾞ", "expect": {"preedit": "ｶﾝｼﾞ", "selected_text": "ｶﾝｼﾞ", "state": "CONVERTING"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "ｶﾝｼﾞ"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "select", "text": "kanji", "expect": {"preedit": "kanji", "selected_text": "kanji", "state": "CONVERTING"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "kanji"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "select", "text": "かんじ", "expect": {"preedit": "かんじ", "selected_text": "かんじ", "state": "CONVERTING"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かんじ"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "select", "text": "漢字", "expect": {"preedit": "漢字", "selected_text": "漢字", "state": "CONVERTING"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "漢字"}}
+      ],
+      "final": {"A": {"committed": "感じ幹事カンジｋａｎｊｉｶﾝｼﾞkanjiかんじ漢字"}}
+    },
+    {
+      "id": "EX-KOUSURU",
+      "purpose": "kousuruhitsuyougaaru: 表示 こう｜する｜必要が｜ある。「する」の文節では する が先頭で、刷る と スル を選べる",
+      "contract": ["4.4 必須人工例", "4.4 文脈なしで「する」が先に出て、「刷る」が同じ文節の候補から選べることを求める"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru", "expect": {"preedit": "こうするひつようがある"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"], "segment_readings": ["こう", "する", "ひつようが", "ある"]}},
+        {"op": "key", "kind": "right", "expect": {"focused_segment": 1, "focused_text": "する", "focused_reading": "する", "first_candidate": "する", "selected_index": 0, "candidates_include": ["する", "刷る", "スル"], "candidates_reading": "する"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "こうする必要がある"}}
+      ],
+      "final": {"A": {"committed": "こうする必要がある"}}
+    },
+    {
+      "id": "EX-KOUSURU-SELECT-SURU",
+      "purpose": "kousuruhitsuyougaaru: 「する」の文節で 刷る を選んで確定できる。「刷る」を禁止して順位を作っていない",
+      "contract": ["4.4 必須人工例", "4.4「刷る」を辞書から外したり禁止したりして順位を作らない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "right"},
+        {"op": "select", "text": "刷る", "expect": {"segments": ["こう", "刷る", "必要が", "ある"], "preedit": "こう刷る必要がある"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "こう刷る必要がある", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "こう刷る必要がある"}}
+    },
+    {
+      "id": "EX-KOUSURU-ORDER-NOT-LEARNED",
+      "purpose": "「刷る」を選んで確定した後も、同じ読みの変換は する が先頭のまま（M2 に学習はない）",
+      "contract": ["4.4 必須人工例", "4.2 M2 に学習と文脈はない。同じエンジンに同じ読みを渡せば、いつでも同じ文節の区切りと同じ候補の順序が返る"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "right"},
+        {"op": "select", "text": "刷る"},
+        {"op": "key", "kind": "enter", "expect": {"commit": "こう刷る必要がある"}},
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "right", "expect": {"first_candidate": "する", "selected_text": "する"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "こうする必要がある"}}
+      ],
+      "final": {"A": {"committed": "こう刷る必要があるこうする必要がある"}}
+    },
+    {
+      "id": "EX-POSUTA",
+      "purpose": "posuta-wosuru: 読み ぽすたーをする、表示 ポスターを｜する。「する」の文節で 刷る を選べる",
+      "contract": ["4.4 必須人工例"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "posuta-wosuru", "expect": {"preedit": "ぽすたーをする"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "ポスターをする", "segments": ["ポスターを", "する"], "segment_readings": ["ぽすたーを", "する"]}},
+        {"op": "key", "kind": "right", "expect": {"focused_segment": 1, "candidates_include": ["する", "刷る"]}},
+        {"op": "select", "text": "刷る", "expect": {"preedit": "ポスターを刷る"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "ポスターを刷る"}},
+        {"op": "type", "text": "posuta-wosuru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "enter", "expect": {"commit": "ポスターをする"}}
+      ],
+      "final": {"A": {"committed": "ポスターを刷るポスターをする"}}
+    },
+    {
+      "id": "EX-KYOUHA",
+      "purpose": "kyouhaishaniiku: 表示 今日は｜医者に｜行く。先頭の文節に きょうは と キョウハ",
+      "contract": ["4.4 必須人工例"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kyouhaishaniiku", "expect": {"preedit": "きょうはいしゃにいく"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "今日は医者に行く", "segments": ["今日は", "医者に", "行く"], "segment_readings": ["きょうは", "いしゃに", "いく"], "focused_segment": 0, "candidates_include": ["今日は", "きょうは", "キョウハ"], "focus_start_utf16": 0, "focus_len_utf16": 3}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "今日は医者に行く"}}
+      ],
+      "final": {"A": {"committed": "今日は医者に行く"}}
+    },
+    {
+      "id": "EX-WATASHI",
+      "purpose": "watashinonamaehanakanodesu: 表示 私の｜名前は｜中野です。「わたしの」の文節に わたしの",
+      "contract": ["4.4 必須人工例"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "watashinonamaehanakanodesu", "expect": {"preedit": "わたしのなまえはなかのです"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "私の名前は中野です", "segments": ["私の", "名前は", "中野です"], "segment_readings": ["わたしの", "なまえは", "なかのです"], "candidates_include": ["私の", "わたしの"]}},
+        {"op": "select", "text": "わたしの", "expect": {"preedit": "わたしの名前は中野です"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "わたしの名前は中野です"}}
+      ],
+      "final": {"A": {"committed": "わたしの名前は中野です"}}
+    },
+    {
+      "id": "EX-YOSHINOYA",
+      "purpose": "yoshinoya: 表示 𠮷野家（UTF-16 で 4 単位）、候補に よしのや",
+      "contract": ["4.4 必須人工例", "4.4 𠮷 は UTF-16 で 2 単位"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "yoshinoya", "expect": {"preedit": "よしのや"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "𠮷野家", "preedit_len_utf16": 4, "caret_utf16": 4, "focus_start_utf16": 0, "focus_len_utf16": 4, "segments": ["𠮷野家"], "candidates_include": ["𠮷野家", "よしのや"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "𠮷野家", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "𠮷野家"}}
+    },
+    {
+      "id": "EX-SUSHI",
+      "purpose": "sushi: 表示 寿司、候補に 🍣、すし、スシ",
+      "contract": ["4.4 必須人工例", "4.4 🍣 は UTF-16 で 2 単位"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "sushi"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "寿司", "first_candidate": "寿司", "candidates_include": ["🍣", "すし", "スシ"]}},
+        {"op": "select", "text": "🍣", "expect": {"preedit": "🍣", "preedit_len_utf16": 2, "caret_utf16": 2, "focus_len_utf16": 2}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "🍣"}}
+      ],
+      "final": {"A": {"committed": "🍣"}}
+    },
+    {
+      "id": "EX-HENYO",
+      "purpose": "henyo: 辞書に候補がない読みでは ひらがな が先頭。候補に ヘニョ、ﾍﾆｮ、ｈｅｎｙｏ、henyo",
+      "contract": ["4.4 必須人工例", "4.2 辞書に候補がない読みでは、ひらがなが先頭になる"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "henyo", "expect": {"preedit": "へにょ"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "へにょ", "first_candidate": "へにょ", "segments": ["へにょ"], "candidates_include": ["へにょ", "ヘニョ", "ﾍﾆｮ", "ｈｅｎｙｏ", "henyo"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "へにょ"}}
+      ],
+      "final": {"A": {"committed": "へにょ"}}
+    },
+    {
+      "id": "EX-3NIN",
+      "purpose": "3nin: 読み 3にん、表示 3人、候補に 3にん",
+      "contract": ["4.4 必須人工例"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "3nin", "expect": {"preedit": "3にn"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "3人", "candidates_include": ["3人", "3にん"]}},
+        {"op": "key", "kind": "escape", "expect": {"state": "COMPOSING", "preedit": "3にん"}},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "enter", "expect": {"commit": "3人"}}
+      ],
+      "final": {"A": {"committed": "3人"}}
+    },
+    {
+      "id": "EX-123",
+      "purpose": "123: 表示 123、候補に １２３",
+      "contract": ["4.4 必須人工例", "4.2 数字、英字、記号だけの文節には、打った文字そのものと、全角または半角にした形が含まれる"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "123", "expect": {"preedit": "123"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "123", "first_candidate": "123", "candidates_include": ["123", "１２３"]}},
+        {"op": "select", "text": "１２３", "expect": {"preedit": "１２３"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "１２３"}}
+      ],
+      "final": {"A": {"committed": "１２３"}}
+    },
+    {
+      "id": "EX-MAC",
+      "purpose": "Mac: 表示 Mac、候補に Ｍａｃ",
+      "contract": ["4.4 必須人工例"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "Mac", "expect": {"preedit": "Mac"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "Mac", "first_candidate": "Mac", "candidates_include": ["Mac", "Ｍａｃ"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "Mac"}}
+      ],
+      "final": {"A": {"committed": "Mac"}}
+    },
+    {
+      "id": "EX-PERIOD",
+      "purpose": ".: 読み 。、表示 。、候補に 半角の .",
+      "contract": ["4.4 必須人工例"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": ".", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "。"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "。", "first_candidate": "。", "candidates_include": ["。", "."]}},
+        {"op": "select", "text": ".", "expect": {"preedit": "."}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "."}}
+      ],
+      "final": {"A": {"committed": "."}}
+    },
+    {
+      "id": "EX-SCRIPT-K",
+      "purpose": "kanji と打って未確定のまま Control+K を押すと、一つの文節で カンジ になり、Enter で確定される",
+      "contract": ["4.4 文字種を変える例", "4.1 Control の表", "4.1 COMPOSING/文字種を変える"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji", "expect": {"preedit": "かんじ"}},
+        {"op": "key", "kind": "char", "char": "k", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "カンジ", "segment_count": 1, "focused_segment": 0, "segments": ["カンジ"], "segment_readings": ["かんじ"], "selected_text": "カンジ", "candidates_include": ["漢字", "かんじ", "カンジ", "ｶﾝｼﾞ", "ｋａｎｊｉ", "kanji"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "カンジ", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "カンジ"}}
+    },
+    {
+      "id": "EX-SCRIPT-L",
+      "purpose": "kanji と打って未確定のまま Control+L を押すと、一つの文節で ｋａｎｊｉ になり、Enter で確定される",
+      "contract": ["4.4 文字種を変える例", "4.1 Control の表", "4.1 COMPOSING/文字種を変える"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji", "expect": {"preedit": "かんじ"}},
+        {"op": "key", "kind": "char", "char": "l", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "ｋａｎｊｉ", "segment_count": 1, "focused_segment": 0, "segments": ["ｋａｎｊｉ"], "segment_readings": ["かんじ"], "selected_text": "ｋａｎｊｉ", "candidates_include": ["漢字", "かんじ", "カンジ", "ｶﾝｼﾞ", "ｋａｎｊｉ", "kanji"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "ｋａｎｊｉ", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "ｋａｎｊｉ"}}
+    },
+    {
+      "id": "EX-SCRIPT-SEMICOLON",
+      "purpose": "kanji と打って未確定のまま Control+; を押すと、一つの文節で ｶﾝｼﾞ になり、Enter で確定される",
+      "contract": ["4.4 文字種を変える例", "4.1 Control の表", "4.1 COMPOSING/文字種を変える"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji", "expect": {"preedit": "かんじ"}},
+        {"op": "key", "kind": "char", "char": ";", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "ｶﾝｼﾞ", "segment_count": 1, "focused_segment": 0, "segments": ["ｶﾝｼﾞ"], "segment_readings": ["かんじ"], "selected_text": "ｶﾝｼﾞ", "candidates_include": ["漢字", "かんじ", "カンジ", "ｶﾝｼﾞ", "ｋａｎｊｉ", "kanji"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "ｶﾝｼﾞ", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "ｶﾝｼﾞ"}}
+    },
+    {
+      "id": "EX-SCRIPT-COLON",
+      "purpose": "kanji と打って未確定のまま Control+: を押すと、一つの文節で kanji になり、Enter で確定される",
+      "contract": ["4.4 文字種を変える例", "4.1 Control の表", "4.1 COMPOSING/文字種を変える"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji", "expect": {"preedit": "かんじ"}},
+        {"op": "key", "kind": "char", "char": ":", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "kanji", "segment_count": 1, "focused_segment": 0, "segments": ["kanji"], "segment_readings": ["かんじ"], "selected_text": "kanji", "candidates_include": ["漢字", "かんじ", "カンジ", "ｶﾝｼﾞ", "ｋａｎｊｉ", "kanji"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "kanji", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "kanji"}}
+    },
+    {
+      "id": "EX-SCRIPT-J",
+      "purpose": "kanji と打って未確定のまま Control+J を押すと、一つの文節で かんじ になり、Enter で確定される",
+      "contract": ["4.4 文字種を変える例", "4.1 Control の表", "4.1 COMPOSING/文字種を変える"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji", "expect": {"preedit": "かんじ"}},
+        {"op": "key", "kind": "char", "char": "j", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "かんじ", "segment_count": 1, "focused_segment": 0, "segments": ["かんじ"], "segment_readings": ["かんじ"], "selected_text": "かんじ", "candidates_include": ["漢字", "かんじ", "カンジ", "ｶﾝｼﾞ", "ｋａｎｊｉ", "kanji"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かんじ", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "かんじ"}}
+    },
+    {
+      "id": "EX-SCRIPT-IN-CONVERSION",
+      "purpose": "変換した直後に → で「する」の文節へ移り Control+K を押すと、こう｜スル｜必要が｜ある になる",
+      "contract": ["4.4 文字種を変える例", "4.1 CONVERTING/文字種を変える（文節の区切りと、ほかの文節は変わらない）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "right", "remember": "suru"},
+        {"op": "key", "kind": "char", "char": "k", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "segments": ["こう", "スル", "必要が", "ある"], "segment_readings": ["こう", "する", "ひつようが", "ある"], "focused_segment": 1, "same_list_as": "suru", "selected_text": "スル"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "こうスル必要がある"}}
+      ],
+      "final": {"A": {"committed": "こうスル必要がある"}}
+    },
+    {
+      "id": "EX-RESIZE",
+      "purpose": "kyouhaishaniiku を変換した直後に Shift+← を押すと 今日｜歯医者に｜行く、続けて Shift+→ を押すと 今日は｜医者に｜行く に戻る",
+      "contract": ["4.4 文節の伸縮の例", "4.1 CONVERTING/Shift+←、Shift+→", "4.5 伸縮"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kyouhaishaniiku"},
+        {"op": "key", "kind": "space", "expect": {"segments": ["今日は", "医者に", "行く"], "focused_segment": 0}},
+        {"op": "key", "kind": "left", "mods": ["shift"], "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "今日歯医者に行く", "segments": ["今日", "歯医者に", "行く"], "segment_readings": ["きょう", "はいしゃに", "いく"], "focused_segment": 0, "focus_start_utf16": 0, "focus_len_utf16": 2, "selected_index": 0, "list_id": "new", "flags": []}},
+        {"op": "key", "kind": "right", "mods": ["shift"], "expect": {"handled": 1, "state": "CONVERTING", "preedit": "今日は医者に行く", "segments": ["今日は", "医者に", "行く"], "segment_readings": ["きょうは", "いしゃに", "いく"], "focused_segment": 0, "selected_index": 0, "list_id": "new", "flags": []}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "今日は医者に行く"}}
+      ],
+      "final": {"A": {"committed": "今日は医者に行く"}}
+    },
+    {
+      "id": "EX-RESIZE-THEN-COMMIT",
+      "purpose": "伸縮した区切りのまま確定できる（今日歯医者に行く）",
+      "contract": ["4.4 文節の伸縮の例", "4.1 CONVERTING/Enter"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kyouhaishaniiku"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "left", "mods": ["shift"], "expect": {"segments": ["今日", "歯医者に", "行く"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "今日歯医者に行く", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "今日歯医者に行く"}}
+    }
+  ]
+}

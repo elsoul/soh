@@ -1,0 +1,251 @@
+{
+  "schema": 2,
+  "suite": "api-and-engine",
+  "title": "契約 3、4.3、4.8: commit、cancel、snapshot、エンジンの寿命、辞書ファイルからのエンジン作成、辞書の名前",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面に由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 3 の契約）と include/soh_core.h から、製品コードを読まずに導出した。期待値は作成者が決め、JSON への書き出しにだけ補助スクリプトを使った。この JSON が正本である。",
+  "created": "2026-11-29",
+  "context": "なし。入力開始前の文脈、学習状態、作業範囲を使わない条件（文脈なし）。エンジンは soh_engine_new（組み込みの人工辞書）。",
+  "cases": [
+    {
+      "id": "API-COMMIT-COMPOSING",
+      "purpose": "soh_session_commit は、未確定中は表示していた文字列を確定して IDLE に戻る。handled は 1",
+      "contract": ["3 フォーカスを失う…ときは soh_session_commit を呼び", "include/soh_core.h soh_session_commit"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "commit", "expect": {"handled": 1, "state": "IDLE", "commit": "かんじ", "preedit": "", "preedit_len_utf16": 0, "caret_utf16": 0}},
+        {"op": "commit", "expect": {"handled": 1, "state": "IDLE", "commit": ""}}
+      ],
+      "final": {"A": {"committed": "かんじ", "client": "かんじ"}}
+    },
+    {
+      "id": "API-COMMIT-FIXES-TRAILING-N",
+      "purpose": "キー以外による確定も、Enter と同じく末尾の n を「ん」にする",
+      "contract": ["4.3 キー以外による確定（soh_session_commit）も、Enter と同じく末尾の n を「ん」にする（ほn は ほん）", "3 未確定中は末尾の n を「ん」にして確定し"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "hon", "expect": {"preedit": "ほn"}},
+        {"op": "commit", "expect": {"commit": "ほん", "state": "IDLE"}},
+        {"op": "type", "text": "n"},
+        {"op": "commit", "expect": {"commit": "ん"}},
+        {"op": "type", "text": "kaku"},
+        {"op": "key", "kind": "left"},
+        {"op": "key", "kind": "char", "char": "n", "expect": {"preedit": "かnく"}},
+        {"op": "commit", "expect": {"commit": "かんく"}}
+      ],
+      "final": {"A": {"committed": "ほんんかんく"}}
+    },
+    {
+      "id": "API-COMMIT-OTHER-PENDING-SPELLINGS",
+      "purpose": "末尾の n 以外の途中の綴りは、表示のまま確定する",
+      "contract": ["4.3 それ以外の途中の綴りは表示のまま確定する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kak", "expect": {"preedit": "かk"}},
+        {"op": "commit", "expect": {"commit": "かk"}},
+        {"op": "type", "text": "kitt"},
+        {"op": "commit", "expect": {"commit": "きっt"}},
+        {"op": "type", "text": "sh"},
+        {"op": "commit", "expect": {"commit": "sh"}}
+      ],
+      "final": {"A": {"committed": "かkきっtsh"}}
+    },
+    {
+      "id": "API-COMMIT-PENDING-NY",
+      "purpose": "キー以外による確定は、Enter とまったく同じ文字列を確定する。途中の綴り ny は んy になる",
+      "contract": ["4.3 キー以外による確定（soh_session_commit）と、修飾付きのキーによる確定は、Enter とまったく同じ文字列を確定する（ほn は ほん、ny は んy）"],
+      "basis": "explicit",
+      "note": "入力モードの切替による確定も soh_session_commit と同じ確定である（4.6）。",
+      "steps": [
+        {"op": "type", "text": "ny", "expect": {"preedit": "ny"}},
+        {"op": "commit", "expect": {"commit": "んy", "state": "IDLE"}},
+        {"op": "type", "text": "kany"},
+        {"op": "set_mode", "mode": "DIRECT", "expect": {"commit": "かんy", "input_mode": "DIRECT"}}
+      ],
+      "final": {"A": {"committed": "んyかんy"}}
+    },
+    {
+      "id": "API-COMMIT-CONVERTING",
+      "purpose": "soh_session_commit は、変換中はすべての文節の選択中の候補を確定する",
+      "contract": ["3 変換中は、すべての文節の選択中の候補を確定する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "right"},
+        {"op": "select", "text": "刷る"},
+        {"op": "key", "kind": "end"},
+        {"op": "commit", "expect": {"handled": 1, "state": "IDLE", "commit": "こう刷る必要がある", "segment_count": 0, "candidate_count": 0, "flags": []}}
+      ],
+      "final": {"A": {"committed": "こう刷る必要がある"}}
+    },
+    {
+      "id": "API-CANCEL",
+      "purpose": "soh_session_cancel は確定せずに破棄して IDLE に戻る。handled は 1",
+      "contract": ["3 確定先がないときは soh_session_cancel で破棄する", "include/soh_core.h soh_session_cancel"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "cancel", "expect": {"handled": 1, "state": "IDLE", "commit": ""}},
+        {"op": "type", "text": "kanji"},
+        {"op": "cancel", "expect": {"handled": 1, "state": "IDLE", "commit": "", "preedit": ""}},
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "right"},
+        {"op": "key", "kind": "space"},
+        {"op": "cancel", "expect": {"handled": 1, "state": "IDLE", "commit": "", "segment_count": 0, "flags": []}},
+        {"op": "type", "text": "a", "expect": {"preedit": "あ"}}
+      ],
+      "final": {"A": {"committed": "", "preedit": "あ"}}
+    },
+    {
+      "id": "API-SNAPSHOT",
+      "purpose": "soh_session_snapshot は状態を変えずに、flags を含めて最後の応答と同じ現在の状態を返す。commit は空、handled は 0",
+      "contract": ["4.2 soh_session_snapshot は、flags を含めて、最後の応答と同じ現在の状態を返す", "include/soh_core.h soh_session_snapshot"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "snapshot", "expect": {"handled": 0, "commit": "", "state": "IDLE", "unchanged": true}},
+        {"op": "type", "text": "kan"},
+        {"op": "snapshot", "expect": {"handled": 0, "commit": "", "state": "COMPOSING", "preedit": "かn", "caret_utf16": 2, "unchanged": true}},
+        {"op": "key", "kind": "left"},
+        {"op": "snapshot", "expect": {"preedit": "かん", "caret_utf16": 1, "unchanged": true}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かん"}},
+        {"op": "snapshot", "expect": {"handled": 0, "commit": "", "state": "IDLE", "unchanged": true}},
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "right"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"handled": 0, "commit": "", "state": "CONVERTING", "focused_segment": 1, "selected_index": 1, "flags": ["SHOW_CANDIDATES"], "segment_count": 4, "unchanged": true}},
+        {"op": "snapshot", "expect": {"unchanged": true}},
+        {"op": "key", "kind": "enter"}
+      ],
+      "final": {"A": {"state": "IDLE"}}
+    },
+    {
+      "id": "API-ENGINE-FREED-FIRST",
+      "purpose": "エンジンを先に解放しても、作成済みのセッションは有効で、変換もできる",
+      "contract": ["3 エンジンを先に解放しても、作成済みのセッションは有効である"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan", "session": "A"},
+        {"op": "new_session", "session": "B"},
+        {"op": "free_engine"},
+        {"op": "type", "text": "ji", "session": "A", "expect": {"preedit": "かんじ"}},
+        {"op": "key", "kind": "space", "session": "A", "expect": {"preedit": "漢字"}},
+        {"op": "key", "kind": "enter", "session": "A", "expect": {"commit": "漢字"}},
+        {"op": "type", "text": "kousuruhitsuyougaaru", "session": "B"},
+        {"op": "key", "kind": "space", "session": "B", "expect": {"segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "right", "session": "B"},
+        {"op": "select", "session": "B", "text": "刷る"},
+        {"op": "key", "kind": "enter", "session": "B", "expect": {"commit": "こう刷る必要がある"}},
+        {"op": "reconvert", "session": "A", "text": "にほんご", "expect": {"status": "OK", "preedit": "日本語"}},
+        {"op": "key", "kind": "escape", "session": "A", "expect": {"commit": "にほんご"}}
+      ],
+      "final": {"A": {"committed": "漢字にほんご"}, "B": {"committed": "こう刷る必要がある"}}
+    },
+    {
+      "id": "API-ABI-VERSION",
+      "purpose": "soh_abi_version は 6 を返し、違う版を名乗るエンジン作成は SOH_STATUS_ABI_MISMATCH",
+      "contract": ["冒頭 ABI 版は SOH_ABI_VERSION = 6", "include/soh_core.h SOH_STATUS_ABI_MISMATCH"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "abi_version", "expect": {"value": 6}},
+        {"op": "ffi", "call": "engine_new_bad_abi", "abi": 0, "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_new_bad_abi", "abi": 1, "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_new_bad_abi", "abi": 2, "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_new_bad_abi", "abi": 3, "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_new_bad_abi", "abi": 4, "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_new_bad_abi", "abi": 5, "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_new_bad_abi", "abi": 7, "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_new_bad_abi", "abi": 4294967295, "expect": {"status": "ABI_MISMATCH"}}
+      ]
+    },
+    {
+      "id": "API-DICTIONARY-FILE-MISSING",
+      "purpose": "存在しないパスからのエンジン作成は SOH_STATUS_DICTIONARY で、エンジンは作られない",
+      "contract": ["4.8 変換エンジンと辞書", "include/soh_core.h soh_engine_new_with_dictionary"],
+      "basis": "explicit",
+      "note": "失敗の後も、soh_engine_new で作った既存のエンジンとセッションは使える。",
+      "steps": [
+        {"op": "ffi", "call": "engine_dict", "path": "missing", "expect": {"status": "DICTIONARY"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"preedit": "漢字"}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    },
+    {
+      "id": "API-DICTIONARY-FILE-UNREADABLE",
+      "purpose": "辞書でないファイル（擬似乱数のバイト列、空のファイル、ディレクトリ）は SOH_STATUS_DICTIONARY",
+      "contract": ["4.8 変換エンジンと辞書", "include/soh_core.h soh_engine_new_with_dictionary", "4.8 コアが読めない版や壊れたファイルは SOH_STATUS_DICTIONARY で拒否する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "engine_dict", "path": "garbage", "expect": {"status": "DICTIONARY"}},
+        {"op": "ffi", "call": "engine_dict", "path": "empty", "expect": {"status": "DICTIONARY"}},
+        {"op": "ffi", "call": "engine_dict", "path": "directory", "expect": {"status": "DICTIONARY"}}
+      ]
+    },
+    {
+      "id": "API-DICTIONARY-PATH-ARGUMENTS",
+      "purpose": "辞書のパスが不正な UTF-8 のときと、出力先が NULL のときは SOH_STATUS_INVALID_ARGUMENT",
+      "contract": ["4.8 変換エンジンと辞書", "include/soh_core.h soh_engine_new_with_dictionary", "5 ホストから渡す文字列（辞書のパス…）も同じで、不正な UTF-8 は SOH_STATUS_INVALID_ARGUMENT になる", "6 null ポインターの検査を最初に行う"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "engine_dict", "path": "invalid_utf8", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "engine_dict_null_out", "expect": {"status": "INVALID_ARGUMENT"}}
+      ]
+    },
+    {
+      "id": "API-DICTIONARY-EMPTY-PATH",
+      "purpose": "長さ 0 のパスは、ポインターが NULL でも空の文字列として受け付け、SOH_STATUS_DICTIONARY になる",
+      "contract": ["4.8 変換エンジンと辞書", "include/soh_core.h soh_engine_new_with_dictionary", "5 長さが 0 のときは、ポインターが null でも空の文字列として受け付ける（辞書のパスは SOH_STATUS_DICTIONARY）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "engine_dict", "path": "empty_path", "expect": {"status": "DICTIONARY"}},
+        {"op": "ffi", "call": "engine_dict", "path": "null", "expect": {"status": "DICTIONARY"}}
+      ]
+    },
+    {
+      "id": "API-DICTIONARY-BAD-ABI",
+      "purpose": "違う ABI 版を名乗る soh_engine_new_with_dictionary は、パスや辞書ファイルを見る前に SOH_STATUS_ABI_MISMATCH を返す",
+      "contract": ["4.8 変換エンジンと辞書", "include/soh_core.h soh_engine_new_with_dictionary", "6 エンジンの作成では、null の次に ABI 版を検査し（SOH_STATUS_ABI_MISMATCH）、その後にパスの UTF-8、最後に辞書ファイルを検査する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 5, "path": "missing", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 5, "path": "garbage", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 5, "path": "invalid_utf8", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 5, "path": "empty_path", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 5, "path": "null", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 7, "path": "missing", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 7, "path": "garbage", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 7, "path": "invalid_utf8", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 7, "path": "empty_path", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 7, "path": "null", "expect": {"status": "ABI_MISMATCH"}}
+      ]
+    },
+    {
+      "id": "API-DICTIONARY-LABEL",
+      "purpose": "soh_engine_dictionary_label は、辞書を示す短い名前を返す。文字列はエンジンが所有し、セッションの操作で変わらない",
+      "contract": ["4.8 soh_engine_dictionary_label は、どの辞書で動いているかを示す短い名前を返す", "5 soh_engine_dictionary_label の結果だけはエンジンが所有する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "label"},
+        {"op": "ffi", "call": "label_null_engine", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "label_null_out", "expect": {"status": "INVALID_ARGUMENT"}}
+      ]
+    },
+    {
+      "id": "API-DICTIONARY-NULL-BEFORE-ABI",
+      "purpose": "null の検査は ABI 版の検査より先。出力先が null、または長さが 0 でない null のパスは、版が違っていても SOH_STATUS_INVALID_ARGUMENT",
+      "contract": ["4.8 変換エンジンと辞書", "include/soh_core.h soh_engine_new_with_dictionary", "6 エンジンの作成では、null の次に ABI 版を検査し（SOH_STATUS_ABI_MISMATCH）、その後にパスの UTF-8、最後に辞書ファイルを検査する", "5 長さが 0 でない null は SOH_STATUS_INVALID_ARGUMENT である"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "engine_dict", "path": "null_nonzero", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 5, "path": "null_nonzero", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 7, "path": "null_nonzero", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "engine_dict_null_out", "abi": 5, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "engine_dict_null_out", "abi": 7, "expect": {"status": "INVALID_ARGUMENT"}}
+      ]
+    }
+  ]
+}

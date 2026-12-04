@@ -1,0 +1,812 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-KEIYOU-001",
+      "tier": "required",
+      "tags": ["活用", "形容詞", "短文"],
+      "keys": "kyouhasamui",
+      "reading": "きょうはさむい",
+      "segments": [
+        { "reading": "きょうは", "accept": ["今日は"] },
+        { "reading": "さむい", "accept": ["寒い"] }
+      ],
+      "accept": ["今日は寒い"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-002",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "短文"],
+      "keys": "soragaaoi",
+      "reading": "そらがあおい",
+      "segments": [
+        { "reading": "そらが", "accept": ["空が"] },
+        { "reading": "あおい", "accept": ["青い"] }
+      ],
+      "accept": ["空が青い"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-003",
+      "tier": "required",
+      "tags": ["活用", "形容詞", "文節"],
+      "keys": "konoheyahahiroi",
+      "reading": "このへやはひろい",
+      "segments": [
+        { "reading": "この", "accept": ["この"] },
+        { "reading": "へやは", "accept": ["部屋は"] },
+        { "reading": "ひろい", "accept": ["広い"] }
+      ],
+      "accept": ["この部屋は広い"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-004",
+      "tier": "required",
+      "tags": ["活用", "形容詞", "短文"],
+      "keys": "ekikaratooi",
+      "reading": "えきからとおい",
+      "segments": [
+        { "reading": "えきから", "accept": ["駅から"] },
+        { "reading": "とおい", "accept": ["遠い"] }
+      ],
+      "accept": ["駅から遠い"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-005",
+      "tier": "required",
+      "tags": ["活用", "形容詞", "五段", "た形", "文節"],
+      "keys": "atarashiikutsuwokatta",
+      "reading": "あたらしいくつをかった",
+      "segments": [
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "くつを", "accept": ["靴を"] },
+        { "reading": "かった", "accept": ["買った"] }
+      ],
+      "accept": ["新しい靴を買った"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-006",
+      "tier": "required",
+      "tags": ["活用", "形容詞", "否定", "短文"],
+      "keys": "nedangatakakunai",
+      "reading": "ねだんがたかくない",
+      "segments": [
+        { "reading": "ねだんが", "accept": ["値段が"] },
+        { "reading": "たかくない", "accept": ["高くない"] }
+      ],
+      "accept": ["値段が高くない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-007",
+      "tier": "required",
+      "tags": ["活用", "形容詞", "た形", "短文"],
+      "keys": "ryokouhatanoshikattadesu",
+      "reading": "りょこうはたのしかったです",
+      "segments": [
+        { "reading": "りょこうは", "accept": ["旅行は"] },
+        { "reading": "たのしかったです", "accept": ["楽しかったです"] }
+      ],
+      "accept": ["旅行は楽しかったです"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-008",
+      "tier": "required",
+      "tags": ["活用", "形容詞", "五段", "文節"],
+      "keys": "tsumetaimizuwonomu",
+      "reading": "つめたいみずをのむ",
+      "segments": [
+        { "reading": "つめたい", "accept": ["冷たい"] },
+        { "reading": "みずを", "accept": ["水を"] },
+        { "reading": "のむ", "accept": ["飲む"] }
+      ],
+      "accept": ["冷たい水を飲む"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-009",
+      "tier": "required",
+      "tags": ["活用", "形容動詞", "文節"],
+      "keys": "karehashinsetsunahitodesu",
+      "reading": "かれはしんせつなひとです",
+      "segments": [
+        { "reading": "かれは", "accept": ["彼は"] },
+        { "reading": "しんせつな", "accept": ["親切な"] },
+        { "reading": "ひとです", "accept": ["人です"] }
+      ],
+      "accept": ["彼は親切な人です"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-010",
+      "tier": "required",
+      "tags": ["活用", "形容動詞", "短文"],
+      "keys": "totemobenridesu",
+      "reading": "とてもべんりです",
+      "segments": [
+        { "reading": "とても", "accept": ["とても"] },
+        { "reading": "べんりです", "accept": ["便利です"] }
+      ],
+      "accept": ["とても便利です"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-011",
+      "tier": "required",
+      "tags": ["活用", "形容動詞", "一段", "文節"],
+      "keys": "hitsuyounashoruiwoatsumeru",
+      "reading": "ひつようなしょるいをあつめる",
+      "segments": [
+        { "reading": "ひつような", "accept": ["必要な"] },
+        { "reading": "しょるいを", "accept": ["書類を"] },
+        { "reading": "あつめる", "accept": ["集める"] }
+      ],
+      "accept": ["必要な書類を集める"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-012",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "文節"],
+      "keys": "sukinatabemonohanandesuka",
+      "reading": "すきなたべものはなんですか",
+      "segments": [
+        { "reading": "すきな", "accept": ["好きな"] },
+        { "reading": "たべものは", "accept": ["食べ物は"] },
+        { "reading": "なんですか", "accept": ["何ですか", "なんですか"] }
+      ],
+      "accept": ["好きな食べ物は何ですか", "好きな食べ物はなんですか"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 何ですか／なんですか。"
+    },
+    {
+      "id": "BS-KEIYOU-013",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "て形", "文節"],
+      "keys": "isogashikutejikanganai",
+      "reading": "いそがしくてじかんがない",
+      "segments": [
+        { "reading": "いそがしくて", "accept": ["忙しくて"] },
+        { "reading": "じかんが", "accept": ["時間が"] },
+        { "reading": "ない", "accept": ["ない", "無い"] }
+      ],
+      "accept": ["忙しくて時間がない", "忙しくて時間が無い"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ない／無い。"
+    },
+    {
+      "id": "BS-KEIYOU-014",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "五段", "文節"],
+      "keys": "mijikaibunshouwokaku",
+      "reading": "みじかいぶんしょうをかく",
+      "segments": [
+        { "reading": "みじかい", "accept": ["短い"] },
+        { "reading": "ぶんしょうを", "accept": ["文章を"] },
+        { "reading": "かく", "accept": ["書く"] }
+      ],
+      "accept": ["短い文章を書く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-015",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "文節"],
+      "keys": "konohonhaomoshiroi",
+      "reading": "このほんはおもしろい",
+      "segments": [
+        { "reading": "この", "accept": ["この"] },
+        { "reading": "ほんは", "accept": ["本は"] },
+        { "reading": "おもしろい", "accept": ["面白い", "おもしろい"] }
+      ],
+      "accept": ["この本は面白い", "この本はおもしろい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 面白い／おもしろい。"
+    },
+    {
+      "id": "BS-KEIYOU-016",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "た形", "同音異義語", "短文"],
+      "keys": "kinouhaatsukatta",
+      "reading": "きのうはあつかった",
+      "segments": [
+        { "reading": "きのうは", "accept": ["昨日は"] },
+        { "reading": "あつかった", "accept": ["暑かった"] }
+      ],
+      "accept": ["昨日は暑かった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-017",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "五段", "た形", "短文"],
+      "keys": "tenkigayokunatta",
+      "reading": "てんきがよくなった",
+      "segments": [
+        { "reading": "てんきが", "accept": ["天気が"] },
+        { "reading": "よくなった", "accept": ["よくなった", "良くなった"] }
+      ],
+      "accept": ["天気がよくなった", "天気が良くなった"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: よくなった／良くなった。"
+    },
+    {
+      "id": "BS-KEIYOU-018",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "短文"],
+      "keys": "karadaniwarui",
+      "reading": "からだにわるい",
+      "segments": [
+        { "reading": "からだに", "accept": ["体に", "身体に"] },
+        { "reading": "わるい", "accept": ["悪い"] }
+      ],
+      "accept": ["体に悪い", "身体に悪い"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 体に／身体に。"
+    },
+    {
+      "id": "BS-KEIYOU-019",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "一段", "た形", "文節"],
+      "keys": "furuishashinwomitsuketa",
+      "reading": "ふるいしゃしんをみつけた",
+      "segments": [
+        { "reading": "ふるい", "accept": ["古い"] },
+        { "reading": "しゃしんを", "accept": ["写真を"] },
+        { "reading": "みつけた", "accept": ["見つけた", "見付けた"] }
+      ],
+      "accept": ["古い写真を見つけた", "古い写真を見付けた"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 見つけた／見付けた。"
+    },
+    {
+      "id": "BS-KEIYOU-020",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "て形", "短文"],
+      "keys": "karukutetsukaiyasui",
+      "reading": "かるくてつかいやすい",
+      "segments": [
+        { "reading": "かるくて", "accept": ["軽くて"] },
+        { "reading": "つかいやすい", "accept": ["使いやすい", "使い易い"] }
+      ],
+      "accept": ["軽くて使いやすい", "軽くて使い易い"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 使いやすい／使い易い。"
+    },
+    {
+      "id": "BS-KEIYOU-021",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "た形", "短文"],
+      "keys": "totemoureshikatta",
+      "reading": "とてもうれしかった",
+      "segments": [
+        { "reading": "とても", "accept": ["とても"] },
+        { "reading": "うれしかった", "accept": ["嬉しかった", "うれしかった"] }
+      ],
+      "accept": ["とても嬉しかった", "とてもうれしかった"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 嬉しかった／うれしかった。"
+    },
+    {
+      "id": "BS-KEIYOU-022",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "五段", "文節"],
+      "keys": "ookiikoedehanasu",
+      "reading": "おおきいこえではなす",
+      "segments": [
+        { "reading": "おおきい", "accept": ["大きい"] },
+        { "reading": "こえで", "accept": ["声で"] },
+        { "reading": "はなす", "accept": ["話す"] }
+      ],
+      "accept": ["大きい声で話す"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-023",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "否定", "た形", "短文"],
+      "keys": "eigahaomoshirokunakatta",
+      "reading": "えいがはおもしろくなかった",
+      "segments": [
+        { "reading": "えいがは", "accept": ["映画は"] },
+        { "reading": "おもしろくなかった", "accept": ["面白くなかった", "おもしろくなかった"] }
+      ],
+      "accept": ["映画は面白くなかった", "映画はおもしろくなかった"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 面白くなかった／おもしろくなかった。"
+    },
+    {
+      "id": "BS-KEIYOU-024",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "一段", "文節"],
+      "keys": "amaimonogatabetai",
+      "reading": "あまいものがたべたい",
+      "segments": [
+        { "reading": "あまい", "accept": ["甘い"] },
+        { "reading": "ものが", "accept": ["ものが", "物が"] },
+        { "reading": "たべたい", "accept": ["食べたい"] }
+      ],
+      "accept": ["甘いものが食べたい", "甘い物が食べたい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ものが／物が。"
+    },
+    {
+      "id": "BS-KEIYOU-025",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "仮定", "五段", "ます形", "短文"],
+      "keys": "yasukerebakaimasu",
+      "reading": "やすければかいます",
+      "segments": [
+        { "reading": "やすければ", "accept": ["安ければ"] },
+        { "reading": "かいます", "accept": ["買います"] }
+      ],
+      "accept": ["安ければ買います"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-026",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "短文"],
+      "keys": "atamagaitai",
+      "reading": "あたまがいたい",
+      "segments": [
+        { "reading": "あたまが", "accept": ["頭が"] },
+        { "reading": "いたい", "accept": ["痛い"] }
+      ],
+      "accept": ["頭が痛い"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-027",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "て形", "五段", "否定", "文節"],
+      "keys": "nemukuteshigotoninaranai",
+      "reading": "ねむくてしごとにならない",
+      "segments": [
+        { "reading": "ねむくて", "accept": ["眠くて"] },
+        { "reading": "しごとに", "accept": ["仕事に"] },
+        { "reading": "ならない", "accept": ["ならない"] }
+      ],
+      "accept": ["眠くて仕事にならない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-028",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "文節"],
+      "keys": "akaruiironofuku",
+      "reading": "あかるいいろのふく",
+      "segments": [
+        { "reading": "あかるい", "accept": ["明るい"] },
+        { "reading": "いろの", "accept": ["色の"] },
+        { "reading": "ふく", "accept": ["服"] }
+      ],
+      "accept": ["明るい色の服"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-029",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "一段", "た形", "文節"],
+      "keys": "utsukushiikeshikiwomita",
+      "reading": "うつくしいけしきをみた",
+      "segments": [
+        { "reading": "うつくしい", "accept": ["美しい"] },
+        { "reading": "けしきを", "accept": ["景色を"] },
+        { "reading": "みた", "accept": ["見た", "観た"] }
+      ],
+      "accept": ["美しい景色を見た", "美しい景色を観た"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 見た／観た。"
+    },
+    {
+      "id": "BS-KEIYOU-030",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "五段", "文節"],
+      "keys": "tadashiikotaewoerabu",
+      "reading": "ただしいこたえをえらぶ",
+      "segments": [
+        { "reading": "ただしい", "accept": ["正しい"] },
+        { "reading": "こたえを", "accept": ["答えを", "答を"] },
+        { "reading": "えらぶ", "accept": ["選ぶ"] }
+      ],
+      "accept": ["正しい答えを選ぶ", "正しい答を選ぶ"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 答えを／答を。"
+    },
+    {
+      "id": "BS-KEIYOU-031",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "五段", "否定", "て形", "短文"],
+      "keys": "abunaikarachikadukanaide",
+      "reading": "あぶないからちかづかないで",
+      "segments": [
+        { "reading": "あぶないから", "accept": ["危ないから"] },
+        { "reading": "ちかづかないで", "accept": ["近づかないで", "近付かないで"] }
+      ],
+      "accept": ["危ないから近づかないで", "危ないから近付かないで"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 近づかないで／近付かないで。"
+    },
+    {
+      "id": "BS-KEIYOU-032",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "文節"],
+      "keys": "konokabanhaomosugiru",
+      "reading": "このかばんはおもすぎる",
+      "segments": [
+        { "reading": "この", "accept": ["この"] },
+        { "reading": "かばんは", "accept": ["かばんは", "鞄は", "カバンは"] },
+        { "reading": "おもすぎる", "accept": ["重すぎる", "重過ぎる"] }
+      ],
+      "accept": [
+        "このかばんは重すぎる",
+        "このかばんは重過ぎる",
+        "この鞄は重すぎる",
+        "この鞄は重過ぎる",
+        "このカバンは重すぎる",
+        "このカバンは重過ぎる"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: かばんは／鞄は／カバンは、重すぎる／重過ぎる。"
+    },
+    {
+      "id": "BS-KEIYOU-033",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "文節"],
+      "keys": "anihasegahikui",
+      "reading": "あにはせがひくい",
+      "segments": [
+        { "reading": "あには", "accept": ["兄は"] },
+        { "reading": "せが", "accept": ["背が"] },
+        { "reading": "ひくい", "accept": ["低い"] }
+      ],
+      "accept": ["兄は背が低い"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-034",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "て形", "文節"],
+      "keys": "heyagasemakutekurai",
+      "reading": "へやがせまくてくらい",
+      "segments": [
+        { "reading": "へやが", "accept": ["部屋が"] },
+        { "reading": "せまくて", "accept": ["狭くて"] },
+        { "reading": "くらい", "accept": ["暗い"] }
+      ],
+      "accept": ["部屋が狭くて暗い"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-035",
+      "tier": "measured",
+      "tags": ["活用", "形容詞", "短文"],
+      "keys": "ashitahaisogashii",
+      "reading": "あしたはいそがしい",
+      "segments": [
+        { "reading": "あしたは", "accept": ["明日は"] },
+        { "reading": "いそがしい", "accept": ["忙しい"] }
+      ],
+      "accept": ["明日は忙しい"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-036",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "否定", "短文"],
+      "keys": "kokohaanzendehanai",
+      "reading": "ここはあんぜんではない",
+      "segments": [
+        { "reading": "ここは", "accept": ["ここは"] },
+        { "reading": "あんぜんではない", "accept": ["安全ではない"] }
+      ],
+      "accept": ["ここは安全ではない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-037",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "サ変", "て形", "短文"],
+      "keys": "shizukanishitekudasai",
+      "reading": "しずかにしてください",
+      "segments": [
+        { "reading": "しずかに", "accept": ["静かに"] },
+        { "reading": "してください", "accept": ["してください", "して下さい"] }
+      ],
+      "accept": ["静かにしてください", "静かにして下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: してください／して下さい。"
+    },
+    {
+      "id": "BS-KEIYOU-038",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "文節"],
+      "keys": "konomachihashizukadesu",
+      "reading": "このまちはしずかです",
+      "segments": [
+        { "reading": "この", "accept": ["この"] },
+        { "reading": "まちは", "accept": ["町は", "街は"] },
+        { "reading": "しずかです", "accept": ["静かです"] }
+      ],
+      "accept": ["この町は静かです", "この街は静かです"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 町は／街は。"
+    },
+    {
+      "id": "BS-KEIYOU-039",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "サ変", "文節"],
+      "keys": "heyawokireinisuru",
+      "reading": "へやをきれいにする",
+      "segments": [
+        { "reading": "へやを", "accept": ["部屋を"] },
+        { "reading": "きれいに", "accept": ["きれいに", "綺麗に"] },
+        { "reading": "する", "accept": ["する"] }
+      ],
+      "accept": ["部屋をきれいにする", "部屋を綺麗にする"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: きれいに／綺麗に。"
+    },
+    {
+      "id": "BS-KEIYOU-040",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "五段", "文節"],
+      "keys": "kantannnamondaikaratoku",
+      "reading": "かんたんなもんだいからとく",
+      "segments": [
+        { "reading": "かんたんな", "accept": ["簡単な"] },
+        { "reading": "もんだいから", "accept": ["問題から"] },
+        { "reading": "とく", "accept": ["解く"] }
+      ],
+      "accept": ["簡単な問題から解く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-041",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "形容詞", "文節"],
+      "keys": "genkinakodomogaooi",
+      "reading": "げんきなこどもがおおい",
+      "segments": [
+        { "reading": "げんきな", "accept": ["元気な"] },
+        { "reading": "こどもが", "accept": ["子供が", "子どもが"] },
+        { "reading": "おおい", "accept": ["多い"] }
+      ],
+      "accept": ["元気な子供が多い", "元気な子どもが多い"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 子供が／子どもが。"
+    },
+    {
+      "id": "BS-KEIYOU-042",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "文節"],
+      "keys": "taisetsunayakusokugaaru",
+      "reading": "たいせつなやくそくがある",
+      "segments": [
+        { "reading": "たいせつな", "accept": ["大切な"] },
+        { "reading": "やくそくが", "accept": ["約束が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["大切な約束がある"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-043",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "五段", "文節"],
+      "keys": "nigiyakanatooriwoaruku",
+      "reading": "にぎやかなとおりをあるく",
+      "segments": [
+        { "reading": "にぎやかな", "accept": ["賑やかな", "にぎやかな"] },
+        { "reading": "とおりを", "accept": ["通りを"] },
+        { "reading": "あるく", "accept": ["歩く"] }
+      ],
+      "accept": ["賑やかな通りを歩く", "にぎやかな通りを歩く"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 賑やかな／にぎやかな。"
+    },
+    {
+      "id": "BS-KEIYOU-044",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "文節"],
+      "keys": "juubunnnajikangaaru",
+      "reading": "じゅうぶんなじかんがある",
+      "segments": [
+        { "reading": "じゅうぶんな", "accept": ["十分な", "充分な"] },
+        { "reading": "じかんが", "accept": ["時間が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["十分な時間がある", "充分な時間がある"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 十分な／充分な。"
+    },
+    {
+      "id": "BS-KEIYOU-045",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "文節"],
+      "keys": "fukuzatsunatetsudukigahitsuyoudesu",
+      "reading": "ふくざつなてつづきがひつようです",
+      "segments": [
+        { "reading": "ふくざつな", "accept": ["複雑な"] },
+        { "reading": "てつづきが", "accept": ["手続きが", "手続が"] },
+        { "reading": "ひつようです", "accept": ["必要です"] }
+      ],
+      "accept": ["複雑な手続きが必要です", "複雑な手続が必要です"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 手続きが／手続が。"
+    },
+    {
+      "id": "BS-KEIYOU-046",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "五段", "短文"],
+      "keys": "majimenihataraku",
+      "reading": "まじめにはたらく",
+      "segments": [
+        { "reading": "まじめに", "accept": ["真面目に", "まじめに"] },
+        { "reading": "はたらく", "accept": ["働く"] }
+      ],
+      "accept": ["真面目に働く", "まじめに働く"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 真面目に／まじめに。"
+    },
+    {
+      "id": "BS-KEIYOU-047",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "五段", "文節"],
+      "keys": "kenkounaseikatsuwookuru",
+      "reading": "けんこうなせいかつをおくる",
+      "segments": [
+        { "reading": "けんこうな", "accept": ["健康な"] },
+        { "reading": "せいかつを", "accept": ["生活を"] },
+        { "reading": "おくる", "accept": ["送る"] }
+      ],
+      "accept": ["健康な生活を送る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-048",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "一段", "同音異義語", "文節"],
+      "keys": "yuumeinaoterawotazuneru",
+      "reading": "ゆうめいなおてらをたずねる",
+      "segments": [
+        { "reading": "ゆうめいな", "accept": ["有名な"] },
+        { "reading": "おてらを", "accept": ["お寺を"] },
+        { "reading": "たずねる", "accept": ["訪ねる"] }
+      ],
+      "accept": ["有名なお寺を訪ねる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-049",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "た形", "短文"],
+      "keys": "shikenhakantandatta",
+      "reading": "しけんはかんたんだった",
+      "segments": [
+        { "reading": "しけんは", "accept": ["試験は"] },
+        { "reading": "かんたんだった", "accept": ["簡単だった"] }
+      ],
+      "accept": ["試験は簡単だった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-050",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "否定", "ます形", "短文"],
+      "keys": "amaritokuidehaarimasen",
+      "reading": "あまりとくいではありません",
+      "segments": [
+        { "reading": "あまり", "accept": ["あまり", "余り"] },
+        { "reading": "とくいではありません", "accept": ["得意ではありません"] }
+      ],
+      "accept": ["あまり得意ではありません", "余り得意ではありません"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: あまり／余り。"
+    },
+    {
+      "id": "BS-KEIYOU-051",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "五段", "短文"],
+      "keys": "shoujikinihanasu",
+      "reading": "しょうじきにはなす",
+      "segments": [
+        { "reading": "しょうじきに", "accept": ["正直に"] },
+        { "reading": "はなす", "accept": ["話す"] }
+      ],
+      "accept": ["正直に話す"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-052",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "五段", "て形", "短文"],
+      "keys": "jiyuunitsukattekudasai",
+      "reading": "じゆうにつかってください",
+      "segments": [
+        { "reading": "じゆうに", "accept": ["自由に"] },
+        { "reading": "つかってください", "accept": ["使ってください", "使って下さい"] }
+      ],
+      "accept": ["自由に使ってください", "自由に使って下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 使ってください／使って下さい。"
+    },
+    {
+      "id": "BS-KEIYOU-053",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "サ変", "短文"],
+      "keys": "nesshinnnibenkyousuru",
+      "reading": "ねっしんにべんきょうする",
+      "segments": [
+        { "reading": "ねっしんに", "accept": ["熱心に"] },
+        { "reading": "べんきょうする", "accept": ["勉強する"] }
+      ],
+      "accept": ["熱心に勉強する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-054",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "五段", "文節"],
+      "keys": "shiawasenakimochininaru",
+      "reading": "しあわせなきもちになる",
+      "segments": [
+        { "reading": "しあわせな", "accept": ["幸せな"] },
+        { "reading": "きもちに", "accept": ["気持ちに"] },
+        { "reading": "なる", "accept": ["なる"] }
+      ],
+      "accept": ["幸せな気持ちになる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIYOU-055",
+      "tier": "measured",
+      "tags": ["活用", "形容動詞", "サ変", "可能", "否定", "ます形", "短文"],
+      "keys": "zannnennnagarasankadekimasen",
+      "reading": "ざんねんながらさんかできません",
+      "segments": [
+        { "reading": "ざんねんながら", "accept": ["残念ながら"] },
+        { "reading": "さんかできません", "accept": ["参加できません", "参加出来ません"] }
+      ],
+      "accept": ["残念ながら参加できません", "残念ながら参加出来ません"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 参加できません／参加出来ません。"
+    }
+  ]
+}

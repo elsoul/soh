@@ -1,0 +1,731 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-HINSHUTSU-001",
+      "tier": "required",
+      "tags": ["頻出語", "短文"],
+      "keys": "daijoubudesu",
+      "reading": "だいじょうぶです",
+      "segments": [
+        { "reading": "だいじょうぶです", "accept": ["大丈夫です"] }
+      ],
+      "accept": ["大丈夫です"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-002",
+      "tier": "required",
+      "tags": ["頻出語", "短文"],
+      "keys": "nihongowobenkyousuru",
+      "reading": "にほんごをべんきょうする",
+      "segments": [
+        { "reading": "にほんごを", "accept": ["日本語を"] },
+        { "reading": "べんきょうする", "accept": ["勉強する"] }
+      ],
+      "accept": ["日本語を勉強する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-003",
+      "tier": "required",
+      "tags": ["頻出語", "短文"],
+      "keys": "houhouwokangaeru",
+      "reading": "ほうほうをかんがえる",
+      "segments": [
+        { "reading": "ほうほうを", "accept": ["方法を"] },
+        { "reading": "かんがえる", "accept": ["考える"] }
+      ],
+      "accept": ["方法を考える"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-004",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "kekkawomatsu",
+      "reading": "けっかをまつ",
+      "segments": [
+        { "reading": "けっかを", "accept": ["結果を"] },
+        { "reading": "まつ", "accept": ["待つ"] }
+      ],
+      "accept": ["結果を待つ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-005",
+      "tier": "required",
+      "tags": ["頻出語", "短文"],
+      "keys": "yakusokuwomamoru",
+      "reading": "やくそくをまもる",
+      "segments": [
+        { "reading": "やくそくを", "accept": ["約束を"] },
+        { "reading": "まもる", "accept": ["守る"] }
+      ],
+      "accept": ["約束を守る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-006",
+      "tier": "required",
+      "tags": ["頻出語", "短文"],
+      "keys": "tewoarau",
+      "reading": "てをあらう",
+      "segments": [
+        { "reading": "てを", "accept": ["手を"] },
+        { "reading": "あらう", "accept": ["洗う"] }
+      ],
+      "accept": ["手を洗う"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-007",
+      "tier": "required",
+      "tags": ["頻出語", "かな書き", "短文"],
+      "keys": "konnnichiha",
+      "reading": "こんにちは",
+      "segments": [
+        { "reading": "こんにちは", "accept": ["こんにちは"] }
+      ],
+      "accept": ["こんにちは"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-008",
+      "tier": "required",
+      "tags": ["頻出語", "文節"],
+      "keys": "watashimosouomoimasu",
+      "reading": "わたしもそうおもいます",
+      "segments": [
+        { "reading": "わたしも", "accept": ["私も"] },
+        { "reading": "そう", "accept": ["そう"] },
+        { "reading": "おもいます", "accept": ["思います"] }
+      ],
+      "accept": ["私もそう思います"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-009",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "jikanganai",
+      "reading": "じかんがない",
+      "segments": [
+        { "reading": "じかんが", "accept": ["時間が"] },
+        { "reading": "ない", "accept": ["ない", "無い"] }
+      ],
+      "accept": ["時間がない", "時間が無い"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ない／無い。"
+    },
+    {
+      "id": "BS-HINSHUTSU-010",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "imigawakaranai",
+      "reading": "いみがわからない",
+      "segments": [
+        { "reading": "いみが", "accept": ["意味が"] },
+        { "reading": "わからない", "accept": ["分からない", "わからない"] }
+      ],
+      "accept": ["意味が分からない", "意味がわからない"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 分からない／わからない。"
+    },
+    {
+      "id": "BS-HINSHUTSU-011",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "shigotogaowatta",
+      "reading": "しごとがおわった",
+      "segments": [
+        { "reading": "しごとが", "accept": ["仕事が"] },
+        { "reading": "おわった", "accept": ["終わった"] }
+      ],
+      "accept": ["仕事が終わった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-012",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "kaigigahajimaru",
+      "reading": "かいぎがはじまる",
+      "segments": [
+        { "reading": "かいぎが", "accept": ["会議が"] },
+        { "reading": "はじまる", "accept": ["始まる"] }
+      ],
+      "accept": ["会議が始まる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-013",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "denwanideru",
+      "reading": "でんわにでる",
+      "segments": [
+        { "reading": "でんわに", "accept": ["電話に"] },
+        { "reading": "でる", "accept": ["出る"] }
+      ],
+      "accept": ["電話に出る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-014",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "ikenwoiu",
+      "reading": "いけんをいう",
+      "segments": [
+        { "reading": "いけんを", "accept": ["意見を"] },
+        { "reading": "いう", "accept": ["言う"] }
+      ],
+      "accept": ["意見を言う"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-015",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "ienikaeru",
+      "reading": "いえにかえる",
+      "segments": [
+        { "reading": "いえに", "accept": ["家に"] },
+        { "reading": "かえる", "accept": ["帰る"] }
+      ],
+      "accept": ["家に帰る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-016",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "denkiwokesu",
+      "reading": "でんきをけす",
+      "segments": [
+        { "reading": "でんきを", "accept": ["電気を"] },
+        { "reading": "けす", "accept": ["消す"] }
+      ],
+      "accept": ["電気を消す"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-017",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "genkidesuka",
+      "reading": "げんきですか",
+      "segments": [
+        { "reading": "げんきですか", "accept": ["元気ですか"] }
+      ],
+      "accept": ["元気ですか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-018",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "okanegatarinai",
+      "reading": "おかねがたりない",
+      "segments": [
+        { "reading": "おかねが", "accept": ["お金が"] },
+        { "reading": "たりない", "accept": ["足りない"] }
+      ],
+      "accept": ["お金が足りない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-019",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "mondaiwotoku",
+      "reading": "もんだいをとく",
+      "segments": [
+        { "reading": "もんだいを", "accept": ["問題を"] },
+        { "reading": "とく", "accept": ["解く"] }
+      ],
+      "accept": ["問題を解く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-020",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "michinimayou",
+      "reading": "みちにまよう",
+      "segments": [
+        { "reading": "みちに", "accept": ["道に"] },
+        { "reading": "まよう", "accept": ["迷う"] }
+      ],
+      "accept": ["道に迷う"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-021",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "riyuuwooshietekudasai",
+      "reading": "りゆうをおしえてください",
+      "segments": [
+        { "reading": "りゆうを", "accept": ["理由を"] },
+        { "reading": "おしえてください", "accept": ["教えてください", "教えて下さい"] }
+      ],
+      "accept": ["理由を教えてください", "理由を教えて下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 教えてください／教えて下さい。"
+    },
+    {
+      "id": "BS-HINSHUTSU-022",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "junbigadekita",
+      "reading": "じゅんびができた",
+      "segments": [
+        { "reading": "じゅんびが", "accept": ["準備が"] },
+        { "reading": "できた", "accept": ["できた", "出来た"] }
+      ],
+      "accept": ["準備ができた", "準備が出来た"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: できた／出来た。"
+    },
+    {
+      "id": "BS-HINSHUTSU-023",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "jikangakakaru",
+      "reading": "じかんがかかる",
+      "segments": [
+        { "reading": "じかんが", "accept": ["時間が"] },
+        { "reading": "かかる", "accept": ["かかる", "掛かる"] }
+      ],
+      "accept": ["時間がかかる", "時間が掛かる"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: かかる／掛かる。"
+    },
+    {
+      "id": "BS-HINSHUTSU-024",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "kiwotsukeru",
+      "reading": "きをつける",
+      "segments": [
+        { "reading": "きを", "accept": ["気を"] },
+        { "reading": "つける", "accept": ["つける", "付ける"] }
+      ],
+      "accept": ["気をつける", "気を付ける"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: つける／付ける。"
+    },
+    {
+      "id": "BS-HINSHUTSU-025",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "kagiwokakeru",
+      "reading": "かぎをかける",
+      "segments": [
+        { "reading": "かぎを", "accept": ["鍵を"] },
+        { "reading": "かける", "accept": ["かける", "掛ける"] }
+      ],
+      "accept": ["鍵をかける", "鍵を掛ける"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: かける／掛ける。"
+    },
+    {
+      "id": "BS-HINSHUTSU-026",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "bashowosagasu",
+      "reading": "ばしょをさがす",
+      "segments": [
+        { "reading": "ばしょを", "accept": ["場所を"] },
+        { "reading": "さがす", "accept": ["探す"] }
+      ],
+      "accept": ["場所を探す"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-027",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "ofuronihairu",
+      "reading": "おふろにはいる",
+      "segments": [
+        { "reading": "おふろに", "accept": ["お風呂に"] },
+        { "reading": "はいる", "accept": ["入る"] }
+      ],
+      "accept": ["お風呂に入る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-028",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "hawomigaku",
+      "reading": "はをみがく",
+      "segments": [
+        { "reading": "はを", "accept": ["歯を"] },
+        { "reading": "みがく", "accept": ["磨く"] }
+      ],
+      "accept": ["歯を磨く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-029",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "shukudaiwosuru",
+      "reading": "しゅくだいをする",
+      "segments": [
+        { "reading": "しゅくだいを", "accept": ["宿題を"] },
+        { "reading": "する", "accept": ["する"] }
+      ],
+      "accept": ["宿題をする"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-030",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "短文"],
+      "keys": "naruhodo",
+      "reading": "なるほど",
+      "segments": [
+        { "reading": "なるほど", "accept": ["なるほど"] }
+      ],
+      "accept": ["なるほど"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-031",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "短文"],
+      "keys": "sumimasen",
+      "reading": "すみません",
+      "segments": [
+        { "reading": "すみません", "accept": ["すみません"] }
+      ],
+      "accept": ["すみません"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-032",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "短文"],
+      "keys": "mochirondesu",
+      "reading": "もちろんです",
+      "segments": [
+        { "reading": "もちろんです", "accept": ["もちろんです", "勿論です"] }
+      ],
+      "accept": ["もちろんです", "勿論です"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: もちろんです／勿論です。"
+    },
+    {
+      "id": "BS-HINSHUTSU-033",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "文節"],
+      "keys": "tabunnashitatodokimasu",
+      "reading": "たぶんあしたとどきます",
+      "segments": [
+        { "reading": "たぶん", "accept": ["たぶん", "多分"] },
+        { "reading": "あした", "accept": ["明日"] },
+        { "reading": "とどきます", "accept": ["届きます"] }
+      ],
+      "accept": ["たぶん明日届きます", "多分明日届きます"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: たぶん／多分。"
+    },
+    {
+      "id": "BS-HINSHUTSU-034",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "文節"],
+      "keys": "iroironahouhougaaru",
+      "reading": "いろいろなほうほうがある",
+      "segments": [
+        { "reading": "いろいろな", "accept": ["いろいろな", "色々な"] },
+        { "reading": "ほうほうが", "accept": ["方法が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["いろいろな方法がある", "色々な方法がある"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いろいろな／色々な。"
+    },
+    {
+      "id": "BS-HINSHUTSU-035",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "文節"],
+      "keys": "souiukotomoaru",
+      "reading": "そういうこともある",
+      "segments": [
+        { "reading": "そういう", "accept": ["そういう"] },
+        { "reading": "ことも", "accept": ["ことも", "事も"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["そういうこともある", "そういう事もある"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ことも／事も。"
+    },
+    {
+      "id": "BS-HINSHUTSU-036",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "文節"],
+      "keys": "dekirudakehayakukaerimasu",
+      "reading": "できるだけはやくかえります",
+      "segments": [
+        { "reading": "できるだけ", "accept": ["できるだけ", "出来るだけ"] },
+        { "reading": "はやく", "accept": ["早く"] },
+        { "reading": "かえります", "accept": ["帰ります"] }
+      ],
+      "accept": ["できるだけ早く帰ります", "出来るだけ早く帰ります"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: できるだけ／出来るだけ。"
+    },
+    {
+      "id": "BS-HINSHUTSU-037",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "短文"],
+      "keys": "hotondoowarimashita",
+      "reading": "ほとんどおわりました",
+      "segments": [
+        { "reading": "ほとんど", "accept": ["ほとんど", "殆ど"] },
+        { "reading": "おわりました", "accept": ["終わりました"] }
+      ],
+      "accept": ["ほとんど終わりました", "殆ど終わりました"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ほとんど／殆ど。"
+    },
+    {
+      "id": "BS-HINSHUTSU-038",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "saikinnisogashii",
+      "reading": "さいきんいそがしい",
+      "segments": [
+        { "reading": "さいきん", "accept": ["最近"] },
+        { "reading": "いそがしい", "accept": ["忙しい"] }
+      ],
+      "accept": ["最近忙しい"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-039",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "短文"],
+      "keys": "zehikitekudasai",
+      "reading": "ぜひきてください",
+      "segments": [
+        { "reading": "ぜひ", "accept": ["ぜひ", "是非"] },
+        { "reading": "きてください", "accept": ["来てください", "来て下さい"] }
+      ],
+      "accept": [
+        "ぜひ来てください",
+        "ぜひ来て下さい",
+        "是非来てください",
+        "是非来て下さい"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ぜひ／是非、来てください／来て下さい。"
+    },
+    {
+      "id": "BS-HINSHUTSU-040",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "短文"],
+      "keys": "yaharimuzukashii",
+      "reading": "やはりむずかしい",
+      "segments": [
+        { "reading": "やはり", "accept": ["やはり"] },
+        { "reading": "むずかしい", "accept": ["難しい"] }
+      ],
+      "accept": ["やはり難しい"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-041",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "短文"],
+      "keys": "suguniikimasu",
+      "reading": "すぐにいきます",
+      "segments": [
+        { "reading": "すぐに", "accept": ["すぐに", "直ぐに"] },
+        { "reading": "いきます", "accept": ["行きます"] }
+      ],
+      "accept": ["すぐに行きます", "直ぐに行きます"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: すぐに／直ぐに。"
+    },
+    {
+      "id": "BS-HINSHUTSU-042",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "短文"],
+      "keys": "itsumoarigatou",
+      "reading": "いつもありがとう",
+      "segments": [
+        { "reading": "いつも", "accept": ["いつも"] },
+        { "reading": "ありがとう", "accept": ["ありがとう"] }
+      ],
+      "accept": ["いつもありがとう"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-043",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "hisashiburidesune",
+      "reading": "ひさしぶりですね",
+      "segments": [
+        { "reading": "ひさしぶりですね", "accept": ["久しぶりですね", "久し振りですね"] }
+      ],
+      "accept": ["久しぶりですね", "久し振りですね"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 久しぶりですね／久し振りですね。"
+    },
+    {
+      "id": "BS-HINSHUTSU-044",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "douomoimasuka",
+      "reading": "どうおもいますか",
+      "segments": [
+        { "reading": "どう", "accept": ["どう"] },
+        { "reading": "おもいますか", "accept": ["思いますか"] }
+      ],
+      "accept": ["どう思いますか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-045",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "短文"],
+      "keys": "nandemoiidesu",
+      "reading": "なんでもいいです",
+      "segments": [
+        { "reading": "なんでも", "accept": ["何でも", "なんでも"] },
+        { "reading": "いいです", "accept": ["いいです", "良いです"] }
+      ],
+      "accept": [
+        "何でもいいです",
+        "何でも良いです",
+        "なんでもいいです",
+        "なんでも良いです"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 何でも／なんでも、いいです／良いです。"
+    },
+    {
+      "id": "BS-HINSHUTSU-046",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "darekaimasuka",
+      "reading": "だれかいますか",
+      "segments": [
+        { "reading": "だれか", "accept": ["誰か"] },
+        { "reading": "いますか", "accept": ["いますか", "居ますか"] }
+      ],
+      "accept": ["誰かいますか", "誰か居ますか"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いますか／居ますか。"
+    },
+    {
+      "id": "BS-HINSHUTSU-047",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "文節"],
+      "keys": "onajimonowokudasai",
+      "reading": "おなじものをください",
+      "segments": [
+        { "reading": "おなじ", "accept": ["同じ"] },
+        { "reading": "ものを", "accept": ["ものを", "物を"] },
+        { "reading": "ください", "accept": ["ください", "下さい"] }
+      ],
+      "accept": [
+        "同じものをください",
+        "同じものを下さい",
+        "同じ物をください",
+        "同じ物を下さい"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ものを／物を、ください／下さい。"
+    },
+    {
+      "id": "BS-HINSHUTSU-048",
+      "tier": "measured",
+      "tags": ["頻出語", "短文"],
+      "keys": "sorehashirimasendeshita",
+      "reading": "それはしりませんでした",
+      "segments": [
+        { "reading": "それは", "accept": ["それは"] },
+        { "reading": "しりませんでした", "accept": ["知りませんでした"] }
+      ],
+      "accept": ["それは知りませんでした"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-049",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "敬語", "短文"],
+      "keys": "ohayougozaimasu",
+      "reading": "おはようございます",
+      "segments": [
+        { "reading": "おはようございます", "accept": ["おはようございます"] }
+      ],
+      "accept": ["おはようございます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-HINSHUTSU-050",
+      "tier": "measured",
+      "tags": ["頻出語", "敬語", "短文"],
+      "keys": "otsukaresamadesu",
+      "reading": "おつかれさまです",
+      "segments": [
+        { "reading": "おつかれさまです", "accept": ["お疲れ様です", "お疲れさまです"] }
+      ],
+      "accept": ["お疲れ様です", "お疲れさまです"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: お疲れ様です／お疲れさまです。"
+    },
+    {
+      "id": "BS-HINSHUTSU-051",
+      "tier": "measured",
+      "tags": ["頻出語", "かな書き", "敬語", "短文"],
+      "keys": "yoroshikuonegaishimasu",
+      "reading": "よろしくおねがいします",
+      "segments": [
+        { "reading": "よろしく", "accept": ["よろしく", "宜しく"] },
+        { "reading": "おねがいします", "accept": ["お願いします"] }
+      ],
+      "accept": ["よろしくお願いします", "宜しくお願いします"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: よろしく／宜しく。"
+    }
+  ]
+}

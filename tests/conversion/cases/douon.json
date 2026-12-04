@@ -1,0 +1,1575 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-DOUON-001",
+      "tier": "required",
+      "tags": ["同音異義語", "短文"],
+      "keys": "shashinwotoru",
+      "reading": "しゃしんをとる",
+      "segments": [
+        { "reading": "しゃしんを", "accept": ["写真を"] },
+        { "reading": "とる", "accept": ["撮る"] }
+      ],
+      "accept": ["写真を撮る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-002",
+      "tier": "required",
+      "tags": ["同音異義語", "短文"],
+      "keys": "fukuwokiru",
+      "reading": "ふくをきる",
+      "segments": [
+        { "reading": "ふくを", "accept": ["服を"] },
+        { "reading": "きる", "accept": ["着る"] }
+      ],
+      "accept": ["服を着る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-003",
+      "tier": "required",
+      "tags": ["同音異義語", "短文"],
+      "keys": "hashiwowataru",
+      "reading": "はしをわたる",
+      "segments": [
+        { "reading": "はしを", "accept": ["橋を"] },
+        { "reading": "わたる", "accept": ["渡る"] }
+      ],
+      "accept": ["橋を渡る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-004",
+      "tier": "required",
+      "tags": ["同音異義語", "短文"],
+      "keys": "byoukiwonaosu",
+      "reading": "びょうきをなおす",
+      "segments": [
+        { "reading": "びょうきを", "accept": ["病気を"] },
+        { "reading": "なおす", "accept": ["治す"] }
+      ],
+      "accept": ["病気を治す"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-005",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "hashidetaberu",
+      "reading": "はしでたべる",
+      "segments": [
+        { "reading": "はしで", "accept": ["箸で"] },
+        { "reading": "たべる", "accept": ["食べる"] }
+      ],
+      "accept": ["箸で食べる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-006",
+      "tier": "measured",
+      "tags": ["同音異義語", "文節"],
+      "keys": "michinohashiwoaruku",
+      "reading": "みちのはしをあるく",
+      "segments": [
+        { "reading": "みちの", "accept": ["道の"] },
+        { "reading": "はしを", "accept": ["端を"] },
+        { "reading": "あるく", "accept": ["歩く"] }
+      ],
+      "accept": ["道の端を歩く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-007",
+      "tier": "measured",
+      "tags": ["同音異義語", "文節"],
+      "keys": "atsuiochawonomu",
+      "reading": "あついおちゃをのむ",
+      "segments": [
+        { "reading": "あつい", "accept": ["熱い"] },
+        { "reading": "おちゃを", "accept": ["お茶を"] },
+        { "reading": "のむ", "accept": ["飲む"] }
+      ],
+      "accept": ["熱いお茶を飲む"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-008",
+      "tier": "measured",
+      "tags": ["同音異義語", "文節"],
+      "keys": "atsuihonwoyomu",
+      "reading": "あついほんをよむ",
+      "segments": [
+        { "reading": "あつい", "accept": ["厚い"] },
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "よむ", "accept": ["読む"] }
+      ],
+      "accept": ["厚い本を読む"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-009",
+      "tier": "measured",
+      "tags": ["同音異義語", "文節"],
+      "keys": "atsuinatsugakita",
+      "reading": "あついなつがきた",
+      "segments": [
+        { "reading": "あつい", "accept": ["暑い"] },
+        { "reading": "なつが", "accept": ["夏が"] },
+        { "reading": "きた", "accept": ["来た"] }
+      ],
+      "accept": ["暑い夏が来た"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-010",
+      "tier": "measured",
+      "tags": ["同音異義語", "文節"],
+      "keys": "asahayakuokiru",
+      "reading": "あさはやくおきる",
+      "segments": [
+        { "reading": "あさ", "accept": ["朝"] },
+        { "reading": "はやく", "accept": ["早く"] },
+        { "reading": "おきる", "accept": ["起きる"] }
+      ],
+      "accept": ["朝早く起きる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-011",
+      "tier": "measured",
+      "tags": ["同音異義語", "文節"],
+      "keys": "karehahayakuhashiru",
+      "reading": "かれははやくはしる",
+      "segments": [
+        { "reading": "かれは", "accept": ["彼は"] },
+        { "reading": "はやく", "accept": ["速く"] },
+        { "reading": "はしる", "accept": ["走る"] }
+      ],
+      "accept": ["彼は速く走る"],
+      "require": "top1",
+      "note": "「早く走る」も書かれるが、速度の意味を意図して「速く」だけを期待にした。"
+    },
+    {
+      "id": "BS-DOUON-012",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kusurigakiku",
+      "reading": "くすりがきく",
+      "segments": [
+        { "reading": "くすりが", "accept": ["薬が"] },
+        { "reading": "きく", "accept": ["効く"] }
+      ],
+      "accept": ["薬が効く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-013",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "hanashiwokiku",
+      "reading": "はなしをきく",
+      "segments": [
+        { "reading": "はなしを", "accept": ["話を"] },
+        { "reading": "きく", "accept": ["聞く", "聴く"] }
+      ],
+      "accept": ["話を聞く", "話を聴く"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 聞く／聴く。"
+    },
+    {
+      "id": "BS-DOUON-014",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kigakiku",
+      "reading": "きがきく",
+      "segments": [
+        { "reading": "きが", "accept": ["気が"] },
+        { "reading": "きく", "accept": ["利く"] }
+      ],
+      "accept": ["気が利く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-015",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "jikoniau",
+      "reading": "じこにあう",
+      "segments": [
+        { "reading": "じこに", "accept": ["事故に"] },
+        { "reading": "あう", "accept": ["遭う", "あう"] }
+      ],
+      "accept": ["事故に遭う", "事故にあう"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 遭う／あう。"
+    },
+    {
+      "id": "BS-DOUON-016",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "yoteiwokaeru",
+      "reading": "よていをかえる",
+      "segments": [
+        { "reading": "よていを", "accept": ["予定を"] },
+        { "reading": "かえる", "accept": ["変える"] }
+      ],
+      "accept": ["予定を変える"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-017",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "yogaakeru",
+      "reading": "よがあける",
+      "segments": [
+        { "reading": "よが", "accept": ["夜が"] },
+        { "reading": "あける", "accept": ["明ける"] }
+      ],
+      "accept": ["夜が明ける"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-018",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "sekiwoakeru",
+      "reading": "せきをあける",
+      "segments": [
+        { "reading": "せきを", "accept": ["席を"] },
+        { "reading": "あける", "accept": ["空ける"] }
+      ],
+      "accept": ["席を空ける"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-019",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "zeikinwoosameru",
+      "reading": "ぜいきんをおさめる",
+      "segments": [
+        { "reading": "ぜいきんを", "accept": ["税金を"] },
+        { "reading": "おさめる", "accept": ["納める"] }
+      ],
+      "accept": ["税金を納める"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-020",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kaishanitsutomeru",
+      "reading": "かいしゃにつとめる",
+      "segments": [
+        { "reading": "かいしゃに", "accept": ["会社に"] },
+        { "reading": "つとめる", "accept": ["勤める"] }
+      ],
+      "accept": ["会社に勤める"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-021",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "shikaiwotsutomeru",
+      "reading": "しかいをつとめる",
+      "segments": [
+        { "reading": "しかいを", "accept": ["司会を"] },
+        { "reading": "つとめる", "accept": ["務める"] }
+      ],
+      "accept": ["司会を務める"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-022",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kaiketsunitsutomeru",
+      "reading": "かいけつにつとめる",
+      "segments": [
+        { "reading": "かいけつに", "accept": ["解決に"] },
+        { "reading": "つとめる", "accept": ["努める"] }
+      ],
+      "accept": ["解決に努める"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-023",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "machigaiwonaosu",
+      "reading": "まちがいをなおす",
+      "segments": [
+        { "reading": "まちがいを", "accept": ["間違いを"] },
+        { "reading": "なおす", "accept": ["直す"] }
+      ],
+      "accept": ["間違いを直す"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-024",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "yamaninoboru",
+      "reading": "やまにのぼる",
+      "segments": [
+        { "reading": "やまに", "accept": ["山に"] },
+        { "reading": "のぼる", "accept": ["登る"] }
+      ],
+      "accept": ["山に登る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-025",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "higanoboru",
+      "reading": "ひがのぼる",
+      "segments": [
+        { "reading": "ひが", "accept": ["日が", "陽が"] },
+        { "reading": "のぼる", "accept": ["昇る"] }
+      ],
+      "accept": ["日が昇る", "陽が昇る"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 日が／陽が。"
+    },
+    {
+      "id": "BS-DOUON-026",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "koukagaaru",
+      "reading": "こうかがある",
+      "segments": [
+        { "reading": "こうかが", "accept": ["効果が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["効果がある"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-027",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "koukanatokei",
+      "reading": "こうかなとけい",
+      "segments": [
+        { "reading": "こうかな", "accept": ["高価な"] },
+        { "reading": "とけい", "accept": ["時計"] }
+      ],
+      "accept": ["高価な時計"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-028",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "unchinwoseisansuru",
+      "reading": "うんちんをせいさんする",
+      "segments": [
+        { "reading": "うんちんを", "accept": ["運賃を"] },
+        { "reading": "せいさんする", "accept": ["精算する"] }
+      ],
+      "accept": ["運賃を精算する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-029",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kurumawoseisansuru",
+      "reading": "くるまをせいさんする",
+      "segments": [
+        { "reading": "くるまを", "accept": ["車を"] },
+        { "reading": "せいさんする", "accept": ["生産する"] }
+      ],
+      "accept": ["車を生産する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-030",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kateinojijou",
+      "reading": "かていのじじょう",
+      "segments": [
+        { "reading": "かていの", "accept": ["家庭の"] },
+        { "reading": "じじょう", "accept": ["事情"] }
+      ],
+      "accept": ["家庭の事情"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-031",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "seichounokatei",
+      "reading": "せいちょうのかてい",
+      "segments": [
+        { "reading": "せいちょうの", "accept": ["成長の"] },
+        { "reading": "かてい", "accept": ["過程"] }
+      ],
+      "accept": ["成長の過程"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-032",
+      "tier": "measured",
+      "tags": ["同音異義語", "カタカナ語", "短文"],
+      "keys": "nekutaiwoshimeru",
+      "reading": "ねくたいをしめる",
+      "segments": [
+        { "reading": "ねくたいを", "accept": ["ネクタイを"] },
+        { "reading": "しめる", "accept": ["締める"] }
+      ],
+      "accept": ["ネクタイを締める"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-033",
+      "tier": "measured",
+      "tags": ["同音異義語", "カタカナ語", "短文"],
+      "keys": "doawoshimeru",
+      "reading": "どあをしめる",
+      "segments": [
+        { "reading": "どあを", "accept": ["ドアを"] },
+        { "reading": "しめる", "accept": ["閉める"] }
+      ],
+      "accept": ["ドアを閉める"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-034",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kasawosasu",
+      "reading": "かさをさす",
+      "segments": [
+        { "reading": "かさを", "accept": ["傘を"] },
+        { "reading": "さす", "accept": ["差す", "さす"] }
+      ],
+      "accept": ["傘を差す", "傘をさす"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 差す／さす。"
+    },
+    {
+      "id": "BS-DOUON-035",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "ewokaku",
+      "reading": "えをかく",
+      "segments": [
+        { "reading": "えを", "accept": ["絵を"] },
+        { "reading": "かく", "accept": ["描く"] }
+      ],
+      "accept": ["絵を描く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-036",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "jiwokaku",
+      "reading": "じをかく",
+      "segments": [
+        { "reading": "じを", "accept": ["字を"] },
+        { "reading": "かく", "accept": ["書く"] }
+      ],
+      "accept": ["字を書く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-037",
+      "tier": "measured",
+      "tags": ["同音異義語", "文節"],
+      "keys": "seijinikanshingaaru",
+      "reading": "せいじにかんしんがある",
+      "segments": [
+        { "reading": "せいじに", "accept": ["政治に"] },
+        { "reading": "かんしんが", "accept": ["関心が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["政治に関心がある"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-038",
+      "tier": "measured",
+      "tags": ["同音異義語", "文節"],
+      "keys": "karenodoryokunikanshinshita",
+      "reading": "かれのどりょくにかんしんした",
+      "segments": [
+        { "reading": "かれの", "accept": ["彼の"] },
+        { "reading": "どりょくに", "accept": ["努力に"] },
+        { "reading": "かんしんした", "accept": ["感心した"] }
+      ],
+      "accept": ["彼の努力に感心した"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-039",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "seikakunajikan",
+      "reading": "せいかくなじかん",
+      "segments": [
+        { "reading": "せいかくな", "accept": ["正確な"] },
+        { "reading": "じかん", "accept": ["時間"] }
+      ],
+      "accept": ["正確な時間"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-040",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "akaruiseikaku",
+      "reading": "あかるいせいかく",
+      "segments": [
+        { "reading": "あかるい", "accept": ["明るい"] },
+        { "reading": "せいかく", "accept": ["性格"] }
+      ],
+      "accept": ["明るい性格"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-041",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "soreigainohouhou",
+      "reading": "それいがいのほうほう",
+      "segments": [
+        { "reading": "それいがいの", "accept": ["それ以外の"] },
+        { "reading": "ほうほう", "accept": ["方法"] }
+      ],
+      "accept": ["それ以外の方法"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-042",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "igainakekka",
+      "reading": "いがいなけっか",
+      "segments": [
+        { "reading": "いがいな", "accept": ["意外な"] },
+        { "reading": "けっか", "accept": ["結果"] }
+      ],
+      "accept": ["意外な結果"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-043",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "jishinwomotsu",
+      "reading": "じしんをもつ",
+      "segments": [
+        { "reading": "じしんを", "accept": ["自信を"] },
+        { "reading": "もつ", "accept": ["持つ"] }
+      ],
+      "accept": ["自信を持つ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-044",
+      "tier": "measured",
+      "tags": ["同音異義語", "文節"],
+      "keys": "ookinajishingaokita",
+      "reading": "おおきなじしんがおきた",
+      "segments": [
+        { "reading": "おおきな", "accept": ["大きな"] },
+        { "reading": "じしんが", "accept": ["地震が"] },
+        { "reading": "おきた", "accept": ["起きた"] }
+      ],
+      "accept": ["大きな地震が起きた"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-045",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "jibunjishindekimeru",
+      "reading": "じぶんじしんできめる",
+      "segments": [
+        { "reading": "じぶんじしんで", "accept": ["自分自身で"] },
+        { "reading": "きめる", "accept": ["決める"] }
+      ],
+      "accept": ["自分自身で決める"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-046",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "hinshitsuwohoshousuru",
+      "reading": "ひんしつをほしょうする",
+      "segments": [
+        { "reading": "ひんしつを", "accept": ["品質を"] },
+        { "reading": "ほしょうする", "accept": ["保証する"] }
+      ],
+      "accept": ["品質を保証する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-047",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "songaiwohoshousuru",
+      "reading": "そんがいをほしょうする",
+      "segments": [
+        { "reading": "そんがいを", "accept": ["損害を"] },
+        { "reading": "ほしょうする", "accept": ["補償する"] }
+      ],
+      "accept": ["損害を補償する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-048",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kaigiwosaikaisuru",
+      "reading": "かいぎをさいかいする",
+      "segments": [
+        { "reading": "かいぎを", "accept": ["会議を"] },
+        { "reading": "さいかいする", "accept": ["再開する"] }
+      ],
+      "accept": ["会議を再開する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-049",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "yuujintosaikaishita",
+      "reading": "ゆうじんとさいかいした",
+      "segments": [
+        { "reading": "ゆうじんと", "accept": ["友人と"] },
+        { "reading": "さいかいした", "accept": ["再会した"] }
+      ],
+      "accept": ["友人と再会した"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-050",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "shinchouganobita",
+      "reading": "しんちょうがのびた",
+      "segments": [
+        { "reading": "しんちょうが", "accept": ["身長が"] },
+        { "reading": "のびた", "accept": ["伸びた"] }
+      ],
+      "accept": ["身長が伸びた"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-051",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "shinchounierabu",
+      "reading": "しんちょうにえらぶ",
+      "segments": [
+        { "reading": "しんちょうに", "accept": ["慎重に"] },
+        { "reading": "えらぶ", "accept": ["選ぶ"] }
+      ],
+      "accept": ["慎重に選ぶ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-052",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "eigawokanshousuru",
+      "reading": "えいがをかんしょうする",
+      "segments": [
+        { "reading": "えいがを", "accept": ["映画を"] },
+        { "reading": "かんしょうする", "accept": ["鑑賞する"] }
+      ],
+      "accept": ["映画を鑑賞する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-053",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "hokennnihairu",
+      "reading": "ほけんにはいる",
+      "segments": [
+        { "reading": "ほけんに", "accept": ["保険に"] },
+        { "reading": "はいる", "accept": ["入る"] }
+      ],
+      "accept": ["保険に入る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-054",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "igiwotonaeru",
+      "reading": "いぎをとなえる",
+      "segments": [
+        { "reading": "いぎを", "accept": ["異議を"] },
+        { "reading": "となえる", "accept": ["唱える"] }
+      ],
+      "accept": ["異議を唱える"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-055",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "shiryouwokubaru",
+      "reading": "しりょうをくばる",
+      "segments": [
+        { "reading": "しりょうを", "accept": ["資料を"] },
+        { "reading": "くばる", "accept": ["配る"] }
+      ],
+      "accept": ["資料を配る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-056",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "shiyouwohenkousuru",
+      "reading": "しようをへんこうする",
+      "segments": [
+        { "reading": "しようを", "accept": ["仕様を"] },
+        { "reading": "へんこうする", "accept": ["変更する"] }
+      ],
+      "accept": ["仕様を変更する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-057",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kaigishitsuwoshiyousuru",
+      "reading": "かいぎしつをしようする",
+      "segments": [
+        { "reading": "かいぎしつを", "accept": ["会議室を"] },
+        { "reading": "しようする", "accept": ["使用する"] }
+      ],
+      "accept": ["会議室を使用する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-058",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kiseiwokanwasuru",
+      "reading": "きせいをかんわする",
+      "segments": [
+        { "reading": "きせいを", "accept": ["規制を"] },
+        { "reading": "かんわする", "accept": ["緩和する"] }
+      ],
+      "accept": ["規制を緩和する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-059",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "shougatsunikiseisuru",
+      "reading": "しょうがつにきせいする",
+      "segments": [
+        { "reading": "しょうがつに", "accept": ["正月に"] },
+        { "reading": "きせいする", "accept": ["帰省する"] }
+      ],
+      "accept": ["正月に帰省する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-060",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "sekininwotsuikyuusuru",
+      "reading": "せきにんをついきゅうする",
+      "segments": [
+        { "reading": "せきにんを", "accept": ["責任を"] },
+        { "reading": "ついきゅうする", "accept": ["追及する"] }
+      ],
+      "accept": ["責任を追及する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-061",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "risouwotsuikyuusuru",
+      "reading": "りそうをついきゅうする",
+      "segments": [
+        { "reading": "りそうを", "accept": ["理想を"] },
+        { "reading": "ついきゅうする", "accept": ["追求する"] }
+      ],
+      "accept": ["理想を追求する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-062",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kyousounikatsu",
+      "reading": "きょうそうにかつ",
+      "segments": [
+        { "reading": "きょうそうに", "accept": ["競争に"] },
+        { "reading": "かつ", "accept": ["勝つ"] }
+      ],
+      "accept": ["競争に勝つ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-063",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kouseinahandan",
+      "reading": "こうせいなはんだん",
+      "segments": [
+        { "reading": "こうせいな", "accept": ["公正な"] },
+        { "reading": "はんだん", "accept": ["判断"] }
+      ],
+      "accept": ["公正な判断"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-064",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "keizaigakuwosenkousuru",
+      "reading": "けいざいがくをせんこうする",
+      "segments": [
+        { "reading": "けいざいがくを", "accept": ["経済学を"] },
+        { "reading": "せんこうする", "accept": ["専攻する"] }
+      ],
+      "accept": ["経済学を専攻する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-065",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "chousanotaishou",
+      "reading": "ちょうさのたいしょう",
+      "segments": [
+        { "reading": "ちょうさの", "accept": ["調査の"] },
+        { "reading": "たいしょう", "accept": ["対象"] }
+      ],
+      "accept": ["調査の対象"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-066",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "jinjiidougaaru",
+      "reading": "じんじいどうがある",
+      "segments": [
+        { "reading": "じんじいどうが", "accept": ["人事異動が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["人事異動がある"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-067",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kikangasugiru",
+      "reading": "きかんがすぎる",
+      "segments": [
+        { "reading": "きかんが", "accept": ["期間が"] },
+        { "reading": "すぎる", "accept": ["過ぎる"] }
+      ],
+      "accept": ["期間が過ぎる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-068",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "bukanishijisuru",
+      "reading": "ぶかにしじする",
+      "segments": [
+        { "reading": "ぶかに", "accept": ["部下に"] },
+        { "reading": "しじする", "accept": ["指示する"] }
+      ],
+      "accept": ["部下に指示する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-069",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kouendeasobu",
+      "reading": "こうえんであそぶ",
+      "segments": [
+        { "reading": "こうえんで", "accept": ["公園で"] },
+        { "reading": "あそぶ", "accept": ["遊ぶ"] }
+      ],
+      "accept": ["公園で遊ぶ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-070",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kouenwokiku",
+      "reading": "こうえんをきく",
+      "segments": [
+        { "reading": "こうえんを", "accept": ["講演を"] },
+        { "reading": "きく", "accept": ["聞く", "聴く"] }
+      ],
+      "accept": ["講演を聞く", "講演を聴く"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 聞く／聴く。"
+    },
+    {
+      "id": "BS-DOUON-071",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "ishinisoudansuru",
+      "reading": "いしにそうだんする",
+      "segments": [
+        { "reading": "いしに", "accept": ["医師に"] },
+        { "reading": "そうだんする", "accept": ["相談する"] }
+      ],
+      "accept": ["医師に相談する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-072",
+      "tier": "measured",
+      "tags": ["同音異義語", "文節"],
+      "keys": "tsuyoiishiwomotsu",
+      "reading": "つよいいしをもつ",
+      "segments": [
+        { "reading": "つよい", "accept": ["強い"] },
+        { "reading": "いしを", "accept": ["意志を"] },
+        { "reading": "もつ", "accept": ["持つ"] }
+      ],
+      "accept": ["強い意志を持つ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-073",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kikaiwosousasuru",
+      "reading": "きかいをそうさする",
+      "segments": [
+        { "reading": "きかいを", "accept": ["機械を"] },
+        { "reading": "そうさする", "accept": ["操作する"] }
+      ],
+      "accept": ["機械を操作する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-074",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "iikikaida",
+      "reading": "いいきかいだ",
+      "segments": [
+        { "reading": "いい", "accept": ["いい", "良い"] },
+        { "reading": "きかいだ", "accept": ["機会だ"] }
+      ],
+      "accept": ["いい機会だ", "良い機会だ"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いい／良い。"
+    },
+    {
+      "id": "BS-DOUON-075",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "shigotowohajimeru",
+      "reading": "しごとをはじめる",
+      "segments": [
+        { "reading": "しごとを", "accept": ["仕事を"] },
+        { "reading": "はじめる", "accept": ["始める"] }
+      ],
+      "accept": ["仕事を始める"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-076",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "hajimeteau",
+      "reading": "はじめてあう",
+      "segments": [
+        { "reading": "はじめて", "accept": ["初めて"] },
+        { "reading": "あう", "accept": ["会う"] }
+      ],
+      "accept": ["初めて会う"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-077",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kamiwokiru",
+      "reading": "かみをきる",
+      "segments": [
+        { "reading": "かみを", "accept": ["髪を"] },
+        { "reading": "きる", "accept": ["切る"] }
+      ],
+      "accept": ["髪を切る"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-078",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kamiwokiru",
+      "reading": "かみをきる",
+      "segments": [
+        { "reading": "かみを", "accept": ["紙を"] },
+        { "reading": "きる", "accept": ["切る"] }
+      ],
+      "accept": ["紙を切る"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-079",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kamiwokiru",
+      "reading": "かみをきる",
+      "segments": [
+        { "reading": "かみを", "accept": ["髪を", "紙を"] },
+        { "reading": "きる", "accept": ["切る"] }
+      ],
+      "accept": ["髪を切る", "紙を切る"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 髪を／紙を。先頭は「髪を」「紙を」のどちらでもよいが、そのどちらかであること。"
+    },
+    {
+      "id": "BS-DOUON-080",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kikaigaaru",
+      "reading": "きかいがある",
+      "segments": [
+        { "reading": "きかいが", "accept": ["機会が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["機会がある"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-081",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kikaigaaru",
+      "reading": "きかいがある",
+      "segments": [
+        { "reading": "きかいが", "accept": ["機械が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["機械がある"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-082",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kikaigaaru",
+      "reading": "きかいがある",
+      "segments": [
+        { "reading": "きかいが", "accept": ["機会が", "機械が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["機会がある", "機械がある"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 機会が／機械が。先頭は「機会が」「機械が」のどちらでもよいが、そのどちらかであること。"
+    },
+    {
+      "id": "BS-DOUON-083",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "jishingaaru",
+      "reading": "じしんがある",
+      "segments": [
+        { "reading": "じしんが", "accept": ["自信が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["自信がある"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-084",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "jishingaaru",
+      "reading": "じしんがある",
+      "segments": [
+        { "reading": "じしんが", "accept": ["地震が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["地震がある"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-085",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "jishingaaru",
+      "reading": "じしんがある",
+      "segments": [
+        { "reading": "じしんが", "accept": ["自信が", "地震が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["自信がある", "地震がある"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 自信が／地震が。先頭は「自信が」「地震が」のどちらでもよいが、そのどちらかであること。"
+    },
+    {
+      "id": "BS-DOUON-086",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kaitousuru",
+      "reading": "かいとうする",
+      "segments": [
+        { "reading": "かいとうする", "accept": ["回答する"] }
+      ],
+      "accept": ["回答する"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-087",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kaitousuru",
+      "reading": "かいとうする",
+      "segments": [
+        { "reading": "かいとうする", "accept": ["解答する"] }
+      ],
+      "accept": ["解答する"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-088",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "shijisuru",
+      "reading": "しじする",
+      "segments": [
+        { "reading": "しじする", "accept": ["指示する"] }
+      ],
+      "accept": ["指示する"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-089",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "shijisuru",
+      "reading": "しじする",
+      "segments": [
+        { "reading": "しじする", "accept": ["支持する"] }
+      ],
+      "accept": ["支持する"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-090",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "taiseiwototonoeru",
+      "reading": "たいせいをととのえる",
+      "segments": [
+        { "reading": "たいせいを", "accept": ["体制を"] },
+        { "reading": "ととのえる", "accept": ["整える"] }
+      ],
+      "accept": ["体制を整える"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-091",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "taiseiwototonoeru",
+      "reading": "たいせいをととのえる",
+      "segments": [
+        { "reading": "たいせいを", "accept": ["態勢を"] },
+        { "reading": "ととのえる", "accept": ["整える"] }
+      ],
+      "accept": ["態勢を整える"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-092",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "bunshouwokouseisuru",
+      "reading": "ぶんしょうをこうせいする",
+      "segments": [
+        { "reading": "ぶんしょうを", "accept": ["文章を"] },
+        { "reading": "こうせいする", "accept": ["校正する"] }
+      ],
+      "accept": ["文章を校正する"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-093",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "bunshouwokouseisuru",
+      "reading": "ぶんしょうをこうせいする",
+      "segments": [
+        { "reading": "ぶんしょうを", "accept": ["文章を"] },
+        { "reading": "こうせいする", "accept": ["構成する"] }
+      ],
+      "accept": ["文章を構成する"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-094",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "ishiwotsutaeru",
+      "reading": "いしをつたえる",
+      "segments": [
+        { "reading": "いしを", "accept": ["意思を"] },
+        { "reading": "つたえる", "accept": ["伝える"] }
+      ],
+      "accept": ["意思を伝える"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-095",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "ishiwotsutaeru",
+      "reading": "いしをつたえる",
+      "segments": [
+        { "reading": "いしを", "accept": ["意志を"] },
+        { "reading": "つたえる", "accept": ["伝える"] }
+      ],
+      "accept": ["意志を伝える"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-096",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kanji",
+      "reading": "かんじ",
+      "segments": [
+        { "reading": "かんじ", "accept": ["漢字"] }
+      ],
+      "accept": ["漢字"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-097",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kanji",
+      "reading": "かんじ",
+      "segments": [
+        { "reading": "かんじ", "accept": ["感じ"] }
+      ],
+      "accept": ["感じ"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-098",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kanji",
+      "reading": "かんじ",
+      "segments": [
+        { "reading": "かんじ", "accept": ["幹事"] }
+      ],
+      "accept": ["幹事"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-099",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kouen",
+      "reading": "こうえん",
+      "segments": [
+        { "reading": "こうえん", "accept": ["公園"] }
+      ],
+      "accept": ["公園"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-100",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kouen",
+      "reading": "こうえん",
+      "segments": [
+        { "reading": "こうえん", "accept": ["講演"] }
+      ],
+      "accept": ["講演"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-101",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kouen",
+      "reading": "こうえん",
+      "segments": [
+        { "reading": "こうえん", "accept": ["公演"] }
+      ],
+      "accept": ["公演"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-102",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "ame",
+      "reading": "あめ",
+      "segments": [
+        { "reading": "あめ", "accept": ["雨"] }
+      ],
+      "accept": ["雨"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-103",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "ame",
+      "reading": "あめ",
+      "segments": [
+        { "reading": "あめ", "accept": ["飴"] }
+      ],
+      "accept": ["飴"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-104",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "hashi",
+      "reading": "はし",
+      "segments": [
+        { "reading": "はし", "accept": ["橋"] }
+      ],
+      "accept": ["橋"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-105",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "hashi",
+      "reading": "はし",
+      "segments": [
+        { "reading": "はし", "accept": ["箸"] }
+      ],
+      "accept": ["箸"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-106",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "hashi",
+      "reading": "はし",
+      "segments": [
+        { "reading": "はし", "accept": ["端"] }
+      ],
+      "accept": ["端"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-107",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kaeru",
+      "reading": "かえる",
+      "segments": [
+        { "reading": "かえる", "accept": ["帰る"] }
+      ],
+      "accept": ["帰る"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-108",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kaeru",
+      "reading": "かえる",
+      "segments": [
+        { "reading": "かえる", "accept": ["変える"] }
+      ],
+      "accept": ["変える"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-109",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "atsui",
+      "reading": "あつい",
+      "segments": [
+        { "reading": "あつい", "accept": ["暑い"] }
+      ],
+      "accept": ["暑い"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-110",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "atsui",
+      "reading": "あつい",
+      "segments": [
+        { "reading": "あつい", "accept": ["熱い"] }
+      ],
+      "accept": ["熱い"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-111",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "atsui",
+      "reading": "あつい",
+      "segments": [
+        { "reading": "あつい", "accept": ["厚い"] }
+      ],
+      "accept": ["厚い"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-112",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kiku",
+      "reading": "きく",
+      "segments": [
+        { "reading": "きく", "accept": ["聞く"] }
+      ],
+      "accept": ["聞く"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-DOUON-113",
+      "tier": "measured",
+      "tags": ["同音異義語", "短文"],
+      "keys": "kiku",
+      "reading": "きく",
+      "segments": [
+        { "reading": "きく", "accept": ["効く"] }
+      ],
+      "accept": ["効く"],
+      "require": "reachable",
+      "note": ""
+    }
+  ]
+}

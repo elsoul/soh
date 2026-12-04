@@ -1,0 +1,13 @@
+/* Names shown in the input menu and in System Settings.
+   macos/scripts/build.sh copies this file into en.lproj and ja.lproj.
+   Each mode name is listed under both the mode key and the mode's input
+   source identifier.
+   The alphanumeric mode is "Soh (dev)" followed by the two kanji of "eisu".
+   They are written as escapes (U+82F1 U+6570) so that this file stays plain
+   ASCII and reads the same whatever encoding a tool assumes for it. */
+CFBundleName = "Soh (dev)";
+CFBundleDisplayName = "Soh (dev)";
+"com.apple.inputmethod.Japanese" = "Soh (dev)";
+"com.elsoullabo.inputmethod.SohDev.Japanese" = "Soh (dev)";
+"com.apple.inputmethod.Roman" = "Soh (dev) \U82f1\U6570";
+"com.elsoullabo.inputmethod.SohDev.Roman" = "Soh (dev) \U82f1\U6570";

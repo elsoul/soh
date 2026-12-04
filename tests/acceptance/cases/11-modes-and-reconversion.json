@@ -1,0 +1,455 @@
+{
+  "schema": 2,
+  "suite": "modes-and-reconversion",
+  "title": "契約 4.6 入力モード、4.7 再変換",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面に由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 3 の契約）と include/soh_core.h から、製品コードを読まずに導出した。期待値は作成者が決め、JSON への書き出しにだけ補助スクリプトを使った。この JSON が正本である。",
+  "created": "2026-11-29",
+  "context": "なし。入力開始前の文脈、学習状態、作業範囲を使わない条件（文脈なし）。エンジンは soh_engine_new（組み込みの人工辞書）。",
+  "cases": [
+    {
+      "id": "MODE-NEW-SESSION-IS-HIRAGANA",
+      "purpose": "新しいセッションはひらがなモードで始まり、応答の input_mode は呼び出しの後のモードを示す",
+      "contract": ["4.6 入力モード"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "snapshot", "expect": {"input_mode": "HIRAGANA", "state": "IDLE"}},
+        {"op": "type", "text": "ka", "expect": {"input_mode": "HIRAGANA"}},
+        {"op": "key", "kind": "enter", "expect": {"input_mode": "HIRAGANA"}}
+      ],
+      "final": {"A": {"input_mode": "HIRAGANA"}}
+    },
+    {
+      "id": "MODE-DIRECT-PASSES-EVERY-KEY",
+      "purpose": "英数モードでは、すべてのキーに handled = 0 を返し、状態は IDLE のまま変わらない",
+      "contract": ["4.6 入力モード", "4.1 入力モードが英数のときは、すべてのキーに handled = 0 を返し、状態は IDLE のまま変わらない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "set_mode", "mode": "DIRECT", "expect": {"handled": 1, "state": "IDLE", "commit": "", "preedit": "", "input_mode": "DIRECT", "flags": []}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "char", "char": "1", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "char", "char": ".", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "char", "char": "A", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "char", "char": "@", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "char", "char": "あ", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "space", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "enter", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "escape", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "backspace", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "tab", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "left", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "right", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "up", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "down", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "delete_forward", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "home", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "end", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "other", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "char", "char": "h", "mods": ["control"], "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "char", "char": "k", "mods": ["control"], "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "char", "char": "j", "mods": ["control"], "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "char", "char": ";", "mods": ["control"], "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "char", "char": "a", "mods": ["command"], "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE", "input_mode": "DIRECT"}},
+        {"op": "key", "kind": "space", "mods": ["shift"], "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "", "state": "IDLE", "input_mode": "DIRECT"}}
+    },
+    {
+      "id": "MODE-SWITCH-COMMITS-COMPOSITION",
+      "purpose": "未確定中にモードを切り替えると、soh_session_commit と同じ確定を先に行い、同じ応答で返す",
+      "contract": ["4.6 入力モード", "4.6 未確定または変換中なら、soh_session_commit と同じ確定を先に行い、その commit を同じ応答で返す"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan", "expect": {"preedit": "かn"}},
+        {"op": "set_mode", "mode": "DIRECT", "expect": {"handled": 1, "state": "IDLE", "commit": "かん", "preedit": "", "preedit_len_utf16": 0, "input_mode": "DIRECT"}},
+        {"op": "type", "text": "ka", "expect": {"handled": 0, "unchanged": true, "commit": "", "input_mode": "DIRECT"}},
+        {"op": "set_mode", "mode": "HIRAGANA", "expect": {"handled": 1, "state": "IDLE", "commit": "", "input_mode": "HIRAGANA"}},
+        {"op": "type", "text": "ka", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "か", "input_mode": "HIRAGANA"}}
+      ],
+      "final": {"A": {"committed": "かん", "client": "かんka", "preedit": "か"}}
+    },
+    {
+      "id": "MODE-SWITCH-COMMITS-CONVERSION",
+      "purpose": "変換中にモードを切り替えると、すべての文節の選択中の候補が確定される",
+      "contract": ["4.6 入力モード", "3 変換中は、すべての文節の選択中の候補を確定する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "right"},
+        {"op": "select", "text": "刷る"},
+        {"op": "set_mode", "mode": "DIRECT", "expect": {"handled": 1, "state": "IDLE", "commit": "こう刷る必要がある", "input_mode": "DIRECT", "segment_count": 0, "flags": []}}
+      ],
+      "final": {"A": {"committed": "こう刷る必要がある", "input_mode": "DIRECT"}}
+    },
+    {
+      "id": "MODE-SAME-MODE-CHANGES-NOTHING",
+      "purpose": "同じモードを指定した場合は何も変わらない。未確定文字列も変換もそのまま残る",
+      "contract": ["4.6 入力モード", "4.6 同じモードを指定した場合は何も変わらない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "set_mode", "mode": "HIRAGANA", "expect": {"handled": 1, "unchanged": true, "commit": "", "input_mode": "HIRAGANA"}},
+        {"op": "type", "text": "kan", "expect": {"preedit": "かn"}},
+        {"op": "set_mode", "mode": "HIRAGANA", "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かn"}},
+        {"op": "type", "text": "ji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "space", "expect": {"flags": ["SHOW_CANDIDATES"]}},
+        {"op": "set_mode", "mode": "HIRAGANA", "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "CONVERTING", "flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "enter"},
+        {"op": "set_mode", "mode": "DIRECT", "expect": {"input_mode": "DIRECT"}},
+        {"op": "set_mode", "mode": "DIRECT", "expect": {"handled": 1, "unchanged": true, "commit": "", "input_mode": "DIRECT"}}
+      ],
+      "final": {"A": {"input_mode": "DIRECT"}}
+    },
+    {
+      "id": "MODE-CANCEL-AND-COMMIT-KEEP-MODE",
+      "purpose": "soh_session_cancel と soh_session_commit はモードを変えない",
+      "contract": ["4.6 入力モード", "4.6 soh_session_cancel はモードを変えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "set_mode", "mode": "DIRECT"},
+        {"op": "cancel", "expect": {"input_mode": "DIRECT", "state": "IDLE", "commit": ""}},
+        {"op": "commit", "expect": {"input_mode": "DIRECT", "commit": ""}},
+        {"op": "snapshot", "expect": {"input_mode": "DIRECT"}},
+        {"op": "set_mode", "mode": "HIRAGANA"},
+        {"op": "type", "text": "ka"},
+        {"op": "cancel", "expect": {"input_mode": "HIRAGANA", "state": "IDLE"}},
+        {"op": "type", "text": "ka"},
+        {"op": "commit", "expect": {"input_mode": "HIRAGANA", "commit": "か"}}
+      ],
+      "final": {"A": {"committed": "か", "input_mode": "HIRAGANA"}}
+    },
+    {
+      "id": "MODE-UNKNOWN-VALUE-REJECTED",
+      "purpose": "未知の入力モードは SOH_STATUS_INVALID_ARGUMENT で、状態もモードも変わらない",
+      "contract": ["4.6 入力モード", "6 未知のキー種別や入力モードは SOH_STATUS_INVALID_ARGUMENT で、状態を変えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "raw_mode", "mode": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_mode", "mode": 3, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_mode", "mode": 255, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_mode", "mode": 4294967295, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "type", "text": "kan"},
+        {"op": "ffi", "call": "raw_mode", "mode": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "raw_mode", "mode": 3, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "COMPOSING", "preedit": "かn", "input_mode": "HIRAGANA"}},
+        {"op": "type", "text": "ji"},
+        {"op": "key", "kind": "space"},
+        {"op": "ffi", "call": "raw_mode", "mode": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "ffi", "call": "raw_mode", "mode": 2, "expect": {"status": "OK", "input_mode": "DIRECT", "commit": "漢字"}}
+      ],
+      "final": {"A": {"committed": "漢字", "input_mode": "DIRECT"}}
+    },
+    {
+      "id": "MODE-DIRECT-REJECTS-CONVERSION-CALLS",
+      "purpose": "英数モードでは変換は始まらない。選択は STALE、再変換は UNSUPPORTED",
+      "contract": ["4.6 入力モード", "6 変換中でないときは SOH_STATUS_STALE", "4.7 IDLE でひらがなモードのとき"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "set_mode", "mode": "DIRECT"},
+        {"op": "select_raw", "list": "bogus", "id": "index:0", "expect": {"status": "STALE"}},
+        {"op": "select_raw", "list": "bogus", "id": "index:0", "fn": "choose", "expect": {"status": "STALE"}},
+        {"op": "reconvert", "text": "にほんご", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "candidate", "index": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "segment", "index": 0, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "snapshot", "expect": {"state": "IDLE", "input_mode": "DIRECT"}}
+      ],
+      "final": {"A": {"committed": "", "input_mode": "DIRECT"}}
+    },
+    {
+      "id": "RECONV-HIRAGANA",
+      "purpose": "ひらがなの文字列を再変換すると、その読みを Space での変換と同じように変換して CONVERTING に入り、SOH_RESPONSE_RECONVERTING が立つ",
+      "contract": ["4.7 再変換"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "にほんご", "expect": {"status": "OK", "handled": 1, "state": "CONVERTING", "commit": "", "preedit": "日本語", "segments": ["日本語"], "segment_readings": ["にほんご"], "focused_segment": 0, "selected_index": 0, "flags": ["RECONVERTING"], "list_id": "new", "candidates_include": ["にほんご", "ニホンゴ"]}},
+        {"op": "key", "kind": "enter", "expect": {"handled": 1, "state": "IDLE", "commit": "日本語", "flags": []}}
+      ],
+      "final": {"A": {"committed": "日本語"}}
+    },
+    {
+      "id": "RECONV-KATAKANA",
+      "purpose": "カタカナはひらがなに直して読みにする",
+      "contract": ["4.7 再変換", "4.7 カタカナはひらがなに直し"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "ニホンゴ", "expect": {"status": "OK", "state": "CONVERTING", "preedit": "日本語", "segment_readings": ["にほんご"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "日本語"}},
+        {"op": "reconvert", "text": "ポスターヲスル", "expect": {"status": "OK", "state": "CONVERTING", "preedit": "ポスターをする", "segments": ["ポスターを", "する"], "segment_readings": ["ぽすたーを", "する"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "ポスターをする"}}
+      ],
+      "final": {"A": {"committed": "日本語ポスターをする"}}
+    },
+    {
+      "id": "RECONV-KANJI-FROM-DICTIONARY",
+      "purpose": "漢字を含む文字列は、辞書の表記から読みを引いて変換し直す",
+      "contract": ["4.7 再変換", "4.7 それ以外（漢字を含む部分）は、辞書の表記から読みを引く", "4.4 日本語、漢字"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "日本語", "expect": {"status": "OK", "state": "CONVERTING", "segment_readings": ["にほんご"], "preedit": "日本語", "flags": ["RECONVERTING"]}},
+        {"op": "select", "text": "ニホンゴ", "expect": {"preedit": "ニホンゴ"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "ニホンゴ"}},
+        {"op": "reconvert", "text": "漢字", "expect": {"status": "OK", "state": "CONVERTING", "segment_readings": ["かんじ"], "preedit": "漢字", "candidates_include": ["感じ", "幹事"]}},
+        {"op": "select", "text": "幹事"},
+        {"op": "key", "kind": "enter", "expect": {"commit": "幹事"}}
+      ],
+      "final": {"A": {"committed": "ニホンゴ幹事"}}
+    },
+    {
+      "id": "RECONV-MULTI-SEGMENT",
+      "purpose": "再変換でも、読みは Space での変換と同じ文節に分かれる",
+      "contract": ["4.7 再変換", "4.7 その読みを Space での変換と同じように文節に分け"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "こうするひつようがある", "expect": {"status": "OK", "state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"], "segment_readings": ["こう", "する", "ひつようが", "ある"], "focused_segment": 0, "flags": ["RECONVERTING"]}},
+        {"op": "key", "kind": "right", "expect": {"focused_segment": 1, "candidates_include": ["する", "刷る", "スル"]}},
+        {"op": "select", "text": "刷る"},
+        {"op": "key", "kind": "enter", "expect": {"commit": "こう刷る必要がある", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "こう刷る必要がある"}}
+    },
+    {
+      "id": "RECONV-FIRST-DISPLAY-MAY-DIFFER",
+      "purpose": "最初の表示は読みを変換した結果で、元の表記と同じとは限らない。Escape で元の文字列に戻る",
+      "contract": ["4.7 再変換", "4.7 最初の表示は読みを変換した結果で、元の表記と同じとは限らない", "4.7 Escape と Backspace は元の文字列を確定して IDLE へ戻る"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "ニホンゴ", "expect": {"status": "OK", "state": "CONVERTING", "preedit": "日本語"}},
+        {"op": "key", "kind": "escape", "expect": {"handled": 1, "state": "IDLE", "commit": "ニホンゴ", "preedit": "", "flags": []}},
+        {"op": "reconvert", "text": "かんじ", "expect": {"status": "OK", "state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "backspace", "expect": {"handled": 1, "state": "IDLE", "commit": "かんじ"}},
+        {"op": "reconvert", "text": "カンジ", "expect": {"status": "OK"}},
+        {"op": "key", "kind": "escape", "mods": ["shift"], "expect": {"state": "IDLE", "commit": "カンジ"}}
+      ],
+      "final": {"A": {"committed": "ニホンゴかんじカンジ", "client": "ニホンゴかんじカンジ"}}
+    },
+    {
+      "id": "RECONV-MIXED-TEXT-ESCAPE-RESTORES",
+      "purpose": "漢字とかなが混ざった文字列を再変換して Escape でやめると、元の文字列がそのまま確定される",
+      "contract": ["4.7 再変換", "4.7 全体の読みを作れなければ SOH_STATUS_UNSUPPORTED を返す", "4.7 Escape と Backspace は元の文字列を確定して IDLE へ戻る"],
+      "basis": "derived",
+      "note": "表記が混ざった文字列から読みを作れるかは辞書の引き方に依存し、契約では決まらない。作れた場合に、Escape で元の文字列（こう刷る必要がある）が確定されることを確かめる。作れなかった場合は何も起きない。",
+      "steps": [
+        {"op": "reconvert", "text": "こう刷る必要がある", "expect": {"status_any_of": ["OK", "UNSUPPORTED"]}},
+        {"op": "key", "kind": "escape"}
+      ],
+      "final": {"A": {"committed_any_of": ["こう刷る必要がある", ""], "state": "IDLE"}}
+    },
+    {
+      "id": "RECONV-OPERATIONS-AS-USUAL",
+      "purpose": "再変換で始めた変換でも、候補の移動、注目の移動、伸縮、番号での選択、文字種の切替は通常の変換と同じ",
+      "contract": ["4.7 再変換", "4.7 それ以外の操作は通常の変換と同じである"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "きょうはいしゃにいく", "expect": {"segments": ["今日は", "医者に", "行く"]}},
+        {"op": "key", "kind": "space", "expect": {"selected_index": 1, "state": "CONVERTING"}},
+        {"op": "key", "kind": "left", "mods": ["shift"], "expect": {"segments": ["今日", "歯医者に", "行く"], "focused_segment": 0}},
+        {"op": "key", "kind": "right", "expect": {"focused_segment": 1}},
+        {"op": "key", "kind": "char", "char": "k", "mods": ["control"], "expect": {"focused_text": "ハイシャニ"}},
+        {"op": "choose", "text": "ハイシャニ", "expect": {"focused_segment": 2, "state": "CONVERTING"}},
+        {"op": "choose", "index": 0, "expect": {"state": "IDLE", "commit": "今日ハイシャニ行く"}}
+      ],
+      "final": {"A": {"committed": "今日ハイシャニ行く"}}
+    },
+    {
+      "id": "RECONV-CHARACTER-COMMITS-CONVERSION",
+      "purpose": "再変換中に文字を打つと、変換結果を確定して新しい入力が始まる（元の文字列には戻らない）",
+      "contract": ["4.7 再変換", "4.7 それ以外の操作は通常の変換と同じである", "4.1 CONVERTING/入力を開始できる文字"],
+      "basis": "explicit",
+      "note": "文字の後の変換は再変換ではないので、Escape は読みへ戻る。",
+      "steps": [
+        {"op": "reconvert", "text": "ニホンゴ"},
+        {"op": "key", "kind": "char", "char": "k", "expect": {"handled": 1, "state": "COMPOSING", "commit": "日本語", "preedit": "k", "flags": []}},
+        {"op": "key", "kind": "char", "char": "a"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "flags": []}},
+        {"op": "key", "kind": "escape", "expect": {"state": "COMPOSING", "preedit": "か"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "か"}}
+      ],
+      "final": {"A": {"committed": "日本語か"}}
+    },
+    {
+      "id": "RECONV-COMMIT-AND-CANCEL",
+      "purpose": "再変換中の soh_session_commit は選択中の候補を確定し、soh_session_cancel は何も確定しない",
+      "contract": ["4.7 再変換", "3 変換中は、すべての文節の選択中の候補を確定する", "include/soh_core.h soh_session_cancel"],
+      "basis": "explicit",
+      "note": "cancel で元の文字列を戻すかどうかはホストの扱い（3 節。確定先がないときに使う）で、コアは何も確定しない。",
+      "steps": [
+        {"op": "reconvert", "text": "ニホンゴ"},
+        {"op": "commit", "expect": {"commit": "日本語", "state": "IDLE"}},
+        {"op": "reconvert", "text": "カンジ"},
+        {"op": "cancel", "expect": {"commit": "", "state": "IDLE", "flags": []}},
+        {"op": "commit", "expect": {"commit": ""}}
+      ],
+      "final": {"A": {"committed": "日本語"}}
+    },
+    {
+      "id": "RECONV-DIGITS-AND-LETTERS",
+      "purpose": "数字、英字、記号はそのまま読みに使う",
+      "contract": ["4.7 再変換", "4.7 数字・英字・記号はそのまま使う", "4.4 3nin、Mac"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "3にん", "expect": {"status": "OK", "state": "CONVERTING", "preedit": "3人"}},
+        {"op": "key", "kind": "escape", "expect": {"commit": "3にん"}},
+        {"op": "reconvert", "text": "Mac", "expect": {"status": "OK", "state": "CONVERTING", "preedit": "Mac", "candidates_include": ["Ｍａｃ"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "Mac"}}
+      ],
+      "final": {"A": {"committed": "3にんMac"}}
+    },
+    {
+      "id": "RECONV-UNSUPPORTED-WHEN-NOT-IDLE",
+      "purpose": "IDLE でないとき、soh_session_reconvert は SOH_STATUS_UNSUPPORTED で、何も変えない",
+      "contract": ["4.7 再変換", "include/soh_core.h SOH_STATUS_UNSUPPORTED（the session is not idle）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan"},
+        {"op": "reconvert", "text": "にほんご", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "snapshot", "expect": {"state": "COMPOSING", "preedit": "かn"}},
+        {"op": "type", "text": "ji"},
+        {"op": "key", "kind": "space"},
+        {"op": "reconvert", "text": "にほんご", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "snapshot", "expect": {"state": "CONVERTING", "preedit": "漢字", "flags": []}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "漢字"}},
+        {"op": "reconvert", "text": "にほんご", "expect": {"status": "OK"}},
+        {"op": "reconvert", "text": "かんじ", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "snapshot", "expect": {"preedit": "日本語", "flags": ["RECONVERTING"]}}
+      ],
+      "final": {"A": {"committed": "漢字", "state": "CONVERTING"}}
+    },
+    {
+      "id": "RECONV-UNSUPPORTED-TEXTS",
+      "purpose": "空の文字列、64 単位を超える文字列、改行や制御文字を含む文字列は SOH_STATUS_UNSUPPORTED",
+      "contract": ["4.7 再変換", "4.7 文字列が空、64 単位（Unicode スカラー値。ちょうど 64 は受け付ける）を超える、改行や制御文字を含む場合も SOH_STATUS_UNSUPPORTED である"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "reconvert", "text": "あああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああ", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "reconvert", "text": "にほ\nんご", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "reconvert", "text": "にほ\rんご", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "reconvert", "text": "に\tほんご", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "reconvert", "text": "にほんご", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "reconvert", "text": "\u0000にほんご", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "snapshot", "expect": {"state": "IDLE", "preedit": "", "flags": []}},
+        {"op": "reconvert", "text": "ああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああ", "expect": {"status": "OK", "state": "CONVERTING"}},
+        {"op": "key", "kind": "escape", "expect": {"commit": "ああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああ"}}
+      ],
+      "final": {"A": {"committed": "ああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああ"}}
+    },
+    {
+      "id": "RECONV-UNSUPPORTED-NO-READING",
+      "purpose": "辞書にない漢字を含み、全体の読みを作れない文字列は SOH_STATUS_UNSUPPORTED",
+      "contract": ["4.7 再変換", "4.7 全体の読みを作れなければ SOH_STATUS_UNSUPPORTED を返す"],
+      "basis": "derived",
+      "note": "組み込みの人工辞書に 龘 の項目がないことを前提にしている（辞書は少数の人工的な項目。4.8）。",
+      "steps": [
+        {"op": "reconvert", "text": "龘", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "reconvert", "text": "にほん龘ご", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "snapshot", "expect": {"state": "IDLE"}},
+        {"op": "type", "text": "ka", "expect": {"preedit": "か"}}
+      ],
+      "final": {"A": {"preedit": "か"}}
+    },
+    {
+      "id": "RECONV-INVALID-ARGUMENTS",
+      "purpose": "不正な UTF-8 と、長さのある NULL は SOH_STATUS_INVALID_ARGUMENT。長さ 0 の NULL は空の文字列で SOH_STATUS_UNSUPPORTED",
+      "contract": ["4.7 再変換", "5 不正な UTF-8 は SOH_STATUS_INVALID_ARGUMENT になる。長さが 0 のときは、ポインターが null でも空の文字列として受け付ける（再変換は SOH_STATUS_UNSUPPORTED）。長さが 0 でない null は SOH_STATUS_INVALID_ARGUMENT"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "bytes": [227, 129], "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "reconvert", "bytes": [255, 254, 65], "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "reconvert", "bytes": [237, 160, 128], "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "reconvert_null_text", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "reconvert_null_empty", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "snapshot", "expect": {"state": "IDLE"}},
+        {"op": "reconvert", "text": "にほんご", "expect": {"status": "OK"}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    },
+    {
+      "id": "RECONV-ALNUM-FORMS-FROM-READING",
+      "purpose": "再変換では打鍵がないので、英数の形は読みから作ったヘボン式の綴りになる",
+      "contract": ["4.7 再変換", "4.2 打鍵と読みの対応が取れない部分（…再変換で打鍵がない）は、読みから作ったヘボン式の綴りを使う（し → shi、じ → ji）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "かんじ", "expect": {"status": "OK", "candidates_include": ["かんじ", "カンジ", "ｶﾝｼﾞ", "ｋａｎｊｉ", "kanji"]}},
+        {"op": "key", "kind": "escape", "expect": {"commit": "かんじ"}},
+        {"op": "reconvert", "text": "スシ", "expect": {"status": "OK", "candidates_include": ["すし", "スシ", "ｽｼ", "ｓｕｓｈｉ", "sushi"]}},
+        {"op": "key", "kind": "escape", "expect": {"commit": "スシ"}}
+      ],
+      "final": {"A": {"committed": "かんじスシ"}}
+    },
+    {
+      "id": "RECONV-FLAG-ONLY-FOR-RECONVERSION",
+      "purpose": "SOH_RESPONSE_RECONVERTING は、再変換で始めた変換にだけ立つ。次の通常の変換には立たない",
+      "contract": ["4.7 再変換", "include/soh_core.h SOH_RESPONSE_RECONVERTING"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "にほんご", "expect": {"flags": ["RECONVERTING"]}},
+        {"op": "key", "kind": "enter", "expect": {"flags": []}},
+        {"op": "type", "text": "nihongo", "expect": {"flags": []}},
+        {"op": "key", "kind": "space", "expect": {"flags": [], "state": "CONVERTING"}},
+        {"op": "key", "kind": "space", "expect": {"flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "escape", "expect": {"flags": [], "state": "COMPOSING"}}
+      ],
+      "final": {"A": {"committed": "日本語"}}
+    },
+    {
+      "id": "RECONV-FLAG-ON-EVERY-RESPONSE",
+      "purpose": "再変換で始めた変換では、その変換が終わるまで、すべての応答に SOH_RESPONSE_RECONVERTING が立つ",
+      "contract": ["4.7 その変換が終わるまで、すべての応答の flags に SOH_RESPONSE_RECONVERTING が立つ", "4.2 soh_session_snapshot は、flags を含めて、最後の応答と同じ現在の状態を返す"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "きょうはいしゃにいく", "expect": {"state": "CONVERTING", "flags": ["RECONVERTING"], "segments": ["今日は", "医者に", "行く"]}},
+        {"op": "key", "kind": "left", "mods": ["shift"], "expect": {"flags": ["RECONVERTING"], "segments": ["今日", "歯医者に", "行く"]}},
+        {"op": "key", "kind": "right", "expect": {"flags": ["RECONVERTING"], "focused_segment": 1}},
+        {"op": "key", "kind": "char", "char": "k", "mods": ["control"], "expect": {"flags": ["RECONVERTING"], "focused_text": "ハイシャニ"}},
+        {"op": "snapshot", "expect": {"flags": ["RECONVERTING"], "state": "CONVERTING"}},
+        {"op": "key", "kind": "space", "expect": {"flags": ["SHOW_CANDIDATES", "RECONVERTING"]}},
+        {"op": "snapshot", "expect": {"flags": ["SHOW_CANDIDATES", "RECONVERTING"]}},
+        {"op": "select", "index": 0, "expect": {"flags": ["SHOW_CANDIDATES", "RECONVERTING"]}},
+        {"op": "choose", "index": 0, "expect": {"flags": ["RECONVERTING"], "focused_segment": 2, "state": "CONVERTING"}},
+        {"op": "key", "kind": "up", "expect": {"flags": ["SHOW_CANDIDATES", "RECONVERTING"]}},
+        {"op": "key", "kind": "home", "expect": {"flags": ["RECONVERTING"], "focused_segment": 0}},
+        {"op": "key", "kind": "enter", "expect": {"flags": [], "state": "IDLE"}},
+        {"op": "snapshot", "expect": {"flags": [], "state": "IDLE"}}
+      ]
+    },
+    {
+      "id": "RECONV-FLAG-ENDS-WITH-THE-CONVERSION",
+      "purpose": "再変換を Escape、cancel、文字での確定、モード切替で終えた後の応答には SOH_RESPONSE_RECONVERTING が立たない",
+      "contract": ["4.7 その変換が終わるまで、すべての応答の flags に SOH_RESPONSE_RECONVERTING が立つ"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "reconvert", "text": "にほんご", "expect": {"flags": ["RECONVERTING"]}},
+        {"op": "key", "kind": "escape", "expect": {"flags": [], "state": "IDLE", "commit": "にほんご"}},
+        {"op": "reconvert", "text": "にほんご", "expect": {"flags": ["RECONVERTING"]}},
+        {"op": "cancel", "expect": {"flags": [], "state": "IDLE", "commit": ""}},
+        {"op": "reconvert", "text": "にほんご", "expect": {"flags": ["RECONVERTING"]}},
+        {"op": "key", "kind": "char", "char": "k", "expect": {"flags": [], "state": "COMPOSING", "commit": "日本語", "preedit": "k"}},
+        {"op": "key", "kind": "escape", "expect": {"flags": [], "state": "IDLE"}},
+        {"op": "reconvert", "text": "にほんご", "expect": {"flags": ["RECONVERTING"]}},
+        {"op": "set_mode", "mode": "DIRECT", "expect": {"flags": [], "state": "IDLE", "commit": "日本語", "input_mode": "DIRECT"}},
+        {"op": "set_mode", "mode": "HIRAGANA", "expect": {"flags": [], "input_mode": "HIRAGANA"}}
+      ],
+      "final": {"A": {"committed": "にほんご日本語日本語"}}
+    },
+    {
+      "id": "RECONV-LIMIT-COUNTS-SCALAR-VALUES",
+      "purpose": "再変換の 64 単位は Unicode スカラー値で数える。UTF-16 で 128 単位になる 64 文字は受け付け、65 文字は受け付けない",
+      "contract": ["4.7 文字列が空、64 単位（Unicode スカラー値。ちょうど 64 は受け付ける）を超える…場合も SOH_STATUS_UNSUPPORTED である", "4.4 🍣（U+1F363）は UTF-16 で 2 単位になる"],
+      "basis": "explicit",
+      "note": "🍣 は組み込みの人工辞書の表記（4.4 の sushi の候補）なので、読みを作れる。",
+      "timeout_s": 60,
+      "steps": [
+        {"op": "reconvert", "text": "🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣", "expect": {"status": "UNSUPPORTED"}},
+        {"op": "snapshot", "expect": {"state": "IDLE", "flags": []}},
+        {"op": "reconvert", "text": "🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣", "expect": {"status": "OK", "state": "CONVERTING", "flags": ["RECONVERTING"]}},
+        {"op": "key", "kind": "escape", "expect": {"commit": "🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣"}}
+    }
+  ]
+}

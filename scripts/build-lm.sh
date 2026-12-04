@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# Builds or stages the local small Japanese LM used by Soh's contextual reranker:
+#   target/lm/system.sohlm                  verified Q8_0 model (39.2 MB, .sohlm v1)
+#   target/lm/notices/rinna-LICENSE         upstream MIT base license notice
+#   target/lm/notices/soh-lm-v1-NOTICE.txt  Soh-LM v1 Apache-2.0 provenance notice
+#   target/lm/info.txt                      verified model metadata from bench_lm
+#
+# By default, installs the primary public model (`Soh-LM v1`, 39.2 MB Q8_0)
+# pinned in `scripts/lm/manifest.tsv` directly from its SHA-256 verified prebuilt
+# `.sohlm` release asset (no Python/NumPy required).
+#
+# Pass `--from-fp32` to download the full FP32 safetensors checkpoint (~150 MB),
+# compile `system.sohlm` locally via `scripts/lm/compile_sohlm.py`, and verify
+# exact bit-for-bit SHA-256 parity against the published `.sohlm` image.
+#
+# Pass `--baseline-rinna` to build the original `v0.1.0` `rinna/japanese-gpt2-xsmall`
+# baseline pinned in `scripts/lm/manifest-rinna-v0.1.0.tsv`.
+#
+# Usage:
+#   scripts/build-lm.sh [--fetch] [--prebuilt | --from-fp32] [--baseline-rinna]
+#                       [--verify-pytorch | --skip-pytorch-verify]
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+cd "$SOH_ROOT"
+
+OUT="$SOH_ROOT/target/lm"
+fetch=0
+mode="prebuilt"
+baseline_rinna=0
+verify_pytorch=auto
+
+for arg in "$@"; do
+  case "$arg" in
+    --fetch) fetch=1 ;;
+    --prebuilt) mode="prebuilt" ;;
+    --from-fp32) mode="from-fp32" ;;
+    --baseline-rinna) baseline_rinna=1; mode="from-fp32" ;;
+    --verify-pytorch) verify_pytorch=1 ;;
+    --skip-pytorch-verify) verify_pytorch=0 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    *) echo "error: unknown argument: $arg" >&2; exit 2 ;;
+  esac
+done
+
+if [ "$baseline_rinna" = 1 ]; then
+  MANIFEST="$SOH_ROOT/scripts/lm/manifest-rinna-v0.1.0.tsv"
+  SOURCE="${SOH_LM_SOURCE_DIR:-$SOH_ROOT/downloads/models/rinna-japanese-gpt2-xsmall}"
+else
+  MANIFEST="$SOH_ROOT/scripts/lm/manifest.tsv"
+  SOURCE="${SOH_LM_SOURCE_DIR:-$SOH_ROOT/downloads/models/soh-lm-v1}"
+fi
+
+base="$(awk -F'\t' '$1=="@source" {print $2}' "$MANIFEST")"
+rev="$(awk -F'\t' '$1=="@source" {print $3}' "$MANIFEST")"
+manifest_label="$(awk -F'\t' '$1=="@label" {print $2}' "$MANIFEST")"
+prebuilt_path="$(awk -F'\t' '$1=="@prebuilt" {print $2}' "$MANIFEST")"
+prebuilt_bytes="$(awk -F'\t' '$1=="@prebuilt" {print $3}' "$MANIFEST")"
+prebuilt_sha="$(awk -F'\t' '$1=="@prebuilt" {print $4}' "$MANIFEST")"
+
+if [ -z "$base" ] || [ -z "$rev" ]; then
+  echo "error: no @source line in $MANIFEST" >&2
+  exit 2
+fi
+
+if [ "$mode" = "prebuilt" ] && [ -z "$prebuilt_path" ]; then
+  mode="from-fp32"
+fi
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+fetch_and_verify() {
+  local rel="$1" bytes="$2" sha="$3"
+  local dst="$SOURCE/$rel"
+  if [ "$fetch" = 1 ] && { [ ! -f "$dst" ] || [ "$(sha256_of "$dst")" != "$sha" ]; }; then
+    mkdir -p "$(dirname "$dst")"
+    local tmp="$dst.part"
+    if ! curl -fsSL --retry 3 -o "$tmp" "$base/$rev/$rel"; then
+      echo "fetch failed: $rel ($base/$rev/$rel)" >&2
+      rm -f "$tmp"
+      return 1
+    fi
+    mv "$tmp" "$dst"
+  fi
+  if [ ! -f "$dst" ]; then
+    echo "missing: $dst (run scripts/build-lm.sh --fetch)" >&2
+    return 1
+  fi
+  local actual size
+  actual="$(sha256_of "$dst")"
+  size="$(wc -c < "$dst" | tr -d ' ')"
+  if [ "$actual" != "$sha" ] || [ "$size" != "$bytes" ]; then
+    echo "mismatch: $rel (expected $bytes bytes $sha, got $size bytes $actual)" >&2
+    return 1
+  fi
+  return 0
+}
+
+fail=0
+count=0
+
+if [ "$mode" = "prebuilt" ]; then
+  count=$((count + 1))
+  fetch_and_verify "$prebuilt_path" "$prebuilt_bytes" "$prebuilt_sha" || fail=1
+  while IFS=$'\t' read -r path bytes sha use; do
+    case "$path" in ''|\#*|@*) continue ;; esac
+    [ "$use" = "notice" ] || continue
+    count=$((count + 1))
+    fetch_and_verify "$path" "$bytes" "$sha" || fail=1
+  done < "$MANIFEST"
+else
+  while IFS=$'\t' read -r path bytes sha use; do
+    case "$path" in ''|\#*|@*) continue ;; esac
+    count=$((count + 1))
+    fetch_and_verify "$path" "$bytes" "$sha" || fail=1
+  done < "$MANIFEST"
+fi
+
+if [ "$fail" != 0 ]; then
+  echo "lm source: NOT verified ($SOURCE)" >&2
+  exit 1
+fi
+echo "lm source: $count files verified at $rev ($SOURCE, mode=$mode)"
+
+cargo build --release -q -p soh-lm --example bench_lm
+BENCH_BIN="$SOH_ROOT/target/release/examples/bench_lm"
+
+rm -rf "$OUT/notices"
+mkdir -p "$OUT/notices"
+
+if [ "$mode" = "prebuilt" ]; then
+  cp "$SOURCE/$prebuilt_path" "$OUT/system.sohlm.part"
+  "$BENCH_BIN" --model "$OUT/system.sohlm.part" --info | tee "$OUT/info.txt"
+  mv "$OUT/system.sohlm.part" "$OUT/system.sohlm"
+else
+  if [ -n "$manifest_label" ]; then
+    label="$manifest_label"
+  else
+    label="rinna-gpt2-xsmall@${rev:0:8}"
+  fi
+
+  verify_args=()
+  if [ "$verify_pytorch" = auto ]; then
+    if [ -d "$SOH_ROOT/tools/convlab/b3-reranker" ] && python3 -c "import torch" >/dev/null 2>&1; then
+      verify_pytorch=1
+    else
+      echo "note: skipping optional PyTorch parity check (tools/convlab/b3-reranker or torch unavailable)"
+      verify_pytorch=0
+    fi
+  fi
+  if [ "$verify_pytorch" = 1 ]; then
+    verify_args+=(--verify-with "$BENCH_BIN")
+  fi
+
+  python3 "$SOH_ROOT/scripts/lm/compile_sohlm.py" \
+    --source "$SOURCE" \
+    --output "$OUT/system.sohlm.part" \
+    --label "$label" \
+    "${verify_args[@]}"
+
+  if [ -n "$prebuilt_sha" ]; then
+    rebuilt_sha="$(sha256_of "$OUT/system.sohlm.part")"
+    rebuilt_bytes="$(wc -c < "$OUT/system.sohlm.part" | tr -d ' ')"
+    if [ "$rebuilt_sha" != "$prebuilt_sha" ] || [ "$rebuilt_bytes" != "$prebuilt_bytes" ]; then
+      echo "error: compiled .sohlm digest mismatch (expected $prebuilt_bytes bytes $prebuilt_sha, got $rebuilt_bytes bytes $rebuilt_sha)" >&2
+      rm -f "$OUT/system.sohlm.part"
+      exit 1
+    fi
+    echo "fp32->sohlm bit-for-bit parity: OK ($rebuilt_sha)"
+  fi
+
+  "$BENCH_BIN" --model "$OUT/system.sohlm.part" --info | tee "$OUT/info.txt"
+  mv "$OUT/system.sohlm.part" "$OUT/system.sohlm"
+fi
+
+# Stage verbatim model notices traveling with the compiled weights.
+if [ "$baseline_rinna" = 1 ]; then
+  {
+    echo "rinna/japanese-gpt2-xsmall (revision $rev)"
+    echo "Source: https://huggingface.co/rinna/japanese-gpt2-xsmall"
+    echo "License: MIT License"
+    echo ""
+    echo "MIT License"
+    echo ""
+    echo "Copyright (c) 2021 rinna Co., Ltd."
+    echo ""
+    echo "Permission is hereby granted, free of charge, to any person obtaining a copy"
+    echo "of this software and associated documentation files (the \"Software\"), to deal"
+    echo "in the Software without restriction, including without limitation the rights"
+    echo "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell"
+    echo "copies of the Software, and to permit persons to whom the Software is"
+    echo "furnished to do so, subject to the following conditions:"
+    echo ""
+    echo "The above copyright notice and this permission notice shall be included in all"
+    echo "copies or substantial portions of the Software."
+    echo ""
+    echo "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR"
+    echo "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,"
+    echo "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE"
+    echo "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER"
+    echo "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,"
+    echo "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE"
+    echo "SOFTWARE."
+    echo ""
+    echo "---- Upstream README.md ----"
+    cat "$SOURCE/README.md"
+  } > "$OUT/notices/rinna-LICENSE"
+else
+  while IFS=$'\t' read -r path bytes sha use; do
+    case "$path" in ''|\#*|@*) continue ;; esac
+    [ "$use" = "notice" ] || continue
+    cp "$SOURCE/$path" "$OUT/notices/$(basename "$path")"
+  done < "$MANIFEST"
+fi
+
+echo "built: $OUT/system.sohlm"

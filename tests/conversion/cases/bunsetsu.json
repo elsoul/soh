@@ -1,0 +1,687 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-BUN-001",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "kyouhaasakaraamegafutteimasu",
+      "reading": "きょうはあさからあめがふっています",
+      "segments": [
+        { "reading": "きょうは", "accept": ["今日は"] },
+        { "reading": "あさから", "accept": ["朝から"] },
+        { "reading": "あめが", "accept": ["雨が"] },
+        { "reading": "ふっています", "accept": ["降っています"] }
+      ],
+      "accept": ["今日は朝から雨が降っています"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-002",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "raishuunogetsuyoubinikaigigaarimasu",
+      "reading": "らいしゅうのげつようびにかいぎがあります",
+      "segments": [
+        { "reading": "らいしゅうの", "accept": ["来週の"] },
+        { "reading": "げつようびに", "accept": ["月曜日に"] },
+        { "reading": "かいぎが", "accept": ["会議が"] },
+        { "reading": "あります", "accept": ["あります"] }
+      ],
+      "accept": ["来週の月曜日に会議があります"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-003",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "watashihamainichidenshadekaishaniikimasu",
+      "reading": "わたしはまいにちでんしゃでかいしゃにいきます",
+      "segments": [
+        { "reading": "わたしは", "accept": ["私は"] },
+        { "reading": "まいにち", "accept": ["毎日"] },
+        { "reading": "でんしゃで", "accept": ["電車で"] },
+        { "reading": "かいしゃに", "accept": ["会社に"] },
+        { "reading": "いきます", "accept": ["行きます"] }
+      ],
+      "accept": ["私は毎日電車で会社に行きます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-004",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "nichiyoubinikazokutokouenwosanposhimashita",
+      "reading": "にちようびにかぞくとこうえんをさんぽしました",
+      "segments": [
+        { "reading": "にちようびに", "accept": ["日曜日に"] },
+        { "reading": "かぞくと", "accept": ["家族と"] },
+        { "reading": "こうえんを", "accept": ["公園を"] },
+        { "reading": "さんぽしました", "accept": ["散歩しました"] }
+      ],
+      "accept": ["日曜日に家族と公園を散歩しました"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-005",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "konoshigotoharaishuumadeniowarasemasu",
+      "reading": "このしごとはらいしゅうまでにおわらせます",
+      "segments": [
+        { "reading": "この", "accept": ["この"] },
+        { "reading": "しごとは", "accept": ["仕事は"] },
+        { "reading": "らいしゅうまでに", "accept": ["来週までに"] },
+        { "reading": "おわらせます", "accept": ["終わらせます"] }
+      ],
+      "accept": ["この仕事は来週までに終わらせます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-006",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "yuugataninarutosuzushiikazegafuku",
+      "reading": "ゆうがたになるとすずしいかぜがふく",
+      "segments": [
+        { "reading": "ゆうがたに", "accept": ["夕方に"] },
+        { "reading": "なると", "accept": ["なると"] },
+        { "reading": "すずしい", "accept": ["涼しい"] },
+        { "reading": "かぜが", "accept": ["風が"] },
+        { "reading": "ふく", "accept": ["吹く"] }
+      ],
+      "accept": ["夕方になると涼しい風が吹く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-007",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "anehadaigakudekeizaiwobenkyoushiteimasu",
+      "reading": "あねはだいがくでけいざいをべんきょうしています",
+      "segments": [
+        { "reading": "あねは", "accept": ["姉は"] },
+        { "reading": "だいがくで", "accept": ["大学で"] },
+        { "reading": "けいざいを", "accept": ["経済を"] },
+        { "reading": "べんきょうしています", "accept": ["勉強しています"] }
+      ],
+      "accept": ["姉は大学で経済を勉強しています"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-008",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "madonosotodetoriganaiteiru",
+      "reading": "まどのそとでとりがないている",
+      "segments": [
+        { "reading": "まどの", "accept": ["窓の"] },
+        { "reading": "そとで", "accept": ["外で"] },
+        { "reading": "とりが", "accept": ["鳥が"] },
+        { "reading": "ないている", "accept": ["鳴いている"] }
+      ],
+      "accept": ["窓の外で鳥が鳴いている"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-009",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "ekimaenohonnyadeatarashiijishowokaimashita",
+      "reading": "えきまえのほんやであたらしいじしょをかいました",
+      "segments": [
+        { "reading": "えきまえの", "accept": ["駅前の"] },
+        { "reading": "ほんやで", "accept": ["本屋で"] },
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "じしょを", "accept": ["辞書を"] },
+        { "reading": "かいました", "accept": ["買いました"] }
+      ],
+      "accept": ["駅前の本屋で新しい辞書を買いました"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-010",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "kotoshinonatsuhakyonennyoriatsui",
+      "reading": "ことしのなつはきょねんよりあつい",
+      "segments": [
+        { "reading": "ことしの", "accept": ["今年の"] },
+        { "reading": "なつは", "accept": ["夏は"] },
+        { "reading": "きょねんより", "accept": ["去年より"] },
+        { "reading": "あつい", "accept": ["暑い"] }
+      ],
+      "accept": ["今年の夏は去年より暑い"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-011",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "senshuunodoyoubinianitoumiheikimashita",
+      "reading": "せんしゅうのどようびにあにとうみへいきました",
+      "segments": [
+        { "reading": "せんしゅうの", "accept": ["先週の"] },
+        { "reading": "どようびに", "accept": ["土曜日に"] },
+        { "reading": "あにと", "accept": ["兄と"] },
+        { "reading": "うみへ", "accept": ["海へ"] },
+        { "reading": "いきました", "accept": ["行きました"] }
+      ],
+      "accept": ["先週の土曜日に兄と海へ行きました"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-012",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "raigetsukaraatarashiikaishadehatarakimasu",
+      "reading": "らいげつからあたらしいかいしゃではたらきます",
+      "segments": [
+        { "reading": "らいげつから", "accept": ["来月から"] },
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "かいしゃで", "accept": ["会社で"] },
+        { "reading": "はたらきます", "accept": ["働きます"] }
+      ],
+      "accept": ["来月から新しい会社で働きます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-013",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "toshokandekaritahonwokyoukaeshiniikimasu",
+      "reading": "としょかんでかりたほんをきょうかえしにいきます",
+      "segments": [
+        { "reading": "としょかんで", "accept": ["図書館で"] },
+        { "reading": "かりた", "accept": ["借りた"] },
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "きょう", "accept": ["今日"] },
+        { "reading": "かえしに", "accept": ["返しに"] },
+        { "reading": "いきます", "accept": ["行きます"] }
+      ],
+      "accept": ["図書館で借りた本を今日返しに行きます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-014",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "kinounoyoruhaosokumadeshigotowoshiteimashita",
+      "reading": "きのうのよるはおそくまでしごとをしていました",
+      "segments": [
+        { "reading": "きのうの", "accept": ["昨日の"] },
+        { "reading": "よるは", "accept": ["夜は"] },
+        { "reading": "おそくまで", "accept": ["遅くまで"] },
+        { "reading": "しごとを", "accept": ["仕事を"] },
+        { "reading": "していました", "accept": ["していました"] }
+      ],
+      "accept": ["昨日の夜は遅くまで仕事をしていました"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-015",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "ashitahatomodachitoeigawominiikimasu",
+      "reading": "あしたはともだちとえいがをみにいきます",
+      "segments": [
+        { "reading": "あしたは", "accept": ["明日は"] },
+        { "reading": "ともだちと", "accept": ["友達と", "友だちと"] },
+        { "reading": "えいがを", "accept": ["映画を"] },
+        { "reading": "みに", "accept": ["見に", "観に"] },
+        { "reading": "いきます", "accept": ["行きます"] }
+      ],
+      "accept": [
+        "明日は友達と映画を見に行きます",
+        "明日は友達と映画を観に行きます",
+        "明日は友だちと映画を見に行きます",
+        "明日は友だちと映画を観に行きます"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 友達と／友だちと、見に／観に。"
+    },
+    {
+      "id": "BS-BUN-016",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "ekinochikakuniatarashiimisegadekimashita",
+      "reading": "えきのちかくにあたらしいみせができました",
+      "segments": [
+        { "reading": "えきの", "accept": ["駅の"] },
+        { "reading": "ちかくに", "accept": ["近くに"] },
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "みせが", "accept": ["店が"] },
+        { "reading": "できました", "accept": ["できました", "出来ました"] }
+      ],
+      "accept": ["駅の近くに新しい店ができました", "駅の近くに新しい店が出来ました"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: できました／出来ました。"
+    },
+    {
+      "id": "BS-BUN-017",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "hiruyasuminidouryoutoshokudoudegohanwotabeta",
+      "reading": "ひるやすみにどうりょうとしょくどうでごはんをたべた",
+      "segments": [
+        { "reading": "ひるやすみに", "accept": ["昼休みに"] },
+        { "reading": "どうりょうと", "accept": ["同僚と"] },
+        { "reading": "しょくどうで", "accept": ["食堂で"] },
+        { "reading": "ごはんを", "accept": ["ご飯を", "ごはんを"] },
+        { "reading": "たべた", "accept": ["食べた"] }
+      ],
+      "accept": ["昼休みに同僚と食堂でご飯を食べた", "昼休みに同僚と食堂でごはんを食べた"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ご飯を／ごはんを。"
+    },
+    {
+      "id": "BS-BUN-018",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "senshuukattahonwomouyomiowatta",
+      "reading": "せんしゅうかったほんをもうよみおわった",
+      "segments": [
+        { "reading": "せんしゅう", "accept": ["先週"] },
+        { "reading": "かった", "accept": ["買った"] },
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "もう", "accept": ["もう"] },
+        { "reading": "よみおわった", "accept": ["読み終わった"] }
+      ],
+      "accept": ["先週買った本をもう読み終わった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-019",
+      "tier": "required",
+      "tags": ["文節"],
+      "keys": "karehaitsumoasahayakuokitehashitteiru",
+      "reading": "かれはいつもあさはやくおきてはしっている",
+      "segments": [
+        { "reading": "かれは", "accept": ["彼は"] },
+        { "reading": "いつも", "accept": ["いつも"] },
+        { "reading": "あさ", "accept": ["朝"] },
+        { "reading": "はやく", "accept": ["早く"] },
+        { "reading": "おきて", "accept": ["起きて"] },
+        { "reading": "はしっている", "accept": ["走っている"] }
+      ],
+      "accept": ["彼はいつも朝早く起きて走っている"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-020",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "rainennnoharunihikkosuyoteidesu",
+      "reading": "らいねんのはるにひっこすよていです",
+      "segments": [
+        { "reading": "らいねんの", "accept": ["来年の"] },
+        { "reading": "はるに", "accept": ["春に"] },
+        { "reading": "ひっこす", "accept": ["引っ越す", "引越す"] },
+        { "reading": "よていです", "accept": ["予定です"] }
+      ],
+      "accept": ["来年の春に引っ越す予定です", "来年の春に引越す予定です"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 引っ越す／引越す。"
+    },
+    {
+      "id": "BS-BUN-021",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "shuumatsuhaiedeyukkuriyasumitai",
+      "reading": "しゅうまつはいえでゆっくりやすみたい",
+      "segments": [
+        { "reading": "しゅうまつは", "accept": ["週末は"] },
+        { "reading": "いえで", "accept": ["家で"] },
+        { "reading": "ゆっくり", "accept": ["ゆっくり"] },
+        { "reading": "やすみたい", "accept": ["休みたい"] }
+      ],
+      "accept": ["週末は家でゆっくり休みたい"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-022",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "konomichiwomassuguikutogakkougaarimasu",
+      "reading": "このみちをまっすぐいくとがっこうがあります",
+      "segments": [
+        { "reading": "この", "accept": ["この"] },
+        { "reading": "みちを", "accept": ["道を"] },
+        { "reading": "まっすぐ", "accept": ["まっすぐ", "真っ直ぐ", "真っすぐ"] },
+        { "reading": "いくと", "accept": ["行くと"] },
+        { "reading": "がっこうが", "accept": ["学校が"] },
+        { "reading": "あります", "accept": ["あります"] }
+      ],
+      "accept": [
+        "この道をまっすぐ行くと学校があります",
+        "この道を真っ直ぐ行くと学校があります",
+        "この道を真っすぐ行くと学校があります"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: まっすぐ／真っ直ぐ／真っすぐ。"
+    },
+    {
+      "id": "BS-BUN-023",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "kondonoyasuminiryokouniikutsumoridesu",
+      "reading": "こんどのやすみにりょこうにいくつもりです",
+      "segments": [
+        { "reading": "こんどの", "accept": ["今度の"] },
+        { "reading": "やすみに", "accept": ["休みに"] },
+        { "reading": "りょこうに", "accept": ["旅行に"] },
+        { "reading": "いく", "accept": ["行く"] },
+        { "reading": "つもりです", "accept": ["つもりです"] }
+      ],
+      "accept": ["今度の休みに旅行に行くつもりです"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-024",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節"],
+      "keys": "kaigihagogosanjikarahajimarimasu",
+      "reading": "かいぎはごごさんじからはじまります",
+      "segments": [
+        { "reading": "かいぎは", "accept": ["会議は"] },
+        { "reading": "ごご", "accept": ["午後"] },
+        { "reading": "さんじから", "accept": ["三時から", "3時から"] },
+        { "reading": "はじまります", "accept": ["始まります"] }
+      ],
+      "accept": ["会議は午後三時から始まります", "会議は午後3時から始まります"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 三時から／3時から。"
+    },
+    {
+      "id": "BS-BUN-025",
+      "tier": "measured",
+      "tags": ["カタカナ語", "文節"],
+      "keys": "anomisenopanhatotemooishii",
+      "reading": "あのみせのぱんはとてもおいしい",
+      "segments": [
+        { "reading": "あの", "accept": ["あの"] },
+        { "reading": "みせの", "accept": ["店の"] },
+        { "reading": "ぱんは", "accept": ["パンは"] },
+        { "reading": "とても", "accept": ["とても"] },
+        { "reading": "おいしい", "accept": ["おいしい", "美味しい"] }
+      ],
+      "accept": ["あの店のパンはとてもおいしい", "あの店のパンはとても美味しい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: おいしい／美味しい。"
+    },
+    {
+      "id": "BS-BUN-026",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "nihonnnoshokubunkanikyoumigaarimasu",
+      "reading": "にほんのしょくぶんかにきょうみがあります",
+      "segments": [
+        { "reading": "にほんの", "accept": ["日本の"] },
+        { "reading": "しょくぶんかに", "accept": ["食文化に"] },
+        { "reading": "きょうみが", "accept": ["興味が"] },
+        { "reading": "あります", "accept": ["あります"] }
+      ],
+      "accept": ["日本の食文化に興味があります"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-027",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "denshanonakadehonwoyomunogasukidesu",
+      "reading": "でんしゃのなかでほんをよむのがすきです",
+      "segments": [
+        { "reading": "でんしゃの", "accept": ["電車の"] },
+        { "reading": "なかで", "accept": ["中で"] },
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "よむのが", "accept": ["読むのが"] },
+        { "reading": "すきです", "accept": ["好きです"] }
+      ],
+      "accept": ["電車の中で本を読むのが好きです"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-028",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "karenosetsumeihatotemowakariyasukatta",
+      "reading": "かれのせつめいはとてもわかりやすかった",
+      "segments": [
+        { "reading": "かれの", "accept": ["彼の"] },
+        { "reading": "せつめいは", "accept": ["説明は"] },
+        { "reading": "とても", "accept": ["とても"] },
+        { "reading": "わかりやすかった", "accept": ["分かりやすかった", "わかりやすかった"] }
+      ],
+      "accept": ["彼の説明はとても分かりやすかった", "彼の説明はとてもわかりやすかった"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 分かりやすかった／わかりやすかった。"
+    },
+    {
+      "id": "BS-BUN-029",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "kyoutonofuruioterawokengakushita",
+      "reading": "きょうとのふるいおてらをけんがくした",
+      "segments": [
+        { "reading": "きょうとの", "accept": ["京都の"] },
+        { "reading": "ふるい", "accept": ["古い"] },
+        { "reading": "おてらを", "accept": ["お寺を"] },
+        { "reading": "けんがくした", "accept": ["見学した"] }
+      ],
+      "accept": ["京都の古いお寺を見学した"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-030",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "hokkaidoudeoishiisakanawotabetai",
+      "reading": "ほっかいどうでおいしいさかなをたべたい",
+      "segments": [
+        { "reading": "ほっかいどうで", "accept": ["北海道で"] },
+        { "reading": "おいしい", "accept": ["おいしい", "美味しい"] },
+        { "reading": "さかなを", "accept": ["魚を"] },
+        { "reading": "たべたい", "accept": ["食べたい"] }
+      ],
+      "accept": ["北海道でおいしい魚を食べたい", "北海道で美味しい魚を食べたい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: おいしい／美味しい。"
+    },
+    {
+      "id": "BS-BUN-031",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "sobohamaiasaniwanohananimizuwoyaru",
+      "reading": "そぼはまいあさにわのはなにみずをやる",
+      "segments": [
+        { "reading": "そぼは", "accept": ["祖母は"] },
+        { "reading": "まいあさ", "accept": ["毎朝"] },
+        { "reading": "にわの", "accept": ["庭の"] },
+        { "reading": "はなに", "accept": ["花に"] },
+        { "reading": "みずを", "accept": ["水を"] },
+        { "reading": "やる", "accept": ["やる"] }
+      ],
+      "accept": ["祖母は毎朝庭の花に水をやる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-032",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "otoutoharainendaigakuwosotsugyoushimasu",
+      "reading": "おとうとはらいねんだいがくをそつぎょうします",
+      "segments": [
+        { "reading": "おとうとは", "accept": ["弟は"] },
+        { "reading": "らいねん", "accept": ["来年"] },
+        { "reading": "だいがくを", "accept": ["大学を"] },
+        { "reading": "そつぎょうします", "accept": ["卒業します"] }
+      ],
+      "accept": ["弟は来年大学を卒業します"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-033",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "eigonoshikenhaomottayorimuzukashikatta",
+      "reading": "えいごのしけんはおもったよりむずかしかった",
+      "segments": [
+        { "reading": "えいごの", "accept": ["英語の"] },
+        { "reading": "しけんは", "accept": ["試験は"] },
+        { "reading": "おもったより", "accept": ["思ったより"] },
+        { "reading": "むずかしかった", "accept": ["難しかった"] }
+      ],
+      "accept": ["英語の試験は思ったより難しかった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-034",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "kaishanochikakunihikkosukotonishimashita",
+      "reading": "かいしゃのちかくにひっこすことにしました",
+      "segments": [
+        { "reading": "かいしゃの", "accept": ["会社の"] },
+        { "reading": "ちかくに", "accept": ["近くに"] },
+        { "reading": "ひっこす", "accept": ["引っ越す", "引越す"] },
+        { "reading": "ことに", "accept": ["ことに", "事に"] },
+        { "reading": "しました", "accept": ["しました"] }
+      ],
+      "accept": [
+        "会社の近くに引っ越すことにしました",
+        "会社の近くに引っ越す事にしました",
+        "会社の近くに引越すことにしました",
+        "会社の近くに引越す事にしました"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 引っ越す／引越す、ことに／事に。"
+    },
+    {
+      "id": "BS-BUN-035",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "kesahaneboushitedenshaninoriokureta",
+      "reading": "けさはねぼうしてでんしゃにのりおくれた",
+      "segments": [
+        { "reading": "けさは", "accept": ["今朝は"] },
+        { "reading": "ねぼうして", "accept": ["寝坊して"] },
+        { "reading": "でんしゃに", "accept": ["電車に"] },
+        { "reading": "のりおくれた", "accept": ["乗り遅れた"] }
+      ],
+      "accept": ["今朝は寝坊して電車に乗り遅れた"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-036",
+      "tier": "measured",
+      "tags": ["カタカナ語", "文節"],
+      "keys": "tsuginoekideoritebasuninorikaemasu",
+      "reading": "つぎのえきでおりてばすにのりかえます",
+      "segments": [
+        { "reading": "つぎの", "accept": ["次の"] },
+        { "reading": "えきで", "accept": ["駅で"] },
+        { "reading": "おりて", "accept": ["降りて"] },
+        { "reading": "ばすに", "accept": ["バスに"] },
+        { "reading": "のりかえます", "accept": ["乗り換えます"] }
+      ],
+      "accept": ["次の駅で降りてバスに乗り換えます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-037",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "chichihamaibannosokumadehataraiteimasu",
+      "reading": "ちちはまいばんおそくまではたらいています",
+      "segments": [
+        { "reading": "ちちは", "accept": ["父は"] },
+        { "reading": "まいばん", "accept": ["毎晩"] },
+        { "reading": "おそくまで", "accept": ["遅くまで"] },
+        { "reading": "はたらいています", "accept": ["働いています"] }
+      ],
+      "accept": ["父は毎晩遅くまで働いています"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-BUN-038",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "setsumeishowoyokuyondekaratsukaihajimetekudasai",
+      "reading": "せつめいしょをよくよんでからつかいはじめてください",
+      "segments": [
+        { "reading": "せつめいしょを", "accept": ["説明書を"] },
+        { "reading": "よく", "accept": ["よく", "良く"] },
+        { "reading": "よんでから", "accept": ["読んでから"] },
+        { "reading": "つかいはじめてください", "accept": ["使い始めてください", "使い始めて下さい"] }
+      ],
+      "accept": [
+        "説明書をよく読んでから使い始めてください",
+        "説明書をよく読んでから使い始めて下さい",
+        "説明書を良く読んでから使い始めてください",
+        "説明書を良く読んでから使い始めて下さい"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: よく／良く、使い始めてください／使い始めて下さい。"
+    },
+    {
+      "id": "BS-BUN-039",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "imoutohaongakuwokikinagarashukudaiwoshiteiru",
+      "reading": "いもうとはおんがくをききながらしゅくだいをしている",
+      "segments": [
+        { "reading": "いもうとは", "accept": ["妹は"] },
+        { "reading": "おんがくを", "accept": ["音楽を"] },
+        { "reading": "ききながら", "accept": ["聴きながら", "聞きながら"] },
+        { "reading": "しゅくだいを", "accept": ["宿題を"] },
+        { "reading": "している", "accept": ["している"] }
+      ],
+      "accept": ["妹は音楽を聴きながら宿題をしている", "妹は音楽を聞きながら宿題をしている"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 聴きながら／聞きながら。"
+    },
+    {
+      "id": "BS-BUN-040",
+      "tier": "measured",
+      "tags": ["文節"],
+      "keys": "shikennnokekkaharaishuuhappyousaremasu",
+      "reading": "しけんのけっかはらいしゅうはっぴょうされます",
+      "segments": [
+        { "reading": "しけんの", "accept": ["試験の"] },
+        { "reading": "けっかは", "accept": ["結果は"] },
+        { "reading": "らいしゅう", "accept": ["来週"] },
+        { "reading": "はっぴょうされます", "accept": ["発表されます"] }
+      ],
+      "accept": ["試験の結果は来週発表されます"],
+      "require": "top1",
+      "note": ""
+    }
+  ]
+}

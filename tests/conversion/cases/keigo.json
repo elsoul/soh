@@ -1,0 +1,578 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-KEIGO-001",
+      "tier": "required",
+      "tags": ["敬語", "かな書き", "短文"],
+      "keys": "arigatougozaimasu",
+      "reading": "ありがとうございます",
+      "segments": [
+        { "reading": "ありがとうございます", "accept": ["ありがとうございます", "有難うございます", "有り難うございます"] }
+      ],
+      "accept": [
+        "ありがとうございます",
+        "有難うございます",
+        "有り難うございます"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ありがとうございます／有難うございます／有り難うございます。"
+    },
+    {
+      "id": "BS-KEIGO-002",
+      "tier": "required",
+      "tags": ["敬語", "短文"],
+      "keys": "moushiwakegozaimasen",
+      "reading": "もうしわけございません",
+      "segments": [
+        { "reading": "もうしわけございません", "accept": ["申し訳ございません"] }
+      ],
+      "accept": ["申し訳ございません"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-003",
+      "tier": "required",
+      "tags": ["敬語", "短文"],
+      "keys": "shouchishimashita",
+      "reading": "しょうちしました",
+      "segments": [
+        { "reading": "しょうちしました", "accept": ["承知しました"] }
+      ],
+      "accept": ["承知しました"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-004",
+      "tier": "required",
+      "tags": ["敬語", "短文"],
+      "keys": "osewaninatteorimasu",
+      "reading": "おせわになっております",
+      "segments": [
+        { "reading": "おせわに", "accept": ["お世話に"] },
+        { "reading": "なっております", "accept": ["なっております"] }
+      ],
+      "accept": ["お世話になっております"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-005",
+      "tier": "required",
+      "tags": ["敬語", "短文"],
+      "keys": "ashitaukagaimasu",
+      "reading": "あしたうかがいます",
+      "segments": [
+        { "reading": "あした", "accept": ["明日"] },
+        { "reading": "うかがいます", "accept": ["伺います"] }
+      ],
+      "accept": ["明日伺います"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-006",
+      "tier": "required",
+      "tags": ["敬語", "短文"],
+      "keys": "shitsureishimasu",
+      "reading": "しつれいします",
+      "segments": [
+        { "reading": "しつれいします", "accept": ["失礼します"] }
+      ],
+      "accept": ["失礼します"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-007",
+      "tier": "measured",
+      "tags": ["敬語", "かな書き", "短文"],
+      "keys": "yoroshikuonegaiitashimasu",
+      "reading": "よろしくおねがいいたします",
+      "segments": [
+        { "reading": "よろしく", "accept": ["よろしく", "宜しく"] },
+        { "reading": "おねがいいたします", "accept": ["お願いいたします", "お願い致します"] }
+      ],
+      "accept": [
+        "よろしくお願いいたします",
+        "よろしくお願い致します",
+        "宜しくお願いいたします",
+        "宜しくお願い致します"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: よろしく／宜しく、お願いいたします／お願い致します。"
+    },
+    {
+      "id": "BS-KEIGO-008",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "shoushouomachikudasai",
+      "reading": "しょうしょうおまちください",
+      "segments": [
+        { "reading": "しょうしょう", "accept": ["少々"] },
+        { "reading": "おまちください", "accept": ["お待ちください", "お待ち下さい"] }
+      ],
+      "accept": ["少々お待ちください", "少々お待ち下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: お待ちください／お待ち下さい。"
+    },
+    {
+      "id": "BS-KEIGO-009",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "gorenrakuitashimasu",
+      "reading": "ごれんらくいたします",
+      "segments": [
+        { "reading": "ごれんらくいたします", "accept": ["ご連絡いたします", "ご連絡致します"] }
+      ],
+      "accept": ["ご連絡いたします", "ご連絡致します"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ご連絡いたします／ご連絡致します。"
+    },
+    {
+      "id": "BS-KEIGO-010",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "gokakuninkudasai",
+      "reading": "ごかくにんください",
+      "segments": [
+        { "reading": "ごかくにんください", "accept": ["ご確認ください", "ご確認下さい"] }
+      ],
+      "accept": ["ご確認ください", "ご確認下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ご確認ください／ご確認下さい。"
+    },
+    {
+      "id": "BS-KEIGO-011",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "otsukaresamadeshita",
+      "reading": "おつかれさまでした",
+      "segments": [
+        { "reading": "おつかれさまでした", "accept": ["お疲れ様でした", "お疲れさまでした"] }
+      ],
+      "accept": ["お疲れ様でした", "お疲れさまでした"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: お疲れ様でした／お疲れさまでした。"
+    },
+    {
+      "id": "BS-KEIGO-012",
+      "tier": "measured",
+      "tags": ["敬語", "かな書き", "短文"],
+      "keys": "kashikomarimashita",
+      "reading": "かしこまりました",
+      "segments": [
+        { "reading": "かしこまりました", "accept": ["かしこまりました", "畏まりました"] }
+      ],
+      "accept": ["かしこまりました", "畏まりました"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: かしこまりました／畏まりました。"
+    },
+    {
+      "id": "BS-KEIGO-013",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "shiryouwohaikenshimashita",
+      "reading": "しりょうをはいけんしました",
+      "segments": [
+        { "reading": "しりょうを", "accept": ["資料を"] },
+        { "reading": "はいけんしました", "accept": ["拝見しました"] }
+      ],
+      "accept": ["資料を拝見しました"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-014",
+      "tier": "measured",
+      "tags": ["敬語", "かな書き", "短文"],
+      "keys": "buchouhairasshaimasuka",
+      "reading": "ぶちょうはいらっしゃいますか",
+      "segments": [
+        { "reading": "ぶちょうは", "accept": ["部長は"] },
+        { "reading": "いらっしゃいますか", "accept": ["いらっしゃいますか"] }
+      ],
+      "accept": ["部長はいらっしゃいますか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-015",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "kochirawogorankudasai",
+      "reading": "こちらをごらんください",
+      "segments": [
+        { "reading": "こちらを", "accept": ["こちらを"] },
+        { "reading": "ごらんください", "accept": ["ご覧ください", "ご覧下さい"] }
+      ],
+      "accept": ["こちらをご覧ください", "こちらをご覧下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ご覧ください／ご覧下さい。"
+    },
+    {
+      "id": "BS-KEIGO-016",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "zonjiteorimasu",
+      "reading": "ぞんじております",
+      "segments": [
+        { "reading": "ぞんじております", "accept": ["存じております"] }
+      ],
+      "accept": ["存じております"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-017",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "zehiokoshikudasai",
+      "reading": "ぜひおこしください",
+      "segments": [
+        { "reading": "ぜひ", "accept": ["ぜひ", "是非"] },
+        { "reading": "おこしください", "accept": ["お越しください", "お越し下さい"] }
+      ],
+      "accept": [
+        "ぜひお越しください",
+        "ぜひお越し下さい",
+        "是非お越しください",
+        "是非お越し下さい"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ぜひ／是非、お越しください／お越し下さい。"
+    },
+    {
+      "id": "BS-KEIGO-018",
+      "tier": "measured",
+      "tags": ["敬語", "文節"],
+      "keys": "oisogashiitokoroosoreirimasu",
+      "reading": "おいそがしいところおそれいります",
+      "segments": [
+        { "reading": "おいそがしい", "accept": ["お忙しい"] },
+        { "reading": "ところ", "accept": ["ところ", "所"] },
+        { "reading": "おそれいります", "accept": ["恐れ入ります"] }
+      ],
+      "accept": ["お忙しいところ恐れ入ります", "お忙しい所恐れ入ります"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ところ／所。"
+    },
+    {
+      "id": "BS-KEIGO-019",
+      "tier": "measured",
+      "tags": ["敬語", "文節"],
+      "keys": "nanitozoyoroshikuonegaimoushiagemasu",
+      "reading": "なにとぞよろしくおねがいもうしあげます",
+      "segments": [
+        { "reading": "なにとぞ", "accept": ["何卒", "なにとぞ"] },
+        { "reading": "よろしく", "accept": ["よろしく", "宜しく"] },
+        { "reading": "おねがいもうしあげます", "accept": ["お願い申し上げます"] }
+      ],
+      "accept": [
+        "何卒よろしくお願い申し上げます",
+        "何卒宜しくお願い申し上げます",
+        "なにとぞよろしくお願い申し上げます",
+        "なにとぞ宜しくお願い申し上げます"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 何卒／なにとぞ、よろしく／宜しく。"
+    },
+    {
+      "id": "BS-KEIGO-020",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "goshussekiitadakemasuka",
+      "reading": "ごしゅっせきいただけますか",
+      "segments": [
+        { "reading": "ごしゅっせき", "accept": ["ご出席"] },
+        { "reading": "いただけますか", "accept": ["いただけますか", "頂けますか"] }
+      ],
+      "accept": ["ご出席いただけますか", "ご出席頂けますか"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いただけますか／頂けますか。"
+    },
+    {
+      "id": "BS-KEIGO-021",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "oshieteitadakemasenka",
+      "reading": "おしえていただけませんか",
+      "segments": [
+        { "reading": "おしえていただけませんか", "accept": ["教えていただけませんか", "教えて頂けませんか"] }
+      ],
+      "accept": ["教えていただけませんか", "教えて頂けませんか"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 教えていただけませんか／教えて頂けませんか。"
+    },
+    {
+      "id": "BS-KEIGO-022",
+      "tier": "measured",
+      "tags": ["敬語", "かな書き", "短文"],
+      "keys": "senseigaosshaimashita",
+      "reading": "せんせいがおっしゃいました",
+      "segments": [
+        { "reading": "せんせいが", "accept": ["先生が"] },
+        { "reading": "おっしゃいました", "accept": ["おっしゃいました", "仰いました"] }
+      ],
+      "accept": ["先生がおっしゃいました", "先生が仰いました"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: おっしゃいました／仰いました。"
+    },
+    {
+      "id": "BS-KEIGO-023",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "douzomeshiagattekudasai",
+      "reading": "どうぞめしあがってください",
+      "segments": [
+        { "reading": "どうぞ", "accept": ["どうぞ"] },
+        { "reading": "めしあがってください", "accept": ["召し上がってください", "召し上がって下さい"] }
+      ],
+      "accept": ["どうぞ召し上がってください", "どうぞ召し上がって下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 召し上がってください／召し上がって下さい。"
+    },
+    {
+      "id": "BS-KEIGO-024",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "otesuuwookakeshimasu",
+      "reading": "おてすうをおかけします",
+      "segments": [
+        { "reading": "おてすうを", "accept": ["お手数を"] },
+        { "reading": "おかけします", "accept": ["おかけします", "お掛けします"] }
+      ],
+      "accept": ["お手数をおかけします", "お手数をお掛けします"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: おかけします／お掛けします。"
+    },
+    {
+      "id": "BS-KEIGO-025",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "ohenjiwoomachishiteorimasu",
+      "reading": "おへんじをおまちしております",
+      "segments": [
+        { "reading": "おへんじを", "accept": ["お返事を"] },
+        { "reading": "おまちしております", "accept": ["お待ちしております"] }
+      ],
+      "accept": ["お返事をお待ちしております"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-026",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "gobusatashiteorimasu",
+      "reading": "ごぶさたしております",
+      "segments": [
+        { "reading": "ごぶさたしております", "accept": ["ご無沙汰しております"] }
+      ],
+      "accept": ["ご無沙汰しております"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-027",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "ogenkidesuka",
+      "reading": "おげんきですか",
+      "segments": [
+        { "reading": "おげんきですか", "accept": ["お元気ですか"] }
+      ],
+      "accept": ["お元気ですか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-028",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "ashimotonigochuuikudasai",
+      "reading": "あしもとにごちゅういください",
+      "segments": [
+        { "reading": "あしもとに", "accept": ["足元に", "足下に"] },
+        { "reading": "ごちゅういください", "accept": ["ご注意ください", "ご注意下さい"] }
+      ],
+      "accept": [
+        "足元にご注意ください",
+        "足元にご注意下さい",
+        "足下にご注意ください",
+        "足下にご注意下さい"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 足元に／足下に、ご注意ください／ご注意下さい。"
+    },
+    {
+      "id": "BS-KEIGO-029",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "kaijoumadegoannnaishimasu",
+      "reading": "かいじょうまでごあんないします",
+      "segments": [
+        { "reading": "かいじょうまで", "accept": ["会場まで"] },
+        { "reading": "ごあんないします", "accept": ["ご案内します"] }
+      ],
+      "accept": ["会場までご案内します"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-030",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "nochihodogorenrakusashiagemasu",
+      "reading": "のちほどごれんらくさしあげます",
+      "segments": [
+        { "reading": "のちほど", "accept": ["後ほど", "のちほど"] },
+        { "reading": "ごれんらくさしあげます", "accept": ["ご連絡差し上げます", "ご連絡さしあげます"] }
+      ],
+      "accept": [
+        "後ほどご連絡差し上げます",
+        "後ほどご連絡さしあげます",
+        "のちほどご連絡差し上げます",
+        "のちほどご連絡さしあげます"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 後ほど／のちほど、ご連絡差し上げます／ご連絡さしあげます。"
+    },
+    {
+      "id": "BS-KEIGO-031",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "osakinishitsureishimasu",
+      "reading": "おさきにしつれいします",
+      "segments": [
+        { "reading": "おさきに", "accept": ["お先に"] },
+        { "reading": "しつれいします", "accept": ["失礼します"] }
+      ],
+      "accept": ["お先に失礼します"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-032",
+      "tier": "measured",
+      "tags": ["敬語", "文節"],
+      "keys": "gomeiwakuwookakeshitemoushiwakearimasen",
+      "reading": "ごめいわくをおかけしてもうしわけありません",
+      "segments": [
+        { "reading": "ごめいわくを", "accept": ["ご迷惑を"] },
+        { "reading": "おかけして", "accept": ["おかけして", "お掛けして"] },
+        { "reading": "もうしわけありません", "accept": ["申し訳ありません"] }
+      ],
+      "accept": ["ご迷惑をおかけして申し訳ありません", "ご迷惑をお掛けして申し訳ありません"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: おかけして／お掛けして。"
+    },
+    {
+      "id": "BS-KEIGO-033",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "okoshiitadakiarigatougozaimasu",
+      "reading": "おこしいただきありがとうございます",
+      "segments": [
+        { "reading": "おこしいただき", "accept": ["お越しいただき", "お越し頂き"] },
+        { "reading": "ありがとうございます", "accept": ["ありがとうございます", "有難うございます", "有り難うございます"] }
+      ],
+      "accept": [
+        "お越しいただきありがとうございます",
+        "お越しいただき有難うございます",
+        "お越しいただき有り難うございます",
+        "お越し頂きありがとうございます",
+        "お越し頂き有難うございます",
+        "お越し頂き有り難うございます"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: お越しいただき／お越し頂き、ありがとうございます／有難うございます／有り難うございます。"
+    },
+    {
+      "id": "BS-KEIGO-034",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "gotsugouhaikagadeshouka",
+      "reading": "ごつごうはいかがでしょうか",
+      "segments": [
+        { "reading": "ごつごうは", "accept": ["ご都合は"] },
+        { "reading": "いかがでしょうか", "accept": ["いかがでしょうか", "如何でしょうか"] }
+      ],
+      "accept": ["ご都合はいかがでしょうか", "ご都合は如何でしょうか"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いかがでしょうか／如何でしょうか。"
+    },
+    {
+      "id": "BS-KEIGO-035",
+      "tier": "measured",
+      "tags": ["敬語", "文節"],
+      "keys": "onamaewooukagaishitemoyoroshiideshouka",
+      "reading": "おなまえをおうかがいしてもよろしいでしょうか",
+      "segments": [
+        { "reading": "おなまえを", "accept": ["お名前を"] },
+        { "reading": "おうかがいしても", "accept": ["お伺いしても"] },
+        { "reading": "よろしいでしょうか", "accept": ["よろしいでしょうか", "宜しいでしょうか"] }
+      ],
+      "accept": ["お名前をお伺いしてもよろしいでしょうか", "お名前をお伺いしても宜しいでしょうか"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: よろしいでしょうか／宜しいでしょうか。"
+    },
+    {
+      "id": "BS-KEIGO-036",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "osewaninarimashita",
+      "reading": "おせわになりました",
+      "segments": [
+        { "reading": "おせわに", "accept": ["お世話に"] },
+        { "reading": "なりました", "accept": ["なりました"] }
+      ],
+      "accept": ["お世話になりました"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-037",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "omataseshimashita",
+      "reading": "おまたせしました",
+      "segments": [
+        { "reading": "おまたせしました", "accept": ["お待たせしました"] }
+      ],
+      "accept": ["お待たせしました"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-038",
+      "tier": "measured",
+      "tags": ["敬語", "短文"],
+      "keys": "kekkoudesu",
+      "reading": "けっこうです",
+      "segments": [
+        { "reading": "けっこうです", "accept": ["結構です"] }
+      ],
+      "accept": ["結構です"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KEIGO-039",
+      "tier": "measured",
+      "tags": ["敬語", "文節"],
+      "keys": "osoreirimasugashoushouomachikudasai",
+      "reading": "おそれいりますがしょうしょうおまちください",
+      "segments": [
+        { "reading": "おそれいりますが", "accept": ["恐れ入りますが"] },
+        { "reading": "しょうしょう", "accept": ["少々"] },
+        { "reading": "おまちください", "accept": ["お待ちください", "お待ち下さい"] }
+      ],
+      "accept": ["恐れ入りますが少々お待ちください", "恐れ入りますが少々お待ち下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: お待ちください／お待ち下さい。"
+    }
+  ]
+}

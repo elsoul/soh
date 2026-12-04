@@ -1,0 +1,11 @@
+# Soh v0.1.0 ベースラインモデル（rinna/japanese-gpt2-xsmall）の元データ。
+# `scripts/build-lm.sh --fetch --baseline-rinna` で再現評価用に取得・コンパイルする。タブ区切り。
+# 採用モデル: rinna/japanese-gpt2-xsmall（37.4M パラメータ GPT-2、MIT ライセンス）。
+# @source	<base URL>	<upstream revision>
+# <upstream path>	<bytes>	<sha256>	<use>
+@source	https://huggingface.co/rinna/japanese-gpt2-xsmall/resolve	8e91527b3276e0565154935e84a08bf0137ed99f
+README.md	2465	d6d16ec304b11b14064f9b62c8bc38ca9909446d43d800ca42fd4bad98777709	notice
+config.json	845	97c629a9c8f141b1f384e819e6f9ab9f50be62fd50e8f8e64e6e5856aa49de15	data
+tokenizer_config.json	282	bea5023449df29f226cc37cd583f7317758256a343ac042dfa141d55fe57c464	data
+spiece.model	805634	b5cbdfa8aa7c54c8c5af85b78c309c54a5f2749a20468bf6f60eee007fe6fec1	data
+model.safetensors	155892312	06662948dfa3227e3a42200787f28e86657d0f1e37a4ba1439452419581a4229	data

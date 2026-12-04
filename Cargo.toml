@@ -1,0 +1,21 @@
+# Workspace root. Owner: integration lead (see docs/architecture/core-boundary.md).
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# Comparison tooling keeps its own lock file and dependencies.
+exclude = ["tools"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Panics must unwind so the C ABI layer can catch them and return
+# SOH_STATUS_PANIC instead of crossing the language boundary.
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
+opt-level = 3
+debug = "line-tables-only"

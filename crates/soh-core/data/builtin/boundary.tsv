@@ -1,0 +1,25 @@
+# Soh built-in dictionary: where a segment starts. Synthetic rules written
+# for this project. See ../README.md.
+#
+# <right id of the word before> <left id of the word after> <1 or 0>
+# 1: a segment starts between the two words. 0: the second word belongs to
+# the segment of the first. Later lines override earlier ones.
+* * 1
+# Particles, auxiliaries and suffixes attach to the word before them.
+* 7 0
+* 8 0
+* 9 0
+* 10 0
+# So do closing marks and other symbols.
+* 15 0
+* 17 0
+# A prefix and an opening mark attach to the word after them.
+11 * 0
+16 * 0
+# Unknown kana in a row is one word that was too long for one node.
+12 12 0
+# Digits and characters kept as typed stay together (Mac2, 3.5).
+13 13 0
+13 14 0
+14 13 0
+14 14 0

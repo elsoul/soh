@@ -1,0 +1,661 @@
+{
+  "schema": 2,
+  "suite": "composing",
+  "title": "契約 4.1: COMPOSING の行（文字、削除、キャレット、変換の開始、確定、取消）",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面に由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 3 の契約）と include/soh_core.h から、製品コードを読まずに導出した。期待値は作成者が決め、JSON への書き出しにだけ補助スクリプトを使った。この JSON が正本である。",
+  "created": "2026-11-29",
+  "context": "なし。入力開始前の文脈、学習状態、作業範囲を使わない条件（文脈なし）。エンジンは soh_engine_new（組み込みの人工辞書）。",
+  "cases": [
+    {
+      "id": "COMP-APPEND-STEPWISE",
+      "purpose": "COMPOSING で文字はキャレットの位置へ入り、k → k、ka → か、kan → かn と表示される",
+      "contract": ["4.1 COMPOSING/印字可能な文字", "4.3 入力途中のローマ字の表示（k、か、かn）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "k", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "k", "preedit_len_utf16": 1, "caret_utf16": 1, "focus_len_utf16": 0}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "か", "preedit_len_utf16": 1, "caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "n", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "かn", "preedit_len_utf16": 2, "caret_utf16": 2, "candidate_count": 0, "list_id": "zero", "segment_count": 0, "flags": []}}
+      ],
+      "final": {"A": {"committed": "", "state": "COMPOSING", "preedit": "かn"}}
+    },
+    {
+      "id": "COMP-DIGIT-KEPT",
+      "purpose": "COMPOSING では数字は半角のまま未確定文字列へ入る",
+      "contract": ["4.1 COMPOSING/印字可能な文字", "4.3 数字は半角の数字のまま"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"preedit": "か"}},
+        {"op": "key", "kind": "char", "char": "1", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "か1", "preedit_len_utf16": 2}},
+        {"op": "type", "text": "ki", "expect": {"preedit": "か1き"}},
+        {"op": "key", "kind": "char", "char": "0", "expect": {"handled": 1, "preedit": "か1き0"}},
+        {"op": "key", "kind": "enter", "expect": {"handled": 1, "commit": "か1き0", "state": "IDLE", "preedit": ""}}
+      ],
+      "final": {"A": {"committed": "か1き0", "client": "か1き0"}}
+    },
+    {
+      "id": "COMP-OTHER-SYMBOL-KEPT",
+      "purpose": "COMPOSING では表にない記号とアポストロフィは打った文字のまま残る",
+      "contract": ["4.3 表にない ASCII の記号は COMPOSING では打った文字のまま未確定文字列に入る", "4.3 アポストロフィは n' の場合だけ「ん」を作る"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"preedit": "か"}},
+        {"op": "key", "kind": "char", "char": "@", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "か@"}},
+        {"op": "key", "kind": "char", "char": "#", "expect": {"preedit": "か@#"}},
+        {"op": "key", "kind": "char", "char": "'", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "か@#'"}},
+        {"op": "key", "kind": "char", "char": "\"", "expect": {"preedit": "か@#'\""}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "か@#'\"", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "か@#'\""}}
+    },
+    {
+      "id": "COMP-NON-ASCII-KEPT",
+      "purpose": "COMPOSING では ASCII 以外の印字可能な文字はそのまま未確定文字列へ入る",
+      "contract": ["4.3 ASCII 以外の印字可能な文字は、表にない記号と同じに扱う", "5 preedit_len_utf16"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "char", "char": "あ", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "かあ"}},
+        {"op": "key", "kind": "char", "char": "é", "expect": {"preedit": "かあé"}},
+        {"op": "key", "kind": "char", "char": "🍣", "expect": {"preedit": "かあé🍣", "preedit_len_utf16": 5, "caret_utf16": 5}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かあé🍣", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "かあé🍣"}}
+    },
+    {
+      "id": "COMP-BACKSPACE-TO-IDLE",
+      "purpose": "Backspace はキャレットの前の 1 単位を消し、空になれば IDLE。IDLE の Backspace は handled = 0",
+      "contract": ["4.1 COMPOSING/Backspace", "4.1 IDLE/それ以外すべて"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"preedit": "か"}},
+        {"op": "key", "kind": "backspace", "expect": {"handled": 1, "state": "IDLE", "commit": "", "preedit": "", "preedit_len_utf16": 0, "candidate_count": 0}},
+        {"op": "key", "kind": "backspace", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "", "client": "", "state": "IDLE"}}
+    },
+    {
+      "id": "COMP-BACKSPACE-PENDING-N",
+      "purpose": "Backspace は入力途中の n を 1 単位として消す",
+      "contract": ["4.1 COMPOSING/Backspace", "4.3 kan → かn"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan", "expect": {"preedit": "かn"}},
+        {"op": "key", "kind": "backspace", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "か", "caret_utf16": 1}},
+        {"op": "key", "kind": "backspace", "expect": {"handled": 1, "state": "IDLE", "preedit": ""}}
+      ],
+      "final": {"A": {"committed": "", "state": "IDLE"}}
+    },
+    {
+      "id": "COMP-BACKSPACE-SMALL-KANA",
+      "purpose": "Backspace は 1 単位（Unicode スカラー値 1 個）だけ消す。きょ は き になる",
+      "contract": ["4.1 COMPOSING/Backspace", "4.1「1 単位」は未確定文字列の Unicode スカラー値 1 個"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kyo", "expect": {"preedit": "きょ"}},
+        {"op": "key", "kind": "backspace", "expect": {"state": "COMPOSING", "preedit": "き", "caret_utf16": 1}},
+        {"op": "type", "text": "kitte", "expect": {"preedit": "ききって"}},
+        {"op": "key", "kind": "backspace", "expect": {"preedit": "ききっ"}},
+        {"op": "key", "kind": "backspace", "expect": {"preedit": "きき"}}
+      ],
+      "final": {"A": {"committed": "", "preedit": "きき"}}
+    },
+    {
+      "id": "COMP-BACKSPACE-PENDING-ROMAJI",
+      "purpose": "Backspace は綴りを確定しない。綴りの一部を消した後、残った文字は次の文字と結合する",
+      "contract": ["4.3 Backspace と前方削除は綴りを確定しない（ky、Backspace、a → か）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ky", "expect": {"preedit": "ky", "caret_utf16": 2}},
+        {"op": "key", "kind": "backspace", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "k", "caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"preedit": "か"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "か"}}
+      ],
+      "final": {"A": {"committed": "か"}}
+    },
+    {
+      "id": "COMP-BACKSPACE-SURROGATE",
+      "purpose": "Backspace は UTF-16 で 2 単位になる文字も 1 単位として消す",
+      "contract": ["4.1 COMPOSING/Backspace", "5 UTF-16 コード単位"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "char", "codepoint": 134071, "expect": {"preedit": "か𠮷", "preedit_len_utf16": 3, "caret_utf16": 3}},
+        {"op": "key", "kind": "backspace", "expect": {"state": "COMPOSING", "preedit": "か", "preedit_len_utf16": 1, "caret_utf16": 1}}
+      ],
+      "final": {"A": {"preedit": "か"}}
+    },
+    {
+      "id": "COMP-BACKSPACE-AT-START",
+      "purpose": "キャレットの前に何もないとき、Backspace は消費されて何も変えない",
+      "contract": ["4.1 COMPOSING/Backspace（前に何もなければ何も変わらない）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kaki", "expect": {"preedit": "かき"}},
+        {"op": "key", "kind": "home", "expect": {"preedit": "かき", "caret_utf16": 0}},
+        {"op": "key", "kind": "backspace", "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かき", "caret_utf16": 0}},
+        {"op": "key", "kind": "backspace", "mods": ["shift"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING"}}
+      ],
+      "final": {"A": {"committed": "", "preedit": "かき"}}
+    },
+    {
+      "id": "COMP-BACKSPACE-MIDDLE",
+      "purpose": "キャレットが途中にあるとき、Backspace はその前の 1 単位を消し、キャレットも 1 単位戻る",
+      "contract": ["4.1 COMPOSING/Backspace"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku", "expect": {"preedit": "かきく", "caret_utf16": 3}},
+        {"op": "key", "kind": "left", "expect": {"preedit": "かきく", "caret_utf16": 2}},
+        {"op": "key", "kind": "backspace", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "かく", "caret_utf16": 1}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かく", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "かく"}}
+    },
+    {
+      "id": "COMP-DELETE-AT-END",
+      "purpose": "キャレットの後ろに何もないとき、前方削除は消費されて何も変えない",
+      "contract": ["4.1 COMPOSING/前方削除（後ろに何もなければ何も変わらない）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"preedit": "か"}},
+        {"op": "key", "kind": "delete_forward", "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "か"}},
+        {"op": "key", "kind": "delete_forward", "mods": ["shift"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING"}}
+      ],
+      "final": {"A": {"preedit": "か"}}
+    },
+    {
+      "id": "COMP-DELETE-MIDDLE",
+      "purpose": "前方削除はキャレットの後ろの 1 単位を消す。キャレットは動かない。空になれば IDLE",
+      "contract": ["4.1 COMPOSING/前方削除"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku", "expect": {"preedit": "かきく"}},
+        {"op": "key", "kind": "home", "expect": {"caret_utf16": 0}},
+        {"op": "key", "kind": "delete_forward", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "きく", "caret_utf16": 0}},
+        {"op": "key", "kind": "delete_forward", "expect": {"state": "COMPOSING", "preedit": "く", "caret_utf16": 0}},
+        {"op": "key", "kind": "delete_forward", "expect": {"handled": 1, "state": "IDLE", "commit": "", "preedit": ""}},
+        {"op": "key", "kind": "delete_forward", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "", "state": "IDLE"}}
+    },
+    {
+      "id": "COMP-DELETE-SURROGATE",
+      "purpose": "前方削除は UTF-16 で 2 単位になる文字も 1 単位として消す",
+      "contract": ["4.1 COMPOSING/前方削除", "5 UTF-16 コード単位"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "char", "codepoint": 134071},
+        {"op": "type", "text": "ki", "expect": {"preedit": "か𠮷き", "preedit_len_utf16": 4, "caret_utf16": 4}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "delete_forward", "expect": {"state": "COMPOSING", "preedit": "かき", "preedit_len_utf16": 2, "caret_utf16": 1}}
+      ],
+      "final": {"A": {"preedit": "かき"}}
+    },
+    {
+      "id": "COMP-DELETE-KEEPS-PENDING",
+      "purpose": "前方削除は綴りを確定しない。キャレットの直前に残った n は、次の文字と結合する",
+      "contract": ["4.3 Backspace と前方削除は綴りを確定しない", "4.1 COMPOSING/印字可能な文字（キャレットの位置へ入れる）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"preedit": "か"}},
+        {"op": "key", "kind": "home", "expect": {"caret_utf16": 0}},
+        {"op": "key", "kind": "char", "char": "n", "expect": {"state": "COMPOSING", "preedit": "nか", "caret_utf16": 1}},
+        {"op": "key", "kind": "delete_forward", "expect": {"state": "COMPOSING", "preedit": "n", "caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"preedit": "な", "caret_utf16": 1}}
+      ],
+      "final": {"A": {"preedit": "な"}}
+    },
+    {
+      "id": "COMP-CARET-LEFT-RIGHT",
+      "purpose": "← と → はキャレットを 1 単位動かす。端では動かない",
+      "contract": ["4.1 COMPOSING/←、→"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku", "expect": {"preedit": "かきく", "caret_utf16": 3}},
+        {"op": "key", "kind": "left", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "かきく", "caret_utf16": 2}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 0}},
+        {"op": "key", "kind": "left", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "かきく", "caret_utf16": 0}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 2}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "right", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "かきく", "caret_utf16": 3}}
+      ],
+      "final": {"A": {"committed": "", "preedit": "かきく"}}
+    },
+    {
+      "id": "COMP-CARET-HOME-END",
+      "purpose": "Home と End はキャレットを先頭、末尾へ動かす",
+      "contract": ["4.1 COMPOSING/Home、End"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku"},
+        {"op": "key", "kind": "home", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "かきく", "caret_utf16": 0}},
+        {"op": "key", "kind": "home", "expect": {"caret_utf16": 0}},
+        {"op": "key", "kind": "end", "expect": {"handled": 1, "preedit": "かきく", "caret_utf16": 3}},
+        {"op": "key", "kind": "end", "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 2}},
+        {"op": "key", "kind": "home", "expect": {"caret_utf16": 0}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "end", "expect": {"caret_utf16": 3}}
+      ],
+      "final": {"A": {"preedit": "かきく"}}
+    },
+    {
+      "id": "COMP-CARET-INSERT-MIDDLE",
+      "purpose": "キャレットを戻してから打った文字は、その位置へ入る",
+      "contract": ["4.1 COMPOSING/印字可能な文字（キャレットの位置へ入れる）", "4.3 入力途中のローマ字は、キャレットの直前に打った文字のまま表示する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kaku", "expect": {"preedit": "かく"}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "k", "expect": {"state": "COMPOSING", "preedit": "かkく", "caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "i", "expect": {"preedit": "かきく", "caret_utf16": 2}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かきく", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "かきく"}}
+    },
+    {
+      "id": "COMP-CARET-INSERT-AT-START",
+      "purpose": "先頭へ動かしてから打った文字は、先頭へ入る",
+      "contract": ["4.1 COMPOSING/Home、End", "4.1 COMPOSING/印字可能な文字"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ki", "expect": {"preedit": "き"}},
+        {"op": "key", "kind": "home", "expect": {"caret_utf16": 0}},
+        {"op": "type", "text": "ka", "expect": {"preedit": "かき", "caret_utf16": 1}},
+        {"op": "key", "kind": "end", "expect": {"caret_utf16": 2}},
+        {"op": "type", "text": "ku", "expect": {"preedit": "かきく", "caret_utf16": 3}}
+      ],
+      "final": {"A": {"preedit": "かきく"}}
+    },
+    {
+      "id": "COMP-CARET-FIXES-PENDING-N",
+      "purpose": "キャレットの移動は、直前に残った n を「ん」に確定してから動く",
+      "contract": ["4.3 途中の綴りの確定（キャレットの移動）", "4.1 COMPOSING/←、→"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan", "expect": {"preedit": "かn", "caret_utf16": 2}},
+        {"op": "key", "kind": "left", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "かん", "caret_utf16": 1}}
+      ],
+      "final": {"A": {"preedit": "かん"}}
+    },
+    {
+      "id": "COMP-CARET-RIGHT-AT-END-FIXES-N",
+      "purpose": "末尾での → はキャレットを動かさないが、途中の綴りは確定する",
+      "contract": ["4.1 COMPOSING/←、→（途中の綴りを確定してから、端では動かない）", "4.3 途中の綴りの確定"],
+      "basis": "explicit",
+      "note": "確定した「ん」は、後から打つ a と結合しない（かな にならない）。",
+      "steps": [
+        {"op": "type", "text": "kan", "expect": {"preedit": "かn"}},
+        {"op": "key", "kind": "right", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "かん", "caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"preedit": "かんあ", "caret_utf16": 3}}
+      ],
+      "final": {"A": {"preedit": "かんあ"}}
+    },
+    {
+      "id": "COMP-CARET-HOME-END-FIX-N",
+      "purpose": "Home と End も、途中の綴りを確定してから動く",
+      "contract": ["4.1 COMPOSING/Home、End", "4.3 途中の綴りの確定"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan"},
+        {"op": "key", "kind": "home", "expect": {"preedit": "かん", "caret_utf16": 0}},
+        {"op": "key", "kind": "escape"},
+        {"op": "type", "text": "hon"},
+        {"op": "key", "kind": "end", "expect": {"preedit": "ほん", "caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "i", "expect": {"preedit": "ほんい"}}
+      ],
+      "final": {"A": {"preedit": "ほんい"}}
+    },
+    {
+      "id": "COMP-CARET-FIXES-PENDING-NY",
+      "purpose": "n で始まる途中の綴りは n だけが「ん」になり、キャレット直前に残った y は後から打つ文字と再結合する",
+      "contract": ["4.3 途中の綴りの確定と未結合子音の再結合（ny、←、End、a → んや）"],
+      "basis": "explicit",
+      "note": "すでに「ん」へ確定した文字は再結合せず、キャレット直前に残った小文字 ASCII の y だけが a と結合して や になる。",
+      "steps": [
+        {"op": "type", "text": "ny", "expect": {"preedit": "ny", "caret_utf16": 2}},
+        {"op": "key", "kind": "left", "expect": {"state": "COMPOSING", "preedit": "んy", "caret_utf16": 1}},
+        {"op": "key", "kind": "end", "expect": {"caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"preedit": "んや", "caret_utf16": 2}}
+      ],
+      "final": {"A": {"preedit": "んや"}}
+    },
+    {
+      "id": "COMP-CARET-DANGLING-CONSONANT-RECOMBINES",
+      "purpose": "キャレット移動後に直前へ残った小文字 ASCII の子音綴りは、後から打つローマ字文字と再結合してかなを作る",
+      "contract": ["4.3 途中の綴りの確定と未結合子音の再結合（k、→、a → か、kitt、←、→、e → きって）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "k", "expect": {"preedit": "k"}},
+        {"op": "key", "kind": "right", "expect": {"state": "COMPOSING", "preedit": "k", "caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"preedit": "か", "caret_utf16": 1}},
+        {"op": "key", "kind": "escape"},
+        {"op": "type", "text": "kitt", "expect": {"preedit": "きっt"}},
+        {"op": "key", "kind": "left", "expect": {"preedit": "きっt", "caret_utf16": 2}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "char", "char": "e", "expect": {"preedit": "きって", "caret_utf16": 3}},
+        {"op": "key", "kind": "escape"},
+        {"op": "type", "text": "sh", "expect": {"preedit": "sh"}},
+        {"op": "key", "kind": "home", "expect": {"preedit": "sh", "caret_utf16": 0}},
+        {"op": "key", "kind": "end", "expect": {"caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"preedit": "しゃ", "caret_utf16": 2}}
+      ],
+      "final": {"A": {"preedit": "しゃ"}}
+    },
+    {
+      "id": "COMP-RECOMBINE-AFTER-BACKSPACE",
+      "purpose": "入力途中の綴りが空のときだけ直前の最長子音接頭辞が再結合し、打鍵の綴りも保たれる（ks+BS+a→か、ks+a→kさ、xk+→+a→xか、k+→+-→kー）",
+      "contract": ["4.3 途中の綴りの確定と未結合子音の再結合（ks、Backspace、a → か）", "4.2 英数の形はその読みを作った打鍵の綴り"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ks", "expect": {"preedit": "ks", "caret_utf16": 2}},
+        {"op": "key", "kind": "backspace", "expect": {"state": "COMPOSING", "preedit": "k", "caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"state": "COMPOSING", "preedit": "か", "caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "l", "mods": ["control"], "expect": {"state": "CONVERTING", "preedit": "ｋａ"}},
+        {"op": "key", "kind": "char", "char": ":", "mods": ["control"], "expect": {"state": "CONVERTING", "preedit": "ka"}},
+        {"op": "key", "kind": "escape", "expect": {"state": "COMPOSING", "preedit": "か"}},
+        {"op": "key", "kind": "escape", "expect": {"state": "IDLE"}},
+        {"op": "type", "text": "ks", "expect": {"preedit": "ks", "caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"state": "COMPOSING", "preedit": "kさ", "caret_utf16": 2}},
+        {"op": "key", "kind": "escape"},
+        {"op": "type", "text": "xk", "expect": {"preedit": "xk", "caret_utf16": 2}},
+        {"op": "key", "kind": "right", "expect": {"state": "COMPOSING", "preedit": "xk", "caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"state": "COMPOSING", "preedit": "xか", "caret_utf16": 2}},
+        {"op": "key", "kind": "escape"},
+        {"op": "type", "text": "k", "expect": {"preedit": "k"}},
+        {"op": "key", "kind": "right", "expect": {"state": "COMPOSING", "preedit": "k", "caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "-", "expect": {"state": "COMPOSING", "preedit": "kー", "caret_utf16": 2}}
+      ],
+      "final": {"A": {"preedit": "kー"}}
+    },
+    {
+      "id": "COMP-RECOMBINE-AFTER-CONVERSION-ESCAPE",
+      "purpose": "変換を Escape で読みへ戻した直後や tc の後ろでも、直前の未結合子音は後から打つ文字と再結合する",
+      "contract": ["4.3 途中の綴りの確定と未結合子音の再結合（k、Space、Escape、a → か、ローマ字表の接頭辞または tc に当たる最長末尾）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "k", "expect": {"preedit": "k"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING"}},
+        {"op": "key", "kind": "escape", "expect": {"state": "COMPOSING", "preedit": "k", "caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"state": "COMPOSING", "preedit": "か", "caret_utf16": 1}},
+        {"op": "key", "kind": "enter", "expect": {"state": "IDLE", "commit": "か"}},
+        {"op": "type", "text": "tc", "expect": {"preedit": "tc", "caret_utf16": 2}},
+        {"op": "key", "kind": "right", "expect": {"state": "COMPOSING", "preedit": "tc", "caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "h", "expect": {"state": "COMPOSING", "preedit": "っch", "caret_utf16": 3}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"state": "COMPOSING", "preedit": "っちゃ", "caret_utf16": 3}},
+        {"op": "key", "kind": "enter", "expect": {"state": "IDLE", "commit": "っちゃ"}}
+      ],
+      "final": {"A": {"committed": "かっちゃ", "state": "IDLE"}}
+    },
+    {
+      "id": "COMP-NO-RECOMBINE-IN-LITERAL-OR-AFTER-SYMBOL",
+      "purpose": "大文字以降の打ったままモード（aM+BS+ka→あka）や記号を挟んだ文字（k@+a→k@あ）では再結合しない",
+      "contract": ["4.3 大文字以降の「打ったまま」モード（aM、Backspace、ka → あka）や記号を挟んだ文字（k@、a → k@あ）は再結合しない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "aM", "expect": {"preedit": "あM", "caret_utf16": 2}},
+        {"op": "key", "kind": "backspace", "expect": {"state": "COMPOSING", "preedit": "あ", "caret_utf16": 1}},
+        {"op": "type", "text": "ka", "expect": {"state": "COMPOSING", "preedit": "あka", "caret_utf16": 3}},
+        {"op": "key", "kind": "enter", "expect": {"state": "IDLE", "commit": "あka"}},
+        {"op": "type", "text": "k@", "expect": {"preedit": "k@", "caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"state": "COMPOSING", "preedit": "k@あ", "caret_utf16": 3}},
+        {"op": "key", "kind": "enter", "expect": {"state": "IDLE", "commit": "k@あ"}}
+      ],
+      "final": {"A": {"committed": "あkak@あ", "state": "IDLE"}}
+    },
+    {
+      "id": "COMP-CARET-SURROGATE-STEPS",
+      "purpose": "キャレットは UTF-16 で 2 単位になる文字を 1 単位として越える",
+      "contract": ["4.1 COMPOSING/←、→", "5 位置と範囲は UTF-16 コード単位"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "char", "codepoint": 134071},
+        {"op": "type", "text": "ki", "expect": {"preedit": "か𠮷き", "preedit_len_utf16": 4, "caret_utf16": 4}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 0}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 4}},
+        {"op": "key", "kind": "left"},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "🍣", "expect": {"preedit": "か🍣𠮷き", "preedit_len_utf16": 6, "caret_utf16": 3}}
+      ],
+      "final": {"A": {"preedit": "か🍣𠮷き"}}
+    },
+    {
+      "id": "COMP-SHIFT-ARROWS-SAME-AS-ARROWS",
+      "purpose": "COMPOSING では Shift+←、Shift+→、Shift+Home、Shift+End は Shift なしと同じ",
+      "contract": ["4.1 COMPOSING では Shift+←、Shift+→ も ←、→ と同じ", "4.1 Shift 付きの Home、End は Shift なしと同じ"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku", "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "left", "mods": ["shift"], "expect": {"handled": 1, "state": "COMPOSING", "preedit": "かきく", "caret_utf16": 2}},
+        {"op": "key", "kind": "left", "mods": ["shift"], "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "right", "mods": ["shift"], "expect": {"caret_utf16": 2}},
+        {"op": "key", "kind": "home", "mods": ["shift"], "expect": {"caret_utf16": 0}},
+        {"op": "key", "kind": "end", "mods": ["shift"], "expect": {"caret_utf16": 3}}
+      ],
+      "final": {"A": {"preedit": "かきく"}}
+    },
+    {
+      "id": "COMP-CONTROL-I-O-IGNORED",
+      "purpose": "COMPOSING での Control+I、Control+O は「文節を縮める・伸ばす」で、消費して無視する。キャレットも動かない",
+      "contract": ["4.1 Control の表（I、O は文節を縮める、伸ばす）", "4.1 Control+I と Control+O は、COMPOSING では表の「文節を縮める・伸ばす」の行に当たり、消費して無視する"],
+      "basis": "explicit",
+      "note": "無視するキーは綴りを確定しないので、続く a は残っていた n と結合する。Shift+←、Shift+→ として打った場合はキャレットが動く（COMP-SHIFT-ARROWS-SAME-AS-ARROWS）。",
+      "steps": [
+        {"op": "type", "text": "kakiku", "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "i", "mods": ["control"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かきく", "caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "o", "mods": ["control"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かきく", "caret_utf16": 2}},
+        {"op": "type", "text": "kan", "expect": {"preedit": "かきかnく"}},
+        {"op": "key", "kind": "char", "char": "i", "mods": ["control"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かきかnく"}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"preedit": "かきかなく"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かきかなく"}}
+      ],
+      "final": {"A": {"committed": "かきかなく"}}
+    },
+    {
+      "id": "COMP-SPACE-STARTS-CONVERSION",
+      "purpose": "Space は読みを変換して CONVERTING へ移り、先頭の文節に注目する。この時点では候補一覧を出さない",
+      "contract": ["4.1 COMPOSING/Space", "4.5 変換を始めた直後", "4.2 最初の Space では変換結果だけが未確定文字列に現れる"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji", "expect": {"preedit": "かんじ"}},
+        {"op": "key", "kind": "space", "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "漢字", "preedit_len_utf16": 2, "caret_utf16": 2, "segment_count": 1, "focused_segment": 0, "focus_start_utf16": 0, "focus_len_utf16": 2, "selected_index": 0, "list_id": "new", "flags": [], "segment_readings": ["かんじ"], "segments": ["漢字"]}}
+      ],
+      "final": {"A": {"committed": "", "state": "CONVERTING", "preedit": "漢字"}}
+    },
+    {
+      "id": "COMP-SHIFT-SPACE-STARTS-CONVERSION",
+      "purpose": "COMPOSING では Shift+Space も Space と同じく変換を始める",
+      "contract": ["4.1 COMPOSING では Shift+Space も Space と同じに扱う"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "mods": ["shift"], "expect": {"handled": 1, "state": "CONVERTING", "preedit": "漢字", "selected_index": 0, "flags": []}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    },
+    {
+      "id": "COMP-SPACE-FIXES-N",
+      "purpose": "Space は末尾に残った n を「ん」に確定して読みを作る",
+      "contract": ["4.1 COMPOSING/Space（途中の綴りを確定して読みを作る）", "4.3 途中の綴りの確定"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "hon", "expect": {"preedit": "ほn"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING"}},
+        {"op": "key", "kind": "escape", "expect": {"state": "COMPOSING", "preedit": "ほん", "caret_utf16": 2}}
+      ],
+      "final": {"A": {"preedit": "ほん"}}
+    },
+    {
+      "id": "COMP-SPACE-FIXES-NY",
+      "purpose": "Space は途中の綴り ny を んy に確定して読みを作る",
+      "contract": ["4.3 途中の綴りの確定（ny → んy）", "4.1 COMPOSING/Space"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ny"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING"}},
+        {"op": "key", "kind": "escape", "expect": {"state": "COMPOSING", "preedit": "んy"}}
+      ],
+      "final": {"A": {"preedit": "んy"}}
+    },
+    {
+      "id": "COMP-SPACE-CARET-MIDDLE",
+      "purpose": "キャレットが途中にあっても、Space は読み全体を変換する",
+      "contract": ["4.1 COMPOSING/Space", "4.5 コアは読みを一つ以上の文節に分ける"],
+      "basis": "explicit",
+      "note": "変換から戻ったときのキャレットは末尾（4.1 CONVERTING/Escape）。",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "home", "expect": {"caret_utf16": 0}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字", "segment_readings": ["かんじ"], "caret_utf16": 2}},
+        {"op": "key", "kind": "escape", "expect": {"state": "COMPOSING", "preedit": "かんじ", "caret_utf16": 3}}
+      ],
+      "final": {"A": {"preedit": "かんじ"}}
+    },
+    {
+      "id": "COMP-SPACE-PENDING-N-MIDDLE",
+      "purpose": "キャレットが途中にあるとき、Space はキャレットの直前に残った n を確定して読みを作る",
+      "contract": ["4.3 途中の綴りの確定（キャレットの直前に残った途中の綴り）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kaku", "expect": {"preedit": "かく"}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "n", "expect": {"preedit": "かnく", "caret_utf16": 2}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING"}},
+        {"op": "key", "kind": "escape", "expect": {"state": "COMPOSING", "preedit": "かんく", "caret_utf16": 3}}
+      ],
+      "final": {"A": {"preedit": "かんく"}}
+    },
+    {
+      "id": "COMP-ENTER-COMMITS",
+      "purpose": "Enter は表示している文字列を確定して IDLE へ戻る",
+      "contract": ["4.1 COMPOSING/Enter"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji", "expect": {"preedit": "かんじ"}},
+        {"op": "key", "kind": "enter", "expect": {"handled": 1, "state": "IDLE", "commit": "かんじ", "preedit": "", "preedit_len_utf16": 0, "caret_utf16": 0}},
+        {"op": "key", "kind": "enter", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "かんじ", "client": "かんじ\n"}}
+    },
+    {
+      "id": "COMP-ENTER-FIXES-N",
+      "purpose": "Enter は末尾の n を「ん」にして確定する",
+      "contract": ["4.3 途中の綴りの確定（hon + Enter → ほん）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "hon", "expect": {"preedit": "ほn"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "ほん", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "ほん"}}
+    },
+    {
+      "id": "COMP-ENTER-FIXES-NY",
+      "purpose": "Enter は途中の綴り ny を んy にして確定する",
+      "contract": ["4.3 途中の綴りの確定（ny + Enter → んy）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ny"},
+        {"op": "key", "kind": "enter", "expect": {"commit": "んy", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "んy"}}
+    },
+    {
+      "id": "COMP-ENTER-PENDING-CONSONANT",
+      "purpose": "Enter は n 以外の途中の綴りを、打った文字のまま確定する",
+      "contract": ["4.3 それ以外の途中の綴りは、打った文字のまま残し", "4.3 打鍵を捨てない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kak", "expect": {"preedit": "かk"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かk", "state": "IDLE"}},
+        {"op": "type", "text": "kitt", "expect": {"preedit": "きっt"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "きっt"}}
+      ],
+      "final": {"A": {"committed": "かkきっt"}}
+    },
+    {
+      "id": "COMP-ENTER-CARET-MIDDLE",
+      "purpose": "キャレットが途中にあっても、Enter は表示している文字列の全体を確定する",
+      "contract": ["4.1 COMPOSING/Enter"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku"},
+        {"op": "key", "kind": "home"},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かきく", "state": "IDLE"}},
+        {"op": "type", "text": "kaku"},
+        {"op": "key", "kind": "left"},
+        {"op": "key", "kind": "char", "char": "n", "expect": {"preedit": "かnく"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かんく", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "かきくかんく"}}
+    },
+    {
+      "id": "COMP-ESCAPE-DISCARDS",
+      "purpose": "Escape は確定せずに未確定文字列を破棄して IDLE へ戻る",
+      "contract": ["4.1 COMPOSING/Escape"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "escape", "expect": {"handled": 1, "state": "IDLE", "commit": "", "preedit": "", "preedit_len_utf16": 0}},
+        {"op": "key", "kind": "escape", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE"}},
+        {"op": "type", "text": "a", "expect": {"preedit": "あ"}},
+        {"op": "key", "kind": "escape", "mods": ["shift"], "expect": {"handled": 1, "state": "IDLE", "commit": ""}}
+      ],
+      "final": {"A": {"committed": "", "client": ""}}
+    },
+    {
+      "id": "COMP-IGNORED-KEYS",
+      "purpose": "COMPOSING の Tab、↑、↓、その他のキーは消費して無視する（Shift 付きも同じ）",
+      "contract": ["4.1 COMPOSING/Tab、↑、↓、その他", "4.1 Shift 付きの Tab、↑、↓ は Shift なしと同じ"],
+      "basis": "explicit",
+      "note": "無視するキーは綴りを確定しないので、続く a は残っていた n と結合する。",
+      "steps": [
+        {"op": "type", "text": "kan", "expect": {"preedit": "かn"}},
+        {"op": "key", "kind": "tab", "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かn"}},
+        {"op": "key", "kind": "up", "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かn"}},
+        {"op": "key", "kind": "down", "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かn"}},
+        {"op": "key", "kind": "other", "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かn"}},
+        {"op": "key", "kind": "tab", "mods": ["shift"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かn"}},
+        {"op": "key", "kind": "up", "mods": ["shift"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かn"}},
+        {"op": "key", "kind": "down", "mods": ["shift"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かn"}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"preedit": "かな"}}
+      ],
+      "final": {"A": {"committed": "", "client": "", "preedit": "かな"}}
+    },
+    {
+      "id": "COMP-CAPS-LOCK-BIT-IGNORED",
+      "purpose": "Caps Lock のビットは文字の読み方を変えない。小文字の値で届いた文字は、ビットが付いていてもかなになる",
+      "contract": ["include/soh_core.h SohKeyEvent.codepoint（SOH_MOD_CAPS_LOCK never changes how the core reads it）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka", "mods": ["caps_lock"], "expect": {"preedit": "か"}},
+        {"op": "type", "text": "ki", "mods": ["shift"], "expect": {"preedit": "かき"}},
+        {"op": "key", "kind": "enter", "mods": ["caps_lock"], "expect": {"commit": "かき"}}
+      ],
+      "final": {"A": {"committed": "かき"}}
+    },
+    {
+      "id": "COMP-CONTROL-CHAR-AS-OTHER",
+      "purpose": "COMPOSING で制御文字を持つ文字キーは SOH_KEY_OTHER として無視される。U+0020 の文字キーは Space として変換を始める",
+      "contract": ["4 コアは制御文字の SOH_KEY_CHAR を SOH_KEY_OTHER として扱う", "include/soh_core.h SohKeyEvent.codepoint"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "char", "codepoint": 9, "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING"}},
+        {"op": "key", "kind": "char", "codepoint": 127, "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING"}},
+        {"op": "key", "kind": "char", "codepoint": 32, "expect": {"handled": 1, "state": "CONVERTING", "preedit": "漢字"}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    }
+  ]
+}

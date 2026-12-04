@@ -1,0 +1,464 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-REG-001",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "文節"],
+      "keys": "kousuruhitsuyougaaru",
+      "reading": "こうするひつようがある",
+      "segments": [
+        { "reading": "こう", "accept": ["こう"] },
+        { "reading": "する", "accept": ["する"] },
+        { "reading": "ひつようが", "accept": ["必要が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["こうする必要がある"],
+      "require": "top1",
+      "note": "利用者報告の回帰例で、全文を打ってから変換する場合。文脈なしでは「する」が先頭に来ることを求める。「こうする」を一文節とする区切りもありうる。"
+    },
+    {
+      "id": "BS-REG-002",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "文節"],
+      "keys": "kousuruhitsuyougaaru",
+      "reading": "こうするひつようがある",
+      "segments": [
+        { "reading": "こう", "accept": ["こう"] },
+        { "reading": "する", "accept": ["刷る"] },
+        { "reading": "ひつようが", "accept": ["必要が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["こう刷る必要がある"],
+      "require": "reachable",
+      "note": "BS-REG-001 と同じ読みで「刷る」を選べること。「刷る」を候補から外して BS-REG-001 を満たしてはならない。"
+    },
+    {
+      "id": "BS-REG-003",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "短文"],
+      "keys": "kousuru",
+      "reading": "こうする",
+      "segments": [
+        { "reading": "こう", "accept": ["こう"] },
+        { "reading": "する", "accept": ["する"] }
+      ],
+      "accept": ["こうする"],
+      "require": "top1",
+      "note": "「こうする」だけで一度変換する場合。「こうする」を一文節とする区切りもありうる。"
+    },
+    {
+      "id": "BS-REG-004",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "五段", "短文"],
+      "keys": "kousuru",
+      "reading": "こうする",
+      "segments": [
+        { "reading": "こう", "accept": ["こう"] },
+        { "reading": "する", "accept": ["刷る"] }
+      ],
+      "accept": ["こう刷る"],
+      "require": "reachable",
+      "note": "BS-REG-003 と同じ読みで「刷る」を選べること。"
+    },
+    {
+      "id": "BS-REG-005",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "五段", "カタカナ語", "短文"],
+      "keys": "posuta-wosuru",
+      "reading": "ぽすたーをする",
+      "segments": [
+        { "reading": "ぽすたーを", "accept": ["ポスターを"] },
+        { "reading": "する", "accept": ["刷る"] }
+      ],
+      "accept": ["ポスターを刷る"],
+      "require": "reachable",
+      "note": "印刷の意味では「刷る」が妥当。文脈なしでは一つに決まらないので、選べることだけを求める。"
+    },
+    {
+      "id": "BS-REG-006",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "カタカナ語", "短文"],
+      "keys": "posuta-wosuru",
+      "reading": "ぽすたーをする",
+      "segments": [
+        { "reading": "ぽすたーを", "accept": ["ポスターを"] },
+        { "reading": "する", "accept": ["する"] }
+      ],
+      "accept": ["ポスターをする"],
+      "require": "reachable",
+      "note": "BS-REG-005 と同じ読みで「する」も選べること。契約 4.4 と同じく、先頭は指定しない。"
+    },
+    {
+      "id": "BS-REG-007",
+      "tier": "measured",
+      "tags": ["回帰", "同音異義語", "カタカナ語", "短文"],
+      "keys": "posuta-wosuru",
+      "reading": "ぽすたーをする",
+      "segments": [
+        { "reading": "ぽすたーを", "accept": ["ポスターを"] },
+        { "reading": "する", "accept": ["刷る", "する"] }
+      ],
+      "accept": ["ポスターを刷る", "ポスターをする"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 刷る／する。先頭は「刷る」「する」のどちらでもよいが、そのどちらかであること。"
+    },
+    {
+      "id": "BS-REG-008",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "五段", "カタカナ語", "数字・助数詞", "文節"],
+      "keys": "chirashiwosenmaisuru",
+      "reading": "ちらしをせんまいする",
+      "segments": [
+        { "reading": "ちらしを", "accept": ["チラシを", "ちらしを"] },
+        { "reading": "せんまい", "accept": ["千枚", "1000枚"] },
+        { "reading": "する", "accept": ["刷る"] }
+      ],
+      "accept": [
+        "チラシを千枚刷る",
+        "チラシを1000枚刷る",
+        "ちらしを千枚刷る",
+        "ちらしを1000枚刷る"
+      ],
+      "require": "reachable",
+      "note": "どれも普通の表記として受け入れる: チラシを／ちらしを、千枚／1000枚。印刷を述べる文で「刷る」を選べること。"
+    },
+    {
+      "id": "BS-REG-009",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "五段", "カタカナ語", "数字・助数詞", "文節"],
+      "keys": "chirashiwosenmaisuru",
+      "reading": "ちらしをせんまいする",
+      "segments": [
+        { "reading": "ちらしを", "accept": ["チラシを", "ちらしを"] },
+        { "reading": "せんまい", "accept": ["千枚", "1000枚"] },
+        { "reading": "する", "accept": ["刷る"] }
+      ],
+      "accept": [
+        "チラシを千枚刷る",
+        "チラシを1000枚刷る",
+        "ちらしを千枚刷る",
+        "ちらしを1000枚刷る"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: チラシを／ちらしを、千枚／1000枚。文の中の語（チラシ、千枚）だけを手がかりに「刷る」を先頭に出せるかを数える。文の外の文脈は使わない。"
+    },
+    {
+      "id": "BS-REG-010",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "五段", "短文"],
+      "keys": "nengajouwosuru",
+      "reading": "ねんがじょうをする",
+      "segments": [
+        { "reading": "ねんがじょうを", "accept": ["年賀状を"] },
+        { "reading": "する", "accept": ["刷る"] }
+      ],
+      "accept": ["年賀状を刷る"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-REG-011",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "五段", "数字・助数詞", "文節"],
+      "keys": "nengajouwohyakumaisuru",
+      "reading": "ねんがじょうをひゃくまいする",
+      "segments": [
+        { "reading": "ねんがじょうを", "accept": ["年賀状を"] },
+        { "reading": "ひゃくまい", "accept": ["百枚", "100枚"] },
+        { "reading": "する", "accept": ["刷る"] }
+      ],
+      "accept": ["年賀状を百枚刷る", "年賀状を100枚刷る"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 百枚／100枚。文の中の語だけを手がかりに「刷る」を先頭に出せるかを数える。"
+    },
+    {
+      "id": "BS-REG-012",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "五段", "短文"],
+      "keys": "meishiwosuru",
+      "reading": "めいしをする",
+      "segments": [
+        { "reading": "めいしを", "accept": ["名刺を"] },
+        { "reading": "する", "accept": ["刷る"] }
+      ],
+      "accept": ["名刺を刷る"],
+      "require": "reachable",
+      "note": ""
+    },
+    {
+      "id": "BS-REG-013",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "五段", "カタカナ語", "短文"],
+      "keys": "macchiwosuru",
+      "reading": "まっちをする",
+      "segments": [
+        { "reading": "まっちを", "accept": ["マッチを"] },
+        { "reading": "する", "accept": ["擦る"] }
+      ],
+      "accept": ["マッチを擦る"],
+      "require": "reachable",
+      "note": "「する」の同音語には「擦る」「摺る」「掏る」もある。どれも候補から外さない。"
+    },
+    {
+      "id": "BS-REG-014",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "五段", "受身", "た形", "短文"],
+      "keys": "saifuwosurareta",
+      "reading": "さいふをすられた",
+      "segments": [
+        { "reading": "さいふを", "accept": ["財布を"] },
+        { "reading": "すられた", "accept": ["すられた", "掏られた"] }
+      ],
+      "accept": ["財布をすられた", "財布を掏られた"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: すられた／掏られた。「掏」は常用漢字表にない字で、かな書きも普通。"
+    },
+    {
+      "id": "BS-REG-015",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "文節"],
+      "keys": "sousuruhitsuyougaaru",
+      "reading": "そうするひつようがある",
+      "segments": [
+        { "reading": "そう", "accept": ["そう"] },
+        { "reading": "する", "accept": ["する"] },
+        { "reading": "ひつようが", "accept": ["必要が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["そうする必要がある"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-REG-016",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "可能", "文節"],
+      "keys": "kousurukotogadekiru",
+      "reading": "こうすることができる",
+      "segments": [
+        { "reading": "こう", "accept": ["こう"] },
+        { "reading": "する", "accept": ["する"] },
+        { "reading": "ことが", "accept": ["ことが", "事が"] },
+        { "reading": "できる", "accept": ["できる", "出来る"] }
+      ],
+      "accept": [
+        "こうすることができる",
+        "こうすることが出来る",
+        "こうする事ができる",
+        "こうする事が出来る"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ことが／事が、できる／出来る。"
+    },
+    {
+      "id": "BS-REG-017",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "短文"],
+      "keys": "dousurubekika",
+      "reading": "どうするべきか",
+      "segments": [
+        { "reading": "どう", "accept": ["どう"] },
+        { "reading": "するべきか", "accept": ["するべきか"] }
+      ],
+      "accept": ["どうするべきか"],
+      "require": "top1",
+      "note": "「どう｜する｜べきか」と分ける区切りもありうる。"
+    },
+    {
+      "id": "BS-REG-018",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "た形", "文節"],
+      "keys": "sousurukotonishita",
+      "reading": "そうすることにした",
+      "segments": [
+        { "reading": "そう", "accept": ["そう"] },
+        { "reading": "する", "accept": ["する"] },
+        { "reading": "ことに", "accept": ["ことに", "事に"] },
+        { "reading": "した", "accept": ["した"] }
+      ],
+      "accept": ["そうすることにした", "そうする事にした"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ことに／事に。"
+    },
+    {
+      "id": "BS-REG-019",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "文節"],
+      "keys": "benkyousuruhitsuyougaaru",
+      "reading": "べんきょうするひつようがある",
+      "segments": [
+        { "reading": "べんきょうする", "accept": ["勉強する"] },
+        { "reading": "ひつようが", "accept": ["必要が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["勉強する必要がある"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-REG-020",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "ます形", "文節"],
+      "keys": "kakuninsuruhitsuyougaarimasu",
+      "reading": "かくにんするひつようがあります",
+      "segments": [
+        { "reading": "かくにんする", "accept": ["確認する"] },
+        { "reading": "ひつようが", "accept": ["必要が"] },
+        { "reading": "あります", "accept": ["あります"] }
+      ],
+      "accept": ["確認する必要があります"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-REG-021",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "仮定", "文節"],
+      "keys": "dousurebaiidesuka",
+      "reading": "どうすればいいですか",
+      "segments": [
+        { "reading": "どう", "accept": ["どう"] },
+        { "reading": "すれば", "accept": ["すれば"] },
+        { "reading": "いいですか", "accept": ["いいですか", "良いですか"] }
+      ],
+      "accept": ["どうすればいいですか", "どうすれば良いですか"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いいですか／良いですか。"
+    },
+    {
+      "id": "BS-REG-022",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "ます形", "文節"],
+      "keys": "naniwosuruhitsuyougaarimasuka",
+      "reading": "なにをするひつようがありますか",
+      "segments": [
+        { "reading": "なにを", "accept": ["何を"] },
+        { "reading": "する", "accept": ["する"] },
+        { "reading": "ひつようが", "accept": ["必要が"] },
+        { "reading": "ありますか", "accept": ["ありますか"] }
+      ],
+      "accept": ["何をする必要がありますか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-REG-023",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "文節"],
+      "keys": "sousurutsumoridesu",
+      "reading": "そうするつもりです",
+      "segments": [
+        { "reading": "そう", "accept": ["そう"] },
+        { "reading": "する", "accept": ["する"] },
+        { "reading": "つもりです", "accept": ["つもりです"] }
+      ],
+      "accept": ["そうするつもりです"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-REG-024",
+      "tier": "required",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "て形", "短文"],
+      "keys": "koushitekudasai",
+      "reading": "こうしてください",
+      "segments": [
+        { "reading": "こう", "accept": ["こう"] },
+        { "reading": "してください", "accept": ["してください", "して下さい"] }
+      ],
+      "accept": ["こうしてください", "こうして下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: してください／して下さい。"
+    },
+    {
+      "id": "BS-REG-025",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "文節"],
+      "keys": "sousurushikanai",
+      "reading": "そうするしかない",
+      "segments": [
+        { "reading": "そう", "accept": ["そう"] },
+        { "reading": "するしか", "accept": ["するしか"] },
+        { "reading": "ない", "accept": ["ない", "無い"] }
+      ],
+      "accept": ["そうするしかない", "そうするしか無い"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ない／無い。"
+    },
+    {
+      "id": "BS-REG-026",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "文節"],
+      "keys": "mainichiundousuruhitsuyougaaru",
+      "reading": "まいにちうんどうするひつようがある",
+      "segments": [
+        { "reading": "まいにち", "accept": ["毎日"] },
+        { "reading": "うんどうする", "accept": ["運動する"] },
+        { "reading": "ひつようが", "accept": ["必要が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["毎日運動する必要がある"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-REG-027",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "文節"],
+      "keys": "kousurutoumakuiku",
+      "reading": "こうするとうまくいく",
+      "segments": [
+        { "reading": "こう", "accept": ["こう"] },
+        { "reading": "すると", "accept": ["すると"] },
+        { "reading": "うまく", "accept": ["うまく", "上手く"] },
+        { "reading": "いく", "accept": ["いく", "行く"] }
+      ],
+      "accept": [
+        "こうするとうまくいく",
+        "こうするとうまく行く",
+        "こうすると上手くいく",
+        "こうすると上手く行く"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: うまく／上手く、いく／行く。"
+    },
+    {
+      "id": "BS-REG-028",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "文節"],
+      "keys": "kousuruhougaii",
+      "reading": "こうするほうがいい",
+      "segments": [
+        { "reading": "こう", "accept": ["こう"] },
+        { "reading": "する", "accept": ["する"] },
+        { "reading": "ほうが", "accept": ["ほうが", "方が"] },
+        { "reading": "いい", "accept": ["いい", "良い"] }
+      ],
+      "accept": [
+        "こうするほうがいい",
+        "こうするほうが良い",
+        "こうする方がいい",
+        "こうする方が良い"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ほうが／方が、いい／良い。"
+    },
+    {
+      "id": "BS-REG-029",
+      "tier": "measured",
+      "tags": ["活用", "回帰", "同音異義語", "サ変", "否定", "文節"],
+      "keys": "isoidesuruhitsuyouhanai",
+      "reading": "いそいでするひつようはない",
+      "segments": [
+        { "reading": "いそいで", "accept": ["急いで"] },
+        { "reading": "する", "accept": ["する"] },
+        { "reading": "ひつようは", "accept": ["必要は"] },
+        { "reading": "ない", "accept": ["ない", "無い"] }
+      ],
+      "accept": ["急いでする必要はない", "急いでする必要は無い"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ない／無い。"
+    }
+  ]
+}

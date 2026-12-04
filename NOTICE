@@ -1,0 +1,13 @@
+Soh (ソウ) — Local-first Japanese Input Method
+Copyright 2026 ELSOUL LABO B.V.
+
+This product includes software developed at ELSOUL LABO B.V.
+(https://soh.elsoul.nl / https://github.com/elsoul/soh).
+
+Source code in this repository is licensed under the Apache License, Version 2.0
+(see LICENSE).
+
+Separate licenses and verbatim upstream notices apply to build-time third-party
+dictionary data, local language model weights, and optional native BLAS
+libraries; see THIRD_PARTY_NOTICES.md for the complete four-way license
+separation and attribution records.

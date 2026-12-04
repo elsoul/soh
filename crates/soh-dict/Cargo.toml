@@ -1,0 +1,15 @@
+[package]
+name = "soh-dict"
+description = "Command that makes the dictionary file the Soh core reads, from the neutral text form or from the Mozc OSS dictionary data."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "soh-dict"
+path = "src/main.rs"
+
+# The compiler and the reader are in soh-core; this crate only adds the file
+# handling and the command line. No other dependencies.
+[dependencies]
+soh-core = { path = "../soh-core" }

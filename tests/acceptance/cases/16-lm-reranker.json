@@ -1,0 +1,139 @@
+{
+  "schema": 2,
+  "suite": "lm-reranker",
+  "title": "契約 4.11・5・6（ABI 版 5）: ローカル小型言語モデル（soh_lm_*・soh_session_set_lm・SOH_FEATURE_LM_RERANK）",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面、モデル重みに由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 5 の契約 4.11・5・6）と include/soh_core.h から導出した人工ケース。組み込みの人工辞書（soh_engine_new）と一時ファイルのみで実行する。",
+  "created": "2026-11-30",
+  "context": "モデルファイル未読込・破損・引数異常・NULL 解除・CONVERTING 中の候補固定を、外部モデル重みに依存せず境界上で検証する。",
+  "cases": [
+    {
+      "id": "LM-OPEN-FILE-ERRORS",
+      "purpose": "存在しないパス・破損ファイル・空ファイル・ディレクトリに対する soh_lm_open は SOH_STATUS_MODEL を返し、*out_lm を NULL に埋め、既存のエンジンとセッションに影響しない",
+      "contract": ["4.11 soh_lm_open", "6 OK 以外を返すとき null でない出力先はゼロで埋める", "include/soh_core.h SOH_STATUS_MODEL"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "lm_open", "path": "missing", "expect": {"status": "MODEL"}},
+        {"op": "ffi", "call": "lm_open", "path": "garbage", "expect": {"status": "MODEL"}},
+        {"op": "ffi", "call": "lm_open", "path": "empty", "expect": {"status": "MODEL"}},
+        {"op": "ffi", "call": "lm_open", "path": "directory", "expect": {"status": "MODEL"}},
+        {"op": "type", "text": "nihongo"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "日本語"}}
+      ],
+      "final": {"A": {"state": "CONVERTING", "preedit": "日本語"}}
+    },
+    {
+      "id": "LM-OPEN-PATH-ARGUMENTS-AND-EMPTY",
+      "purpose": "不正な UTF-8 パスと out_lm = NULL は SOH_STATUS_INVALID_ARGUMENT、長さ 0 のパス（空文字列および NULL）は SOH_STATUS_MODEL を返す",
+      "contract": ["5 不正な UTF-8 は SOH_STATUS_INVALID_ARGUMENT、長さ 0 はポインターが null でも空文字列として受け付けモデルのパスは SOH_STATUS_MODEL", "6 null ポインターの検査を最初に行う"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "lm_open", "path": "invalid_utf8", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "lm_open_null_out", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "lm_open", "path": "empty_path", "expect": {"status": "MODEL"}},
+        {"op": "ffi", "call": "lm_open", "path": "null", "expect": {"status": "MODEL"}}
+      ]
+    },
+    {
+      "id": "LM-OPEN-NULL-BEFORE-ABI",
+      "purpose": "soh_lm_open の検査順序: null 検査（out_lm = NULL、または非ゼロ長 null パス）は ABI 版検査より先に行われ、版不一致でも SOH_STATUS_INVALID_ARGUMENT を返す",
+      "contract": ["6 エンジンおよびモデルの作成では、null の次に ABI 版を検査し（SOH_STATUS_ABI_MISMATCH）", "5 長さが 0 でない null は SOH_STATUS_INVALID_ARGUMENT"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "lm_open", "path": "null_nonzero", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 5, "path": "null_nonzero", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 7, "path": "null_nonzero", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "lm_open_null_out", "abi": 5, "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "lm_open_null_out", "abi": 7, "expect": {"status": "INVALID_ARGUMENT"}}
+      ]
+    },
+    {
+      "id": "LM-OPEN-BAD-ABI",
+      "purpose": "違う ABI 版を名乗る soh_lm_open は、パスの UTF-8 やファイルを見る前に SOH_STATUS_ABI_MISMATCH を返し、*out_lm を NULL に埋める",
+      "contract": ["6 エンジンおよびモデルの作成では、null の次に ABI 版を検査し（SOH_STATUS_ABI_MISMATCH）、その後にパスの UTF-8、最後にモデルファイル（SOH_STATUS_MODEL）を検査する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 5, "path": "missing", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 5, "path": "garbage", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 5, "path": "invalid_utf8", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 5, "path": "empty_path", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 5, "path": "null", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 7, "path": "missing", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 7, "path": "garbage", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 7, "path": "invalid_utf8", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 7, "path": "empty_path", "expect": {"status": "ABI_MISMATCH"}},
+        {"op": "ffi", "call": "lm_open_bad_abi", "abi": 7, "path": "null", "expect": {"status": "ABI_MISMATCH"}}
+      ]
+    },
+    {
+      "id": "LM-LABEL-AND-FREE-NULL",
+      "purpose": "soh_lm_label の NULL 引数は SOH_STATUS_INVALID_ARGUMENT で非 NULL 出力をゼロ埋めし、soh_lm_free(NULL) は安全に何もしない",
+      "contract": ["6 null ポインターの検査を最初に行う", "6 OK 以外を返すとき null でない出力先はゼロで埋める", "include/soh_core.h soh_lm_free"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "lm_label_null_lm", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "lm_label_null_both", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "lm_free_null"}
+      ]
+    },
+    {
+      "id": "LM-SESSION-SET-LM-NULL-AND-DETACH",
+      "purpose": "soh_session_set_lm の session = NULL は SOH_STATUS_INVALID_ARGUMENT、有効セッションへの lm = NULL（解除）は IDLE・COMPOSING・CONVERTING いずれでも OK で状態を変えない",
+      "contract": ["4.11 soh_session_set_lm(session, lm) で関連づける（NULL で解除）", "6 null ポインターの検査を最初に行う"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "ffi", "call": "set_lm_null_session", "expect": {"status": "INVALID_ARGUMENT"}},
+        {"op": "ffi", "call": "set_lm_detach", "expect": {"status": "OK"}},
+        {"op": "type", "text": "kanji", "expect": {"state": "COMPOSING", "preedit": "かんじ"}},
+        {"op": "ffi", "call": "set_lm_detach", "expect": {"status": "OK"}},
+        {"op": "key", "kind": "space", "remember": "seg0", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "ffi", "call": "set_lm_detach", "expect": {"status": "OK"}},
+        {"op": "snapshot", "expect": {"same_list_as": "seg0", "preedit": "漢字"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "漢字", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "漢字", "state": "IDLE"}}
+    },
+    {
+      "id": "LM-RERANK-FALLBACK-WITHOUT-MODEL",
+      "purpose": "SOH_FEATURE_LM_RERANK を有効にしてもモデル未関連づけ時は即座かつ安全に基準結果（および有効な WORK_CONTEXT）へフォールバックする",
+      "contract": ["4.11 モデル未読込・未関連づけ時は同期ブロックせず即座に基本順位へフォールバックする", "include/soh_core.h SOH_FEATURE_LM_RERANK"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "set_features", "features": ["LM_RERANK"], "expect": {"status": "OK"}},
+        {"op": "type", "text": "nihongo"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "日本語", "first_candidate": "日本語"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "日本語"}},
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "こうする必要がある"}},
+        {"op": "set_features", "features": ["WORK_CONTEXT", "SESSION_ADAPTATION", "LM_RERANK"], "expect": {"status": "OK"}},
+        {"op": "set_context", "scope": 1, "text": "ポスターを刷る予定", "expect": {"status": "OK"}},
+        {"op": "type", "text": "posuta-wosuru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "segments": ["ポスターを", "刷る"]}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "ポスターを刷る"}}
+      ],
+      "final": {"A": {"committed": "日本語こうする必要があるポスターを刷る", "state": "IDLE"}}
+    },
+    {
+      "id": "LM-CONVERSION-FREEZE-WHILE-CONVERTING",
+      "purpose": "CONVERTING 中に soh_session_set_lm や soh_session_set_features（LM_RERANK 切替）を呼んでも、開いている文節と未訪問の遅延文節の一覧・順序・candidate_list_id は一切変わらない",
+      "contract": ["4.11 操作中の候補固定: soh_session_set_lm および soh_session_set_features は変換中で開いている候補一覧・順序・candidate_list_id を一切変更しない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "posuta-wosuru"},
+        {"op": "key", "kind": "space", "remember": "seg0_before", "expect": {"state": "CONVERTING", "segments": ["ポスターを", "する"], "focused_segment": 0}},
+        {"op": "set_features", "features": ["LM_RERANK"], "expect": {"status": "OK"}},
+        {"op": "ffi", "call": "set_lm_detach", "expect": {"status": "OK"}},
+        {"op": "snapshot", "expect": {"same_list_as": "seg0_before", "segments": ["ポスターを", "する"]}},
+        {"op": "key", "kind": "right", "remember": "seg1_before", "expect": {"focused_segment": 1, "focused_text": "する", "first_candidate": "する"}},
+        {"op": "set_features", "features": [], "expect": {"status": "OK"}},
+        {"op": "ffi", "call": "set_lm_detach", "expect": {"status": "OK"}},
+        {"op": "snapshot", "expect": {"same_list_as": "seg1_before", "segments": ["ポスターを", "する"]}},
+        {"op": "key", "kind": "left", "expect": {"focused_segment": 0, "same_list_as": "seg0_before"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "ポスターをする", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "ポスターをする", "state": "IDLE"}}
+    }
+  ]
+}

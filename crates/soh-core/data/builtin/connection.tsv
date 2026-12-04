@@ -1,0 +1,49 @@
+# Soh built-in dictionary: connection costs. Synthetic data written for this
+# project; the numbers are relative values assigned by hand. See ../README.md.
+#
+# First line: number of right ids, number of left ids.
+# row <right id of the word before> <one cost per left id of the word after>
+#
+# Columns (left id of the word after):
+#  0 sentence end   1 noun      2 proper noun   3 pronoun      4 verb
+#  5 adjective      6 adverb    7 case particle 8 binding particle
+#  9 auxiliary     10 suffix   11 prefix       12 unknown kana 13 number
+# 14 literal run   15 closing mark  16 opening mark  17 other symbol
+18 18
+#          0     1     2     3     4     5     6     7     8     9    10    11    12    13    14    15    16    17
+# 0 sentence start
+row  0     0   300   500   200   700   600   300  5000  5000  5000  4500   500   600   400   400  3500   200  2500
+# 1 noun
+row  1   500  1600  2200  2600  1000  1200  1400     0     0   100   500  2000  1800  1200  1500   100   800   300
+# 2 proper noun
+row  2   500  1400  2400  2600  1200  1400  1500     0     0   100   300  2200  1800  1400  1500   100   800   300
+# 3 pronoun
+row  3   800  2000  2400  2800  1100  1300  1400     0     0   200   800  2200  1900  1600  1700   100   900   400
+# 4 verb
+row  4     0   500   700   600  1400  1500  1300  1500  1400   300  2000   900  1500   900  1000     0   500   500
+# 5 adjective
+row  5     0   300   600   600  1200  1500  1200  1500  1400   200  2200   900  1500   900  1000     0   500   500
+# 6 adverb
+row  6  1200   700   900   800   200   300   900  2500  2200  1800  3000   700  1200   800  1000   300   600   800
+# 7 case particle
+row  7  1800   200   300   300   100   300   500  1800   300  1500  3500   400   700   400   500   600   400   900
+# 8 binding particle
+row  8  2200   200   300   300   200   300   400  2500  2000  2000  3500   400   700   400   500   300   400   900
+# 9 auxiliary
+row  9     0   900  1000   900  1500  1500  1000  1500  1500   300  2500  1000  1500  1000  1100     0   500   500
+# 10 suffix
+row 10   500  1500  2000  2200  1000  1200  1400     0     0   100  1500  2200  1800  1500  1600   100   800   300
+# 11 prefix
+row 11  4000   100   600  2500   800   800  2500  4500  4500  4500  4000  3500  1200  1200  1500  4000  2500  3000
+# 12 unknown kana
+row 12   500  1800  2000  2200  1200  1400  1500   200   200   300  1500  2200  2500  1500  1500   100   800   500
+# 13 number
+row 13   500  1500  2000  2500  1500  1800  1800   300   300   400     0  2500  1800  3000   800   100   800   200
+# 14 literal run
+row 14   500  1300  1800  2200  1200  1500  1500   100   100   200   800  2200  1500   600  3000   100   800   200
+# 15 closing mark
+row 15     0   300   500   300   700   600   300  4000  4000  3500  4500   500   600   400   400   500   200  1500
+# 16 opening mark
+row 16  4000   200   300   200   600   500   300  4500  4500  4500  4500   400   500   300   300  3000   600  2000
+# 17 other symbol
+row 17   800   300   500   400   800   700   500  3000  3000  3000  3500   500   600   300   300   800   400  1200

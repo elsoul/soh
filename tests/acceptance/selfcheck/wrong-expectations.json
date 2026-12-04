@@ -1,0 +1,783 @@
+{
+  "schema": 2,
+  "suite": "selfcheck-wrong-expectations",
+  "title": "実行器自体の確認: 全ケースがわざと誤った期待値を持ち、すべて FAIL にならなければならない",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面に由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 3 の契約）と include/soh_core.h から、製品コードを読まずに導出した。期待値は作成者が決め、JSON への書き出しにだけ補助スクリプトを使った。この JSON が正本である。",
+  "created": "2026-11-29",
+  "context": "なし。入力開始前の文脈、学習状態、作業範囲を使わない条件（文脈なし）。エンジンは soh_engine_new（組み込みの人工辞書）。",
+  "notes": "製品の合否には使わない。tests/acceptance/selfcheck/run.sh が使う。",
+  "cases": [
+    {
+      "id": "M-commit",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "enter", "expect": {"commit": "感じ"}}
+      ]
+    },
+    {
+      "id": "M-commit-any-of",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "enter", "expect": {"commit_any_of": ["感じ", "幹事"]}}
+      ]
+    },
+    {
+      "id": "M-preedit",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"preedit": "き"}}
+      ]
+    },
+    {
+      "id": "M-preedit-any-of",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"preedit_any_of": ["き", "く"]}}
+      ]
+    },
+    {
+      "id": "M-len",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"preedit_len_utf16": 2}}
+      ]
+    },
+    {
+      "id": "M-caret",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"caret_utf16": 0}}
+      ]
+    },
+    {
+      "id": "M-caret-middle",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kakiku"},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 3}}
+      ]
+    },
+    {
+      "id": "M-focus-start",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "right", "expect": {"focus_start_utf16": 0}}
+      ]
+    },
+    {
+      "id": "M-focus-len",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"focus_len_utf16": 3}}
+      ]
+    },
+    {
+      "id": "M-handled",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"handled": 0}}
+      ]
+    },
+    {
+      "id": "M-handled-pass",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "@", "expect": {"handled": 1}}
+      ]
+    },
+    {
+      "id": "M-state",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"state": "IDLE"}}
+      ]
+    },
+    {
+      "id": "M-state-any-of",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"state_any_of": ["IDLE", "CONVERTING"]}}
+      ]
+    },
+    {
+      "id": "M-count",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"candidate_count": 1}}
+      ]
+    },
+    {
+      "id": "M-count-min",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"candidate_count_min": 1000}}
+      ]
+    },
+    {
+      "id": "M-selected-index",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"selected_index": 1}}
+      ]
+    },
+    {
+      "id": "M-selected-text",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"selected_text": "感じ"}}
+      ]
+    },
+    {
+      "id": "M-first-candidate",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"first_candidate": "感じ"}}
+      ]
+    },
+    {
+      "id": "M-include",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"candidates_include": ["存在しない候補"]}}
+      ]
+    },
+    {
+      "id": "M-exclude",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"candidates_exclude": ["漢字"]}}
+      ]
+    },
+    {
+      "id": "M-reading",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"candidates_reading": "かんし"}}
+      ]
+    },
+    {
+      "id": "M-groups",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"candidates_groups": [["かんじ"], ["漢字"]]}}
+      ]
+    },
+    {
+      "id": "M-exact",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"candidates_exact": ["漢字"]}}
+      ]
+    },
+    {
+      "id": "M-list-zero",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"list_id": "zero"}}
+      ]
+    },
+    {
+      "id": "M-list-nonzero",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"list_id": "nonzero"}}
+      ]
+    },
+    {
+      "id": "M-list-same",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"list_id": "same"}}
+      ]
+    },
+    {
+      "id": "M-list-new",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "space", "expect": {"list_id": "new"}}
+      ]
+    },
+    {
+      "id": "M-same-list-as",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "remember": "a"},
+        {"op": "key", "kind": "right", "expect": {"same_list_as": "a"}}
+      ]
+    },
+    {
+      "id": "M-different-list-from",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "remember": "a"},
+        {"op": "key", "kind": "space", "expect": {"different_list_from": "a"}}
+      ]
+    },
+    {
+      "id": "M-same-selection-as",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "remember": "a"},
+        {"op": "key", "kind": "space", "expect": {"same_selection_as": "a"}}
+      ]
+    },
+    {
+      "id": "M-unchanged",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"unchanged": true}}
+      ]
+    },
+    {
+      "id": "M-value",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "ffi", "call": "abi_version", "expect": {"value": 2}}
+      ]
+    },
+    {
+      "id": "M-segment-count",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"segment_count": 3}}
+      ]
+    },
+    {
+      "id": "M-focused-segment",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"focused_segment": 1}}
+      ]
+    },
+    {
+      "id": "M-segments",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"segments": ["こうする", "必要が", "ある"]}}
+      ]
+    },
+    {
+      "id": "M-segment-readings",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"segment_readings": ["こう", "する", "ひつよう", "がある"]}}
+      ]
+    },
+    {
+      "id": "M-focused-text",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"focused_text": "する"}}
+      ]
+    },
+    {
+      "id": "M-focused-reading",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"focused_reading": "する"}}
+      ]
+    },
+    {
+      "id": "M-input-mode",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"input_mode": "DIRECT"}}
+      ]
+    },
+    {
+      "id": "M-flags-set",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"flags": ["SHOW_CANDIDATES"]}}
+      ]
+    },
+    {
+      "id": "M-flags-clear",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "space", "expect": {"flags": []}}
+      ]
+    },
+    {
+      "id": "M-flags-reconverting",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "snapshot", "expect": {"flags": ["RECONVERTING"]}}
+      ]
+    },
+    {
+      "id": "M-status-select-ok",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "select_raw", "list": "bogus", "id": "index:0", "expect": {"status": "OK"}}
+      ]
+    },
+    {
+      "id": "M-status-select-stale",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "select_raw", "list": "current", "id": "index:0", "expect": {"status": "STALE"}}
+      ]
+    },
+    {
+      "id": "M-status-choose-stale",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "select_raw", "list": "current", "id": "index:0", "fn": "choose", "expect": {"status": "STALE"}}
+      ]
+    },
+    {
+      "id": "M-status-candidate",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "candidate", "index": "count", "expect": {"status": "OK"}}
+      ]
+    },
+    {
+      "id": "M-status-segment",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "segment", "index": 0, "expect": {"status": "OK"}}
+      ]
+    },
+    {
+      "id": "M-status-reconvert-empty",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "reconvert", "text": "", "expect": {"status": "OK"}}
+      ]
+    },
+    {
+      "id": "M-status-reconvert-ok",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "reconvert", "text": "にほんご", "expect": {"status": "UNSUPPORTED"}}
+      ]
+    },
+    {
+      "id": "M-status-mode",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "ffi", "call": "raw_mode", "mode": 9, "expect": {"status": "OK"}}
+      ]
+    },
+    {
+      "id": "M-status-key",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "ffi", "call": "raw_key", "kind": 0, "codepoint": 97, "modifiers": 0, "expect": {"status": "OK"}}
+      ]
+    },
+    {
+      "id": "M-status-dictionary",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "ffi", "call": "engine_dict", "path": "missing", "expect": {"status": "OK"}}
+      ]
+    },
+    {
+      "id": "M-status-abi",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "ffi", "call": "engine_new_bad_abi", "abi": 2, "expect": {"status": "OK"}}
+      ]
+    },
+    {
+      "id": "M-status-null",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "ffi", "call": "commit_null_session", "expect": {"status": "OK"}}
+      ]
+    },
+    {
+      "id": "M-final-committed",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "enter"}
+      ],
+      "final": {"A": {"committed": "感じ"}}
+    },
+    {
+      "id": "M-final-committed-any-of",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "enter"}
+      ],
+      "final": {"A": {"committed_any_of": ["感じ", "幹事"]}}
+    },
+    {
+      "id": "M-final-client",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "@"},
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "enter"}
+      ],
+      "final": {"A": {"client": "か@"}}
+    },
+    {
+      "id": "M-final-state",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka"}
+      ],
+      "final": {"A": {"state": "IDLE"}}
+    },
+    {
+      "id": "M-final-preedit",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka"}
+      ],
+      "final": {"A": {"preedit": "き"}}
+    },
+    {
+      "id": "M-final-mode",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka"}
+      ],
+      "final": {"A": {"input_mode": "DIRECT"}}
+    },
+    {
+      "id": "M-select-missing",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "select", "text": "存在しない候補"}
+      ]
+    },
+    {
+      "id": "M-choose-missing",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "choose", "text": "存在しない候補"}
+      ]
+    },
+    {
+      "id": "M-move-to-missing",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "move_to", "text": "存在しない候補", "via": "space"}
+      ]
+    },
+    {
+      "id": "M-resize-unreachable",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "resize_to", "reading": "かんじか"}
+      ]
+    },
+    {
+      "id": "M-focus-unreachable",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "focus_to", "index": 3}
+      ]
+    },
+    {
+      "id": "M-select-not-converting",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "ka"},
+        {"op": "select", "index": 0}
+      ]
+    },
+    {
+      "id": "M-tch-display",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "matc", "expect": {"preedit": "まっc"}}
+      ]
+    },
+    {
+      "id": "M-number-separator-caret",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "3."},
+        {"op": "key", "kind": "left"},
+        {"op": "key", "kind": "char", "char": "5", "expect": {"preedit": "3.5"}}
+      ]
+    },
+    {
+      "id": "M-uppercase-after-delete",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "kaM"},
+        {"op": "key", "kind": "backspace"},
+        {"op": "type", "text": "ki", "expect": {"preedit": "かき"}}
+      ]
+    },
+    {
+      "id": "M-full-width-hyphen",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "pa-"},
+        {"op": "key", "kind": "char", "char": "l", "mods": ["control"], "expect": {"preedit": "ｐａ-"}}
+      ]
+    },
+    {
+      "id": "M-reconvert-flag-mid",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "reconvert", "text": "にほんご"},
+        {"op": "key", "kind": "space", "expect": {"flags": ["SHOW_CANDIDATES"]}}
+      ]
+    },
+    {
+      "id": "M-reconvert-scalars",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "reconvert", "text": "🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣🍣", "expect": {"status": "UNSUPPORTED"}}
+      ]
+    },
+    {
+      "id": "M-dictionary-order",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "ffi", "call": "engine_dict_bad_abi", "abi": 2, "expect": {"status": "DICTIONARY"}}
+      ]
+    },
+    {
+      "id": "M-dictionary-null-nonzero",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "ffi", "call": "engine_dict", "path": "null_nonzero", "expect": {"status": "DICTIONARY"}}
+      ]
+    },
+    {
+      "id": "M-script-form-over-256",
+      "purpose": "実行器の確認: わざと誤った期待値。必ず FAIL になること",
+      "contract": ["なし（製品の合否に使わない）"],
+      "basis": "robustness",
+      "steps": [
+        {"op": "type", "text": "a", "repeat": 257},
+        {"op": "key", "kind": "char", "char": ";", "mods": ["control"], "expect": {"preedit": "ｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱｱ"}}
+      ]
+    }
+  ]
+}

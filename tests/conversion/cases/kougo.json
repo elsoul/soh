@@ -1,0 +1,718 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-KOUGO-001",
+      "tier": "measured",
+      "tags": ["口語", "かな書き", "短文"],
+      "keys": "sounanda",
+      "reading": "そうなんだ",
+      "segments": [
+        { "reading": "そうなんだ", "accept": ["そうなんだ"] }
+      ],
+      "accept": ["そうなんだ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-002",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "soredeiiyo",
+      "reading": "それでいいよ",
+      "segments": [
+        { "reading": "それで", "accept": ["それで"] },
+        { "reading": "いいよ", "accept": ["いいよ", "良いよ"] }
+      ],
+      "accept": ["それでいいよ", "それで良いよ"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いいよ／良いよ。"
+    },
+    {
+      "id": "BS-KOUGO-003",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "chottomatte",
+      "reading": "ちょっとまって",
+      "segments": [
+        { "reading": "ちょっと", "accept": ["ちょっと"] },
+        { "reading": "まって", "accept": ["待って"] }
+      ],
+      "accept": ["ちょっと待って"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-004",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "isshoniikou",
+      "reading": "いっしょにいこう",
+      "segments": [
+        { "reading": "いっしょに", "accept": ["一緒に"] },
+        { "reading": "いこう", "accept": ["行こう"] }
+      ],
+      "accept": ["一緒に行こう"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-005",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "nanishiteruno",
+      "reading": "なにしてるの",
+      "segments": [
+        { "reading": "なに", "accept": ["何"] },
+        { "reading": "してるの", "accept": ["してるの"] }
+      ],
+      "accept": ["何してるの"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-006",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "moutabechatta",
+      "reading": "もうたべちゃった",
+      "segments": [
+        { "reading": "もう", "accept": ["もう"] },
+        { "reading": "たべちゃった", "accept": ["食べちゃった"] }
+      ],
+      "accept": ["もう食べちゃった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-007",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "wasurechatta",
+      "reading": "わすれちゃった",
+      "segments": [
+        { "reading": "わすれちゃった", "accept": ["忘れちゃった"] }
+      ],
+      "accept": ["忘れちゃった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-008",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "sorosoroikanakya",
+      "reading": "そろそろいかなきゃ",
+      "segments": [
+        { "reading": "そろそろ", "accept": ["そろそろ"] },
+        { "reading": "いかなきゃ", "accept": ["行かなきゃ"] }
+      ],
+      "accept": ["そろそろ行かなきゃ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-009",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "hayakuyaranakucha",
+      "reading": "はやくやらなくちゃ",
+      "segments": [
+        { "reading": "はやく", "accept": ["早く"] },
+        { "reading": "やらなくちゃ", "accept": ["やらなくちゃ"] }
+      ],
+      "accept": ["早くやらなくちゃ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-010",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "zenzenshiranakatta",
+      "reading": "ぜんぜんしらなかった",
+      "segments": [
+        { "reading": "ぜんぜん", "accept": ["全然"] },
+        { "reading": "しらなかった", "accept": ["知らなかった"] }
+      ],
+      "accept": ["全然知らなかった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-011",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "yokuwakannnai",
+      "reading": "よくわかんない",
+      "segments": [
+        { "reading": "よく", "accept": ["よく", "良く"] },
+        { "reading": "わかんない", "accept": ["分かんない", "わかんない"] }
+      ],
+      "accept": [
+        "よく分かんない",
+        "よくわかんない",
+        "良く分かんない",
+        "良くわかんない"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: よく／良く、分かんない／わかんない。"
+    },
+    {
+      "id": "BS-KOUGO-012",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "sugokuomoshirokatta",
+      "reading": "すごくおもしろかった",
+      "segments": [
+        { "reading": "すごく", "accept": ["すごく", "凄く"] },
+        { "reading": "おもしろかった", "accept": ["面白かった", "おもしろかった"] }
+      ],
+      "accept": [
+        "すごく面白かった",
+        "すごくおもしろかった",
+        "凄く面白かった",
+        "凄くおもしろかった"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: すごく／凄く、面白かった／おもしろかった。"
+    },
+    {
+      "id": "BS-KOUGO-013",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "mecchaoishii",
+      "reading": "めっちゃおいしい",
+      "segments": [
+        { "reading": "めっちゃ", "accept": ["めっちゃ"] },
+        { "reading": "おいしい", "accept": ["おいしい", "美味しい"] }
+      ],
+      "accept": ["めっちゃおいしい", "めっちゃ美味しい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: おいしい／美味しい。"
+    },
+    {
+      "id": "BS-KOUGO-014",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "yappariyametoku",
+      "reading": "やっぱりやめとく",
+      "segments": [
+        { "reading": "やっぱり", "accept": ["やっぱり"] },
+        { "reading": "やめとく", "accept": ["やめとく", "止めとく"] }
+      ],
+      "accept": ["やっぱりやめとく", "やっぱり止めとく"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: やめとく／止めとく。"
+    },
+    {
+      "id": "BS-KOUGO-015",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "hontoniarigatou",
+      "reading": "ほんとにありがとう",
+      "segments": [
+        { "reading": "ほんとに", "accept": ["ほんとに", "本当に"] },
+        { "reading": "ありがとう", "accept": ["ありがとう"] }
+      ],
+      "accept": ["ほんとにありがとう", "本当にありがとう"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ほんとに／本当に。「本当に」の読みは ほんとうに が普通だが、ほんとに からの変換としても広く使われる。"
+    },
+    {
+      "id": "BS-KOUGO-016",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "sorehadamedayo",
+      "reading": "それはだめだよ",
+      "segments": [
+        { "reading": "それは", "accept": ["それは"] },
+        { "reading": "だめだよ", "accept": ["だめだよ", "駄目だよ", "ダメだよ"] }
+      ],
+      "accept": [
+        "それはだめだよ",
+        "それは駄目だよ",
+        "それはダメだよ"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: だめだよ／駄目だよ／ダメだよ。"
+    },
+    {
+      "id": "BS-KOUGO-017",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "usodesho",
+      "reading": "うそでしょ",
+      "segments": [
+        { "reading": "うそでしょ", "accept": ["嘘でしょ", "うそでしょ", "ウソでしょ"] }
+      ],
+      "accept": [
+        "嘘でしょ",
+        "うそでしょ",
+        "ウソでしょ"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 嘘でしょ／うそでしょ／ウソでしょ。"
+    },
+    {
+      "id": "BS-KOUGO-018",
+      "tier": "measured",
+      "tags": ["口語", "かな書き", "短文"],
+      "keys": "doushiyoukana",
+      "reading": "どうしようかな",
+      "segments": [
+        { "reading": "どうしようかな", "accept": ["どうしようかな"] }
+      ],
+      "accept": ["どうしようかな"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-019",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "tabetemitai",
+      "reading": "たべてみたい",
+      "segments": [
+        { "reading": "たべてみたい", "accept": ["食べてみたい"] }
+      ],
+      "accept": ["食べてみたい"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-020",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "atodeyattokune",
+      "reading": "あとでやっとくね",
+      "segments": [
+        { "reading": "あとで", "accept": ["後で", "あとで"] },
+        { "reading": "やっとくね", "accept": ["やっとくね"] }
+      ],
+      "accept": ["後でやっとくね", "あとでやっとくね"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 後で／あとで。"
+    },
+    {
+      "id": "BS-KOUGO-021",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "onakasuita",
+      "reading": "おなかすいた",
+      "segments": [
+        { "reading": "おなか", "accept": ["お腹", "おなか"] },
+        { "reading": "すいた", "accept": ["すいた", "空いた"] }
+      ],
+      "accept": [
+        "お腹すいた",
+        "お腹空いた",
+        "おなかすいた",
+        "おなか空いた"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: お腹／おなか、すいた／空いた。"
+    },
+    {
+      "id": "BS-KOUGO-022",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "kyouhatsukareta",
+      "reading": "きょうはつかれた",
+      "segments": [
+        { "reading": "きょうは", "accept": ["今日は"] },
+        { "reading": "つかれた", "accept": ["疲れた"] }
+      ],
+      "accept": ["今日は疲れた"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-023",
+      "tier": "measured",
+      "tags": ["口語", "かな書き", "短文"],
+      "keys": "jaamatane",
+      "reading": "じゃあまたね",
+      "segments": [
+        { "reading": "じゃあ", "accept": ["じゃあ"] },
+        { "reading": "またね", "accept": ["またね"] }
+      ],
+      "accept": ["じゃあまたね"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-024",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "sorosorokaerune",
+      "reading": "そろそろかえるね",
+      "segments": [
+        { "reading": "そろそろ", "accept": ["そろそろ"] },
+        { "reading": "かえるね", "accept": ["帰るね"] }
+      ],
+      "accept": ["そろそろ帰るね"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-025",
+      "tier": "measured",
+      "tags": ["口語", "文節"],
+      "keys": "imadokoniiruno",
+      "reading": "いまどこにいるの",
+      "segments": [
+        { "reading": "いま", "accept": ["今"] },
+        { "reading": "どこに", "accept": ["どこに"] },
+        { "reading": "いるの", "accept": ["いるの", "居るの"] }
+      ],
+      "accept": ["今どこにいるの", "今どこに居るの"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いるの／居るの。"
+    },
+    {
+      "id": "BS-KOUGO-026",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "nandekonaino",
+      "reading": "なんでこないの",
+      "segments": [
+        { "reading": "なんで", "accept": ["なんで", "何で"] },
+        { "reading": "こないの", "accept": ["来ないの"] }
+      ],
+      "accept": ["なんで来ないの", "何で来ないの"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: なんで／何で。"
+    },
+    {
+      "id": "BS-KOUGO-027",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "murikamo",
+      "reading": "むりかも",
+      "segments": [
+        { "reading": "むりかも", "accept": ["無理かも"] }
+      ],
+      "accept": ["無理かも"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-028",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "tabundaijoubu",
+      "reading": "たぶんだいじょうぶ",
+      "segments": [
+        { "reading": "たぶん", "accept": ["たぶん", "多分"] },
+        { "reading": "だいじょうぶ", "accept": ["大丈夫"] }
+      ],
+      "accept": ["たぶん大丈夫", "多分大丈夫"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: たぶん／多分。"
+    },
+    {
+      "id": "BS-KOUGO-029",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "kinishinaide",
+      "reading": "きにしないで",
+      "segments": [
+        { "reading": "きに", "accept": ["気に"] },
+        { "reading": "しないで", "accept": ["しないで"] }
+      ],
+      "accept": ["気にしないで"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-030",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "osokunattegomen",
+      "reading": "おそくなってごめん",
+      "segments": [
+        { "reading": "おそくなって", "accept": ["遅くなって"] },
+        { "reading": "ごめん", "accept": ["ごめん"] }
+      ],
+      "accept": ["遅くなってごめん"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-031",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "yokattarakitene",
+      "reading": "よかったらきてね",
+      "segments": [
+        { "reading": "よかったら", "accept": ["よかったら", "良かったら"] },
+        { "reading": "きてね", "accept": ["来てね"] }
+      ],
+      "accept": ["よかったら来てね", "良かったら来てね"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: よかったら／良かったら。"
+    },
+    {
+      "id": "BS-KOUGO-032",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "itterasshai",
+      "reading": "いってらっしゃい",
+      "segments": [
+        { "reading": "いってらっしゃい", "accept": ["行ってらっしゃい", "いってらっしゃい"] }
+      ],
+      "accept": ["行ってらっしゃい", "いってらっしゃい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 行ってらっしゃい／いってらっしゃい。"
+    },
+    {
+      "id": "BS-KOUGO-033",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "okaerinasai",
+      "reading": "おかえりなさい",
+      "segments": [
+        { "reading": "おかえりなさい", "accept": ["お帰りなさい", "おかえりなさい"] }
+      ],
+      "accept": ["お帰りなさい", "おかえりなさい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: お帰りなさい／おかえりなさい。"
+    },
+    {
+      "id": "BS-KOUGO-034",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "itadakimasu",
+      "reading": "いただきます",
+      "segments": [
+        { "reading": "いただきます", "accept": ["いただきます", "頂きます"] }
+      ],
+      "accept": ["いただきます", "頂きます"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いただきます／頂きます。"
+    },
+    {
+      "id": "BS-KOUGO-035",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "gochisousamadeshita",
+      "reading": "ごちそうさまでした",
+      "segments": [
+        { "reading": "ごちそうさまでした", "accept": ["ごちそうさまでした", "ご馳走様でした", "ご馳走さまでした"] }
+      ],
+      "accept": [
+        "ごちそうさまでした",
+        "ご馳走様でした",
+        "ご馳走さまでした"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ごちそうさまでした／ご馳走様でした／ご馳走さまでした。"
+    },
+    {
+      "id": "BS-KOUGO-036",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "oyasuminasai",
+      "reading": "おやすみなさい",
+      "segments": [
+        { "reading": "おやすみなさい", "accept": ["おやすみなさい", "お休みなさい"] }
+      ],
+      "accept": ["おやすみなさい", "お休みなさい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: おやすみなさい／お休みなさい。"
+    },
+    {
+      "id": "BS-KOUGO-037",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "ittekimasu",
+      "reading": "いってきます",
+      "segments": [
+        { "reading": "いってきます", "accept": ["行ってきます", "いってきます", "行って来ます"] }
+      ],
+      "accept": [
+        "行ってきます",
+        "いってきます",
+        "行って来ます"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 行ってきます／いってきます／行って来ます。"
+    },
+    {
+      "id": "BS-KOUGO-038",
+      "tier": "measured",
+      "tags": ["口語", "文節"],
+      "keys": "nemuikaramounerune",
+      "reading": "ねむいからもうねるね",
+      "segments": [
+        { "reading": "ねむいから", "accept": ["眠いから"] },
+        { "reading": "もう", "accept": ["もう"] },
+        { "reading": "ねるね", "accept": ["寝るね"] }
+      ],
+      "accept": ["眠いからもう寝るね"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-039",
+      "tier": "measured",
+      "tags": ["口語", "文節"],
+      "keys": "sonnnakotoittenaiyo",
+      "reading": "そんなこといってないよ",
+      "segments": [
+        { "reading": "そんな", "accept": ["そんな"] },
+        { "reading": "こと", "accept": ["こと", "事"] },
+        { "reading": "いってないよ", "accept": ["言ってないよ"] }
+      ],
+      "accept": ["そんなこと言ってないよ", "そんな事言ってないよ"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: こと／事。"
+    },
+    {
+      "id": "BS-KOUGO-040",
+      "tier": "measured",
+      "tags": ["口語", "文節"],
+      "keys": "koretabetemoii",
+      "reading": "これたべてもいい",
+      "segments": [
+        { "reading": "これ", "accept": ["これ"] },
+        { "reading": "たべても", "accept": ["食べても"] },
+        { "reading": "いい", "accept": ["いい", "良い"] }
+      ],
+      "accept": ["これ食べてもいい", "これ食べても良い"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いい／良い。"
+    },
+    {
+      "id": "BS-KOUGO-041",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "ashitahima",
+      "reading": "あしたひま",
+      "segments": [
+        { "reading": "あした", "accept": ["明日"] },
+        { "reading": "ひま", "accept": ["暇", "ひま", "ヒマ"] }
+      ],
+      "accept": [
+        "明日暇",
+        "明日ひま",
+        "明日ヒマ"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 暇／ひま／ヒマ。"
+    },
+    {
+      "id": "BS-KOUGO-042",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "majidetasukatta",
+      "reading": "まじでたすかった",
+      "segments": [
+        { "reading": "まじで", "accept": ["マジで", "まじで"] },
+        { "reading": "たすかった", "accept": ["助かった"] }
+      ],
+      "accept": ["マジで助かった", "まじで助かった"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: マジで／まじで。"
+    },
+    {
+      "id": "BS-KOUGO-043",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "nankahendane",
+      "reading": "なんかへんだね",
+      "segments": [
+        { "reading": "なんか", "accept": ["なんか", "何か"] },
+        { "reading": "へんだね", "accept": ["変だね"] }
+      ],
+      "accept": ["なんか変だね", "何か変だね"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: なんか／何か。"
+    },
+    {
+      "id": "BS-KOUGO-044",
+      "tier": "measured",
+      "tags": ["口語", "かな書き", "短文"],
+      "keys": "shouganainaa",
+      "reading": "しょうがないなあ",
+      "segments": [
+        { "reading": "しょうがないなあ", "accept": ["しょうがないなあ"] }
+      ],
+      "accept": ["しょうがないなあ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-045",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "docchidemoiiyo",
+      "reading": "どっちでもいいよ",
+      "segments": [
+        { "reading": "どっちでも", "accept": ["どっちでも"] },
+        { "reading": "いいよ", "accept": ["いいよ", "良いよ"] }
+      ],
+      "accept": ["どっちでもいいよ", "どっちでも良いよ"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いいよ／良いよ。"
+    },
+    {
+      "id": "BS-KOUGO-046",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "yabaineboushita",
+      "reading": "やばいねぼうした",
+      "segments": [
+        { "reading": "やばい", "accept": ["やばい", "ヤバい"] },
+        { "reading": "ねぼうした", "accept": ["寝坊した"] }
+      ],
+      "accept": ["やばい寝坊した", "ヤバい寝坊した"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: やばい／ヤバい。"
+    },
+    {
+      "id": "BS-KOUGO-047",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "denwashitetteittanoni",
+      "reading": "でんわしてっていったのに",
+      "segments": [
+        { "reading": "でんわしてって", "accept": ["電話してって"] },
+        { "reading": "いったのに", "accept": ["言ったのに"] }
+      ],
+      "accept": ["電話してって言ったのに"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-048",
+      "tier": "measured",
+      "tags": ["口語", "文節"],
+      "keys": "aredokonioitakke",
+      "reading": "あれどこにおいたっけ",
+      "segments": [
+        { "reading": "あれ", "accept": ["あれ"] },
+        { "reading": "どこに", "accept": ["どこに"] },
+        { "reading": "おいたっけ", "accept": ["置いたっけ"] }
+      ],
+      "accept": ["あれどこに置いたっけ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KOUGO-049",
+      "tier": "measured",
+      "tags": ["口語", "短文"],
+      "keys": "kaettararenrakusurune",
+      "reading": "かえったられんらくするね",
+      "segments": [
+        { "reading": "かえったら", "accept": ["帰ったら"] },
+        { "reading": "れんらくするね", "accept": ["連絡するね"] }
+      ],
+      "accept": ["帰ったら連絡するね"],
+      "require": "top1",
+      "note": ""
+    }
+  ]
+}

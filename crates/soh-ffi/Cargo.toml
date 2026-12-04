@@ -1,0 +1,25 @@
+[package]
+name = "soh-ffi"
+description = "C ABI implementation of include/soh_core.h on top of soh-core."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "soh_ffi"
+# staticlib: linked into the macOS host and the acceptance runner.
+# rlib: lets `cargo test` exercise the same functions from Rust.
+crate-type = ["staticlib", "rlib"]
+
+[features]
+cblas = ["soh-lm/cblas"]
+
+[dependencies]
+soh-core = { path = "../soh-core" }
+soh-lm = { path = "../soh-lm" }
+
+# A plain program, not a libtest binary: it checks the library as it is built
+# for the product (no cfg(test)), where panics print nothing. See the file.
+[[test]]
+name = "panic_output"
+harness = false

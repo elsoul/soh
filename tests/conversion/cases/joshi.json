@@ -1,0 +1,789 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-JOSHI-001",
+      "tier": "required",
+      "tags": ["助詞", "短文"],
+      "keys": "watashihagakuseidesu",
+      "reading": "わたしはがくせいです",
+      "segments": [
+        { "reading": "わたしは", "accept": ["私は"] },
+        { "reading": "がくせいです", "accept": ["学生です"] }
+      ],
+      "accept": ["私は学生です"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-002",
+      "tier": "required",
+      "tags": ["助詞", "文節"],
+      "keys": "korehawatashinohondesu",
+      "reading": "これはわたしのほんです",
+      "segments": [
+        { "reading": "これは", "accept": ["これは"] },
+        { "reading": "わたしの", "accept": ["私の"] },
+        { "reading": "ほんです", "accept": ["本です"] }
+      ],
+      "accept": ["これは私の本です"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-003",
+      "tier": "required",
+      "tags": ["活用", "助詞", "五段", "短文"],
+      "keys": "ekiheiku",
+      "reading": "えきへいく",
+      "segments": [
+        { "reading": "えきへ", "accept": ["駅へ"] },
+        { "reading": "いく", "accept": ["行く"] }
+      ],
+      "accept": ["駅へ行く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-004",
+      "tier": "required",
+      "tags": ["活用", "助詞", "五段", "ます形", "短文"],
+      "keys": "gakkouniikimasu",
+      "reading": "がっこうにいきます",
+      "segments": [
+        { "reading": "がっこうに", "accept": ["学校に"] },
+        { "reading": "いきます", "accept": ["行きます"] }
+      ],
+      "accept": ["学校に行きます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-005",
+      "tier": "required",
+      "tags": ["活用", "助詞", "五段", "文節"],
+      "keys": "toshokandehonwoyomu",
+      "reading": "としょかんでほんをよむ",
+      "segments": [
+        { "reading": "としょかんで", "accept": ["図書館で"] },
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "よむ", "accept": ["読む"] }
+      ],
+      "accept": ["図書館で本を読む"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-006",
+      "tier": "required",
+      "tags": ["活用", "助詞", "五段", "文節"],
+      "keys": "toukyoukaraoosakamadeiku",
+      "reading": "とうきょうからおおさかまでいく",
+      "segments": [
+        { "reading": "とうきょうから", "accept": ["東京から"] },
+        { "reading": "おおさかまで", "accept": ["大阪まで"] },
+        { "reading": "いく", "accept": ["行く"] }
+      ],
+      "accept": ["東京から大阪まで行く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-007",
+      "tier": "required",
+      "tags": ["助詞", "文節"],
+      "keys": "tsukuenouenihongaaru",
+      "reading": "つくえのうえにほんがある",
+      "segments": [
+        { "reading": "つくえの", "accept": ["机の"] },
+        { "reading": "うえに", "accept": ["上に"] },
+        { "reading": "ほんが", "accept": ["本が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["机の上に本がある"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-008",
+      "tier": "required",
+      "tags": ["活用", "助詞", "形容詞", "文節"],
+      "keys": "anihawatashiyorisegatakai",
+      "reading": "あにはわたしよりせがたかい",
+      "segments": [
+        { "reading": "あには", "accept": ["兄は"] },
+        { "reading": "わたしより", "accept": ["私より"] },
+        { "reading": "せが", "accept": ["背が"] },
+        { "reading": "たかい", "accept": ["高い"] }
+      ],
+      "accept": ["兄は私より背が高い"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-009",
+      "tier": "required",
+      "tags": ["活用", "助詞", "五段", "た形", "短文"],
+      "keys": "mizudakenonda",
+      "reading": "みずだけのんだ",
+      "segments": [
+        { "reading": "みずだけ", "accept": ["水だけ"] },
+        { "reading": "のんだ", "accept": ["飲んだ"] }
+      ],
+      "accept": ["水だけ飲んだ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-010",
+      "tier": "required",
+      "tags": ["活用", "助詞", "五段", "カタカナ語", "文節"],
+      "keys": "basudekaishaheiku",
+      "reading": "ばすでかいしゃへいく",
+      "segments": [
+        { "reading": "ばすで", "accept": ["バスで"] },
+        { "reading": "かいしゃへ", "accept": ["会社へ"] },
+        { "reading": "いく", "accept": ["行く"] }
+      ],
+      "accept": ["バスで会社へ行く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-011",
+      "tier": "required",
+      "tags": ["活用", "助詞", "五段", "ます形", "短文"],
+      "keys": "dokoheikimasuka",
+      "reading": "どこへいきますか",
+      "segments": [
+        { "reading": "どこへ", "accept": ["どこへ"] },
+        { "reading": "いきますか", "accept": ["行きますか"] }
+      ],
+      "accept": ["どこへ行きますか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-012",
+      "tier": "required",
+      "tags": ["活用", "助詞", "五段", "文節"],
+      "keys": "haruninarutosakuragasaku",
+      "reading": "はるになるとさくらがさく",
+      "segments": [
+        { "reading": "はるに", "accept": ["春に"] },
+        { "reading": "なると", "accept": ["なると"] },
+        { "reading": "さくらが", "accept": ["桜が"] },
+        { "reading": "さく", "accept": ["咲く"] }
+      ],
+      "accept": ["春になると桜が咲く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-013",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "カ変", "短文"],
+      "keys": "karemokurusoudesu",
+      "reading": "かれもくるそうです",
+      "segments": [
+        { "reading": "かれも", "accept": ["彼も"] },
+        { "reading": "くるそうです", "accept": ["来るそうです"] }
+      ],
+      "accept": ["彼も来るそうです"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-014",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "一段", "否定", "た形", "短文"],
+      "keys": "sukoshishikatabenakatta",
+      "reading": "すこししかたべなかった",
+      "segments": [
+        { "reading": "すこししか", "accept": ["少ししか"] },
+        { "reading": "たべなかった", "accept": ["食べなかった"] }
+      ],
+      "accept": ["少ししか食べなかった"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-015",
+      "tier": "measured",
+      "tags": ["助詞", "文節"],
+      "keys": "korehadarenokasadesuka",
+      "reading": "これはだれのかさですか",
+      "segments": [
+        { "reading": "これは", "accept": ["これは"] },
+        { "reading": "だれの", "accept": ["誰の"] },
+        { "reading": "かさですか", "accept": ["傘ですか"] }
+      ],
+      "accept": ["これは誰の傘ですか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-016",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "た形", "文節"],
+      "keys": "natsuyasuminiumiheitta",
+      "reading": "なつやすみにうみへいった",
+      "segments": [
+        { "reading": "なつやすみに", "accept": ["夏休みに"] },
+        { "reading": "うみへ", "accept": ["海へ"] },
+        { "reading": "いった", "accept": ["行った"] }
+      ],
+      "accept": ["夏休みに海へ行った"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-017",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "た形", "文節"],
+      "keys": "imoutonitegamiwookutta",
+      "reading": "いもうとにてがみをおくった",
+      "segments": [
+        { "reading": "いもうとに", "accept": ["妹に"] },
+        { "reading": "てがみを", "accept": ["手紙を"] },
+        { "reading": "おくった", "accept": ["送った"] }
+      ],
+      "accept": ["妹に手紙を送った"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-018",
+      "tier": "measured",
+      "tags": ["助詞", "文節"],
+      "keys": "yamayakawagaaru",
+      "reading": "やまやかわがある",
+      "segments": [
+        { "reading": "やまや", "accept": ["山や"] },
+        { "reading": "かわが", "accept": ["川が"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["山や川がある"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-019",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "短文"],
+      "keys": "nihongodehanasu",
+      "reading": "にほんごではなす",
+      "segments": [
+        { "reading": "にほんごで", "accept": ["日本語で"] },
+        { "reading": "はなす", "accept": ["話す"] }
+      ],
+      "accept": ["日本語で話す"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-020",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "た形", "文節"],
+      "keys": "hahatokaimononiitta",
+      "reading": "ははとかいものにいった",
+      "segments": [
+        { "reading": "ははと", "accept": ["母と"] },
+        { "reading": "かいものに", "accept": ["買い物に", "買物に"] },
+        { "reading": "いった", "accept": ["行った"] }
+      ],
+      "accept": ["母と買い物に行った", "母と買物に行った"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 買い物に／買物に。"
+    },
+    {
+      "id": "BS-JOSHI-021",
+      "tier": "measured",
+      "tags": ["助詞", "文節"],
+      "keys": "inutonekogairu",
+      "reading": "いぬとねこがいる",
+      "segments": [
+        { "reading": "いぬと", "accept": ["犬と"] },
+        { "reading": "ねこが", "accept": ["猫が"] },
+        { "reading": "いる", "accept": ["いる", "居る"] }
+      ],
+      "accept": ["犬と猫がいる", "犬と猫が居る"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いる／居る。"
+    },
+    {
+      "id": "BS-JOSHI-022",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "一段", "否定", "短文"],
+      "keys": "amenanodedekakenai",
+      "reading": "あめなのででかけない",
+      "segments": [
+        { "reading": "あめなので", "accept": ["雨なので"] },
+        { "reading": "でかけない", "accept": ["出かけない", "出掛けない"] }
+      ],
+      "accept": ["雨なので出かけない", "雨なので出掛けない"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 出かけない／出掛けない。"
+    },
+    {
+      "id": "BS-JOSHI-023",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "形容詞", "短文"],
+      "keys": "yasuinonioishii",
+      "reading": "やすいのにおいしい",
+      "segments": [
+        { "reading": "やすいのに", "accept": ["安いのに"] },
+        { "reading": "おいしい", "accept": ["おいしい", "美味しい"] }
+      ],
+      "accept": ["安いのにおいしい", "安いのに美味しい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: おいしい／美味しい。"
+    },
+    {
+      "id": "BS-JOSHI-024",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "文節"],
+      "keys": "ongakuwokikinagaraaruku",
+      "reading": "おんがくをききながらあるく",
+      "segments": [
+        { "reading": "おんがくを", "accept": ["音楽を"] },
+        { "reading": "ききながら", "accept": ["聴きながら", "聞きながら"] },
+        { "reading": "あるく", "accept": ["歩く"] }
+      ],
+      "accept": ["音楽を聴きながら歩く", "音楽を聞きながら歩く"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 聴きながら／聞きながら。"
+    },
+    {
+      "id": "BS-JOSHI-025",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "て形", "文節"],
+      "keys": "kouendekodomogaasondeiru",
+      "reading": "こうえんでこどもがあそんでいる",
+      "segments": [
+        { "reading": "こうえんで", "accept": ["公園で"] },
+        { "reading": "こどもが", "accept": ["子供が", "子どもが"] },
+        { "reading": "あそんでいる", "accept": ["遊んでいる"] }
+      ],
+      "accept": ["公園で子供が遊んでいる", "公園で子どもが遊んでいる"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 子供が／子どもが。"
+    },
+    {
+      "id": "BS-JOSHI-026",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "否定", "文節"],
+      "keys": "heyanihadaremoinai",
+      "reading": "へやにはだれもいない",
+      "segments": [
+        { "reading": "へやには", "accept": ["部屋には"] },
+        { "reading": "だれも", "accept": ["誰も"] },
+        { "reading": "いない", "accept": ["いない", "居ない"] }
+      ],
+      "accept": ["部屋には誰もいない", "部屋には誰も居ない"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いない／居ない。"
+    },
+    {
+      "id": "BS-JOSHI-027",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "文節"],
+      "keys": "honwoyondariongakuwokiitarisuru",
+      "reading": "ほんをよんだりおんがくをきいたりする",
+      "segments": [
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "よんだり", "accept": ["読んだり"] },
+        { "reading": "おんがくを", "accept": ["音楽を"] },
+        { "reading": "きいたり", "accept": ["聴いたり", "聞いたり"] },
+        { "reading": "する", "accept": ["する"] }
+      ],
+      "accept": ["本を読んだり音楽を聴いたりする", "本を読んだり音楽を聞いたりする"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 聴いたり／聞いたり。"
+    },
+    {
+      "id": "BS-JOSHI-028",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "た形", "文節"],
+      "keys": "hahahahanayaniitta",
+      "reading": "ははははなやにいった",
+      "segments": [
+        { "reading": "ははは", "accept": ["母は"] },
+        { "reading": "はなやに", "accept": ["花屋に"] },
+        { "reading": "いった", "accept": ["行った"] }
+      ],
+      "accept": ["母は花屋に行った"],
+      "require": "top1",
+      "note": "「は」が三つ続く読み。"
+    },
+    {
+      "id": "BS-JOSHI-029",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "文節"],
+      "keys": "chichitohahatohanasu",
+      "reading": "ちちとははとはなす",
+      "segments": [
+        { "reading": "ちちと", "accept": ["父と"] },
+        { "reading": "ははと", "accept": ["母と"] },
+        { "reading": "はなす", "accept": ["話す"] }
+      ],
+      "accept": ["父と母と話す"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-030",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "一段", "文節"],
+      "keys": "korewohakoniireru",
+      "reading": "これをはこにいれる",
+      "segments": [
+        { "reading": "これを", "accept": ["これを"] },
+        { "reading": "はこに", "accept": ["箱に"] },
+        { "reading": "いれる", "accept": ["入れる"] }
+      ],
+      "accept": ["これを箱に入れる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-031",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "カ変", "否定", "文節"],
+      "keys": "ikuramattemokonai",
+      "reading": "いくらまってもこない",
+      "segments": [
+        { "reading": "いくら", "accept": ["いくら"] },
+        { "reading": "まっても", "accept": ["待っても"] },
+        { "reading": "こない", "accept": ["来ない"] }
+      ],
+      "accept": ["いくら待っても来ない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-032",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "形容詞", "五段", "ます形", "短文"],
+      "keys": "takakutemokaimasu",
+      "reading": "たかくてもかいます",
+      "segments": [
+        { "reading": "たかくても", "accept": ["高くても"] },
+        { "reading": "かいます", "accept": ["買います"] }
+      ],
+      "accept": ["高くても買います"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-033",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "ます形", "短文"],
+      "keys": "amedemoikimasu",
+      "reading": "あめでもいきます",
+      "segments": [
+        { "reading": "あめでも", "accept": ["雨でも"] },
+        { "reading": "いきます", "accept": ["行きます"] }
+      ],
+      "accept": ["雨でも行きます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-034",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "カタカナ語", "文節"],
+      "keys": "ochakako-hi-wonomu",
+      "reading": "おちゃかこーひーをのむ",
+      "segments": [
+        { "reading": "おちゃか", "accept": ["お茶か"] },
+        { "reading": "こーひーを", "accept": ["コーヒーを"] },
+        { "reading": "のむ", "accept": ["飲む"] }
+      ],
+      "accept": ["お茶かコーヒーを飲む"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-035",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "一段", "て形", "ます形", "短文"],
+      "keys": "karenimotsutaeteokimasu",
+      "reading": "かれにもつたえておきます",
+      "segments": [
+        { "reading": "かれにも", "accept": ["彼にも"] },
+        { "reading": "つたえておきます", "accept": ["伝えておきます"] }
+      ],
+      "accept": ["彼にも伝えておきます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-036",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "使役", "短文"],
+      "keys": "ashitamadeniowaraseru",
+      "reading": "あしたまでにおわらせる",
+      "segments": [
+        { "reading": "あしたまでに", "accept": ["明日までに"] },
+        { "reading": "おわらせる", "accept": ["終わらせる"] }
+      ],
+      "accept": ["明日までに終わらせる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-037",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "文節"],
+      "keys": "jibundeyarushikanai",
+      "reading": "じぶんでやるしかない",
+      "segments": [
+        { "reading": "じぶんで", "accept": ["自分で"] },
+        { "reading": "やるしか", "accept": ["やるしか"] },
+        { "reading": "ない", "accept": ["ない", "無い"] }
+      ],
+      "accept": ["自分でやるしかない", "自分でやるしか無い"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ない／無い。"
+    },
+    {
+      "id": "BS-JOSHI-038",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "形容詞", "一段", "文節"],
+      "keys": "amaimonobakaritaberu",
+      "reading": "あまいものばかりたべる",
+      "segments": [
+        { "reading": "あまい", "accept": ["甘い"] },
+        { "reading": "ものばかり", "accept": ["ものばかり", "物ばかり"] },
+        { "reading": "たべる", "accept": ["食べる"] }
+      ],
+      "accept": ["甘いものばかり食べる", "甘い物ばかり食べる"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ものばかり／物ばかり。"
+    },
+    {
+      "id": "BS-JOSHI-039",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "形容詞", "短文"],
+      "keys": "anatakosotadashii",
+      "reading": "あなたこそただしい",
+      "segments": [
+        { "reading": "あなたこそ", "accept": ["あなたこそ"] },
+        { "reading": "ただしい", "accept": ["正しい"] }
+      ],
+      "accept": ["あなたこそ正しい"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-040",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "て形", "短文"],
+      "keys": "kodomodesaeshitteiru",
+      "reading": "こどもでさえしっている",
+      "segments": [
+        { "reading": "こどもでさえ", "accept": ["子供でさえ", "子どもでさえ"] },
+        { "reading": "しっている", "accept": ["知っている"] }
+      ],
+      "accept": ["子供でさえ知っている", "子どもでさえ知っている"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 子供でさえ／子どもでさえ。"
+    },
+    {
+      "id": "BS-JOSHI-041",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "文節"],
+      "keys": "karetohaikengachigau",
+      "reading": "かれとはいけんがちがう",
+      "segments": [
+        { "reading": "かれとは", "accept": ["彼とは"] },
+        { "reading": "いけんが", "accept": ["意見が"] },
+        { "reading": "ちがう", "accept": ["違う"] }
+      ],
+      "accept": ["彼とは意見が違う"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-042",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "て形", "否定", "文節"],
+      "keys": "nihonhehaichidomoitteinai",
+      "reading": "にほんへはいちどもいっていない",
+      "segments": [
+        { "reading": "にほんへは", "accept": ["日本へは"] },
+        { "reading": "いちども", "accept": ["一度も"] },
+        { "reading": "いっていない", "accept": ["行っていない"] }
+      ],
+      "accept": ["日本へは一度も行っていない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-043",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "ます形", "文節"],
+      "keys": "sokonihananigaarimasuka",
+      "reading": "そこにはなにがありますか",
+      "segments": [
+        { "reading": "そこには", "accept": ["そこには"] },
+        { "reading": "なにが", "accept": ["何が"] },
+        { "reading": "ありますか", "accept": ["ありますか"] }
+      ],
+      "accept": ["そこには何がありますか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-044",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "短文"],
+      "keys": "amegafurukamoshirenai",
+      "reading": "あめがふるかもしれない",
+      "segments": [
+        { "reading": "あめが", "accept": ["雨が"] },
+        { "reading": "ふるかもしれない", "accept": ["降るかもしれない", "降るかも知れない"] }
+      ],
+      "accept": ["雨が降るかもしれない", "雨が降るかも知れない"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 降るかもしれない／降るかも知れない。"
+    },
+    {
+      "id": "BS-JOSHI-045",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "仮定", "五段", "ます形", "文節"],
+      "keys": "jikangaarebatetsudaimasu",
+      "reading": "じかんがあればてつだいます",
+      "segments": [
+        { "reading": "じかんが", "accept": ["時間が"] },
+        { "reading": "あれば", "accept": ["あれば"] },
+        { "reading": "てつだいます", "accept": ["手伝います"] }
+      ],
+      "accept": ["時間があれば手伝います"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-046",
+      "tier": "measured",
+      "tags": ["助詞", "文節"],
+      "keys": "karehaishadehanakukyoushidesu",
+      "reading": "かれはいしゃではなくきょうしです",
+      "segments": [
+        { "reading": "かれは", "accept": ["彼は"] },
+        { "reading": "いしゃでは", "accept": ["医者では"] },
+        { "reading": "なく", "accept": ["なく"] },
+        { "reading": "きょうしです", "accept": ["教師です"] }
+      ],
+      "accept": ["彼は医者ではなく教師です"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-047",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "文節"],
+      "keys": "ekinitsuitaradenwawokudasai",
+      "reading": "えきについたらでんわをください",
+      "segments": [
+        { "reading": "えきに", "accept": ["駅に"] },
+        { "reading": "ついたら", "accept": ["着いたら"] },
+        { "reading": "でんわを", "accept": ["電話を"] },
+        { "reading": "ください", "accept": ["ください", "下さい"] }
+      ],
+      "accept": ["駅に着いたら電話をください", "駅に着いたら電話を下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ください／下さい。"
+    },
+    {
+      "id": "BS-JOSHI-048",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "文節"],
+      "keys": "asakarabanmadehataraku",
+      "reading": "あさからばんまではたらく",
+      "segments": [
+        { "reading": "あさから", "accept": ["朝から"] },
+        { "reading": "ばんまで", "accept": ["晩まで"] },
+        { "reading": "はたらく", "accept": ["働く"] }
+      ],
+      "accept": ["朝から晩まで働く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-049",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "サ変", "て形", "文節"],
+      "keys": "yasuminanonishigotowoshiteiru",
+      "reading": "やすみなのにしごとをしている",
+      "segments": [
+        { "reading": "やすみなのに", "accept": ["休みなのに"] },
+        { "reading": "しごとを", "accept": ["仕事を"] },
+        { "reading": "している", "accept": ["している"] }
+      ],
+      "accept": ["休みなのに仕事をしている"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-050",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "一段", "文節"],
+      "keys": "kyoukosohayakuneru",
+      "reading": "きょうこそはやくねる",
+      "segments": [
+        { "reading": "きょうこそ", "accept": ["今日こそ"] },
+        { "reading": "はやく", "accept": ["早く"] },
+        { "reading": "ねる", "accept": ["寝る"] }
+      ],
+      "accept": ["今日こそ早く寝る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-JOSHI-051",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "一段", "て形", "短文"],
+      "keys": "watashinimooshietekudasai",
+      "reading": "わたしにもおしえてください",
+      "segments": [
+        { "reading": "わたしにも", "accept": ["私にも"] },
+        { "reading": "おしえてください", "accept": ["教えてください", "教えて下さい"] }
+      ],
+      "accept": ["私にも教えてください", "私にも教えて下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 教えてください／教えて下さい。"
+    },
+    {
+      "id": "BS-JOSHI-052",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "五段", "否定", "て形", "短文"],
+      "keys": "darenimoiwanaidekudasai",
+      "reading": "だれにもいわないでください",
+      "segments": [
+        { "reading": "だれにも", "accept": ["誰にも"] },
+        { "reading": "いわないでください", "accept": ["言わないでください", "言わないで下さい"] }
+      ],
+      "accept": ["誰にも言わないでください", "誰にも言わないで下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 言わないでください／言わないで下さい。"
+    },
+    {
+      "id": "BS-JOSHI-053",
+      "tier": "measured",
+      "tags": ["活用", "助詞", "形容詞", "文節"],
+      "keys": "soreyorikocchinohougayasui",
+      "reading": "それよりこっちのほうがやすい",
+      "segments": [
+        { "reading": "それより", "accept": ["それより"] },
+        { "reading": "こっちの", "accept": ["こっちの"] },
+        { "reading": "ほうが", "accept": ["ほうが", "方が"] },
+        { "reading": "やすい", "accept": ["安い"] }
+      ],
+      "accept": ["それよりこっちのほうが安い", "それよりこっちの方が安い"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ほうが／方が。"
+    }
+  ]
+}

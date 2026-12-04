@@ -1,0 +1,827 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-KATAKANA-001",
+      "tier": "required",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "ko-hi-wonomu",
+      "reading": "こーひーをのむ",
+      "segments": [
+        { "reading": "こーひーを", "accept": ["コーヒーを"] },
+        { "reading": "のむ", "accept": ["飲む"] }
+      ],
+      "accept": ["コーヒーを飲む"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-002",
+      "tier": "required",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "pasokonwotsukau",
+      "reading": "ぱそこんをつかう",
+      "segments": [
+        { "reading": "ぱそこんを", "accept": ["パソコンを"] },
+        { "reading": "つかう", "accept": ["使う"] }
+      ],
+      "accept": ["パソコンを使う"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-003",
+      "tier": "required",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "me-ruwookuru",
+      "reading": "めーるをおくる",
+      "segments": [
+        { "reading": "めーるを", "accept": ["メールを"] },
+        { "reading": "おくる", "accept": ["送る"] }
+      ],
+      "accept": ["メールを送る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-004",
+      "tier": "required",
+      "tags": ["活用", "カタカナ語", "サ変", "短文"],
+      "keys": "hoteruwoyoyakusuru",
+      "reading": "ほてるをよやくする",
+      "segments": [
+        { "reading": "ほてるを", "accept": ["ホテルを"] },
+        { "reading": "よやくする", "accept": ["予約する"] }
+      ],
+      "accept": ["ホテルを予約する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-005",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "takushi-ninoru",
+      "reading": "たくしーにのる",
+      "segments": [
+        { "reading": "たくしーに", "accept": ["タクシーに"] },
+        { "reading": "のる", "accept": ["乗る"] }
+      ],
+      "accept": ["タクシーに乗る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-006",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "terebiwomiru",
+      "reading": "てれびをみる",
+      "segments": [
+        { "reading": "てれびを", "accept": ["テレビを"] },
+        { "reading": "みる", "accept": ["見る", "観る"] }
+      ],
+      "accept": ["テレビを見る", "テレビを観る"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 見る／観る。"
+    },
+    {
+      "id": "BS-KATAKANA-007",
+      "tier": "measured",
+      "tags": ["カタカナ語", "文節"],
+      "keys": "su-pa-dekaimonowosuru",
+      "reading": "すーぱーでかいものをする",
+      "segments": [
+        { "reading": "すーぱーで", "accept": ["スーパーで"] },
+        { "reading": "かいものを", "accept": ["買い物を", "買物を"] },
+        { "reading": "する", "accept": ["する"] }
+      ],
+      "accept": ["スーパーで買い物をする", "スーパーで買物をする"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 買い物を／買物を。"
+    },
+    {
+      "id": "BS-KATAKANA-008",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "nyu-suwomiru",
+      "reading": "にゅーすをみる",
+      "segments": [
+        { "reading": "にゅーすを", "accept": ["ニュースを"] },
+        { "reading": "みる", "accept": ["見る", "観る"] }
+      ],
+      "accept": ["ニュースを見る", "ニュースを観る"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 見る／観る。"
+    },
+    {
+      "id": "BS-KATAKANA-009",
+      "tier": "measured",
+      "tags": ["カタカナ語", "文節"],
+      "keys": "resutorandeshokujiwosuru",
+      "reading": "れすとらんでしょくじをする",
+      "segments": [
+        { "reading": "れすとらんで", "accept": ["レストランで"] },
+        { "reading": "しょくじを", "accept": ["食事を"] },
+        { "reading": "する", "accept": ["する"] }
+      ],
+      "accept": ["レストランで食事をする"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-010",
+      "tier": "measured",
+      "tags": ["カタカナ語", "同音異義語", "文節"],
+      "keys": "sumahodeshashinwotoru",
+      "reading": "すまほでしゃしんをとる",
+      "segments": [
+        { "reading": "すまほで", "accept": ["スマホで"] },
+        { "reading": "しゃしんを", "accept": ["写真を"] },
+        { "reading": "とる", "accept": ["撮る"] }
+      ],
+      "accept": ["スマホで写真を撮る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-011",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "inta-nettodeshiraberu",
+      "reading": "いんたーねっとでしらべる",
+      "segments": [
+        { "reading": "いんたーねっとで", "accept": ["インターネットで"] },
+        { "reading": "しらべる", "accept": ["調べる"] }
+      ],
+      "accept": ["インターネットで調べる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-012",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文"],
+      "keys": "purinta-deinsatsusuru",
+      "reading": "ぷりんたーでいんさつする",
+      "segments": [
+        { "reading": "ぷりんたーで", "accept": ["プリンターで"] },
+        { "reading": "いんさつする", "accept": ["印刷する"] }
+      ],
+      "accept": ["プリンターで印刷する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-013",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文"],
+      "keys": "de-tawohozonsuru",
+      "reading": "でーたをほぞんする",
+      "segments": [
+        { "reading": "でーたを", "accept": ["データを"] },
+        { "reading": "ほぞんする", "accept": ["保存する"] }
+      ],
+      "accept": ["データを保存する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-014",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文"],
+      "keys": "pasuwa-dowohenkousuru",
+      "reading": "ぱすわーどをへんこうする",
+      "segments": [
+        { "reading": "ぱすわーどを", "accept": ["パスワードを"] },
+        { "reading": "へんこうする", "accept": ["変更する"] }
+      ],
+      "accept": ["パスワードを変更する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-015",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文"],
+      "keys": "sa-ba-nisetsuzokusuru",
+      "reading": "さーばーにせつぞくする",
+      "segments": [
+        { "reading": "さーばーに", "accept": ["サーバーに"] },
+        { "reading": "せつぞくする", "accept": ["接続する"] }
+      ],
+      "accept": ["サーバーに接続する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-016",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文"],
+      "keys": "apuriwoinsuto-rusuru",
+      "reading": "あぷりをいんすとーるする",
+      "segments": [
+        { "reading": "あぷりを", "accept": ["アプリを"] },
+        { "reading": "いんすとーるする", "accept": ["インストールする"] }
+      ],
+      "accept": ["アプリをインストールする"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-017",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文"],
+      "keys": "ki-bo-dodenyuuryokusuru",
+      "reading": "きーぼーどでにゅうりょくする",
+      "segments": [
+        { "reading": "きーぼーどで", "accept": ["キーボードで"] },
+        { "reading": "にゅうりょくする", "accept": ["入力する"] }
+      ],
+      "accept": ["キーボードで入力する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-018",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "menyu-womisetekudasai",
+      "reading": "めにゅーをみせてください",
+      "segments": [
+        { "reading": "めにゅーを", "accept": ["メニューを"] },
+        { "reading": "みせてください", "accept": ["見せてください", "見せて下さい"] }
+      ],
+      "accept": ["メニューを見せてください", "メニューを見せて下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 見せてください／見せて下さい。"
+    },
+    {
+      "id": "BS-KATAKANA-019",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "erebe-ta-deagaru",
+      "reading": "えれべーたーであがる",
+      "segments": [
+        { "reading": "えれべーたーで", "accept": ["エレベーターで"] },
+        { "reading": "あがる", "accept": ["上がる"] }
+      ],
+      "accept": ["エレベーターで上がる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-020",
+      "tier": "measured",
+      "tags": ["カタカナ語", "文節"],
+      "keys": "konbinideonigiriwokau",
+      "reading": "こんびにでおにぎりをかう",
+      "segments": [
+        { "reading": "こんびにで", "accept": ["コンビニで"] },
+        { "reading": "おにぎりを", "accept": ["おにぎりを", "お握りを"] },
+        { "reading": "かう", "accept": ["買う"] }
+      ],
+      "accept": ["コンビニでおにぎりを買う", "コンビニでお握りを買う"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: おにぎりを／お握りを。"
+    },
+    {
+      "id": "BS-KATAKANA-021",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "arubaitowosagasu",
+      "reading": "あるばいとをさがす",
+      "segments": [
+        { "reading": "あるばいとを", "accept": ["アルバイトを"] },
+        { "reading": "さがす", "accept": ["探す"] }
+      ],
+      "accept": ["アルバイトを探す"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-022",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "anke-tonikotaeru",
+      "reading": "あんけーとにこたえる",
+      "segments": [
+        { "reading": "あんけーとに", "accept": ["アンケートに"] },
+        { "reading": "こたえる", "accept": ["答える"] }
+      ],
+      "accept": ["アンケートに答える"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-023",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文"],
+      "keys": "sukeju-ruwokakuninsuru",
+      "reading": "すけじゅーるをかくにんする",
+      "segments": [
+        { "reading": "すけじゅーるを", "accept": ["スケジュールを"] },
+        { "reading": "かくにんする", "accept": ["確認する"] }
+      ],
+      "accept": ["スケジュールを確認する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-024",
+      "tier": "measured",
+      "tags": ["カタカナ語", "文節"],
+      "keys": "purezente-shonnnojunbiwosuru",
+      "reading": "ぷれぜんてーしょんのじゅんびをする",
+      "segments": [
+        { "reading": "ぷれぜんてーしょんの", "accept": ["プレゼンテーションの"] },
+        { "reading": "じゅんびを", "accept": ["準備を"] },
+        { "reading": "する", "accept": ["する"] }
+      ],
+      "accept": ["プレゼンテーションの準備をする"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-025",
+      "tier": "measured",
+      "tags": ["カタカナ語", "文節"],
+      "keys": "yu-za-noikenwokiku",
+      "reading": "ゆーざーのいけんをきく",
+      "segments": [
+        { "reading": "ゆーざーの", "accept": ["ユーザーの"] },
+        { "reading": "いけんを", "accept": ["意見を"] },
+        { "reading": "きく", "accept": ["聞く", "聴く"] }
+      ],
+      "accept": ["ユーザーの意見を聞く", "ユーザーの意見を聴く"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 聞く／聴く。"
+    },
+    {
+      "id": "BS-KATAKANA-026",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文"],
+      "keys": "shisutemuwokoushinsuru",
+      "reading": "しすてむをこうしんする",
+      "segments": [
+        { "reading": "しすてむを", "accept": ["システムを"] },
+        { "reading": "こうしんする", "accept": ["更新する"] }
+      ],
+      "accept": ["システムを更新する"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-027",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "否定", "短文"],
+      "keys": "nettowa-kunitsunagaranai",
+      "reading": "ねっとわーくにつながらない",
+      "segments": [
+        { "reading": "ねっとわーくに", "accept": ["ネットワークに"] },
+        { "reading": "つながらない", "accept": ["つながらない", "繋がらない"] }
+      ],
+      "accept": ["ネットワークにつながらない", "ネットワークに繋がらない"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: つながらない／繋がらない。"
+    },
+    {
+      "id": "BS-KATAKANA-028",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "puroguramuwokaku",
+      "reading": "ぷろぐらむをかく",
+      "segments": [
+        { "reading": "ぷろぐらむを", "accept": ["プログラムを"] },
+        { "reading": "かく", "accept": ["書く"] }
+      ],
+      "accept": ["プログラムを書く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-029",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "botanwoosu",
+      "reading": "ぼたんをおす",
+      "segments": [
+        { "reading": "ぼたんを", "accept": ["ボタンを"] },
+        { "reading": "おす", "accept": ["押す"] }
+      ],
+      "accept": ["ボタンを押す"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-030",
+      "tier": "measured",
+      "tags": ["カタカナ語", "送り仮名", "短文"],
+      "keys": "gamenwokirikaeru",
+      "reading": "がめんをきりかえる",
+      "segments": [
+        { "reading": "がめんを", "accept": ["画面を"] },
+        { "reading": "きりかえる", "accept": ["切り替える", "切替える"] }
+      ],
+      "accept": ["画面を切り替える", "画面を切替える"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 切り替える／切替える。"
+    },
+    {
+      "id": "BS-KATAKANA-031",
+      "tier": "measured",
+      "tags": ["カタカナ語", "同音異義語", "文節"],
+      "keys": "no-tonimemowotoru",
+      "reading": "のーとにめもをとる",
+      "segments": [
+        { "reading": "のーとに", "accept": ["ノートに"] },
+        { "reading": "めもを", "accept": ["メモを"] },
+        { "reading": "とる", "accept": ["取る", "とる"] }
+      ],
+      "accept": ["ノートにメモを取る", "ノートにメモをとる"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 取る／とる。"
+    },
+    {
+      "id": "BS-KATAKANA-032",
+      "tier": "measured",
+      "tags": ["カタカナ語", "文節"],
+      "keys": "ra-menwotabeniiku",
+      "reading": "らーめんをたべにいく",
+      "segments": [
+        { "reading": "らーめんを", "accept": ["ラーメンを"] },
+        { "reading": "たべに", "accept": ["食べに"] },
+        { "reading": "いく", "accept": ["行く"] }
+      ],
+      "accept": ["ラーメンを食べに行く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-033",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "bi-ruwonomitai",
+      "reading": "びーるをのみたい",
+      "segments": [
+        { "reading": "びーるを", "accept": ["ビールを"] },
+        { "reading": "のみたい", "accept": ["飲みたい"] }
+      ],
+      "accept": ["ビールを飲みたい"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-034",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "ke-kiwoyaku",
+      "reading": "けーきをやく",
+      "segments": [
+        { "reading": "けーきを", "accept": ["ケーキを"] },
+        { "reading": "やく", "accept": ["焼く"] }
+      ],
+      "accept": ["ケーキを焼く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-035",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "shawa-woabiru",
+      "reading": "しゃわーをあびる",
+      "segments": [
+        { "reading": "しゃわーを", "accept": ["シャワーを"] },
+        { "reading": "あびる", "accept": ["浴びる"] }
+      ],
+      "accept": ["シャワーを浴びる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-036",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "て形", "短文"],
+      "keys": "doawoshimetekudasai",
+      "reading": "どあをしめてください",
+      "segments": [
+        { "reading": "どあを", "accept": ["ドアを"] },
+        { "reading": "しめてください", "accept": ["閉めてください", "閉めて下さい"] }
+      ],
+      "accept": ["ドアを閉めてください", "ドアを閉めて下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 閉めてください／閉めて下さい。"
+    },
+    {
+      "id": "BS-KATAKANA-037",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "beddodeneru",
+      "reading": "べっどでねる",
+      "segments": [
+        { "reading": "べっどで", "accept": ["ベッドで"] },
+        { "reading": "ねる", "accept": ["寝る"] }
+      ],
+      "accept": ["ベッドで寝る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-038",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "kare-wotsukuru",
+      "reading": "かれーをつくる",
+      "segments": [
+        { "reading": "かれーを", "accept": ["カレーを"] },
+        { "reading": "つくる", "accept": ["作る"] }
+      ],
+      "accept": ["カレーを作る"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-039",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "basuteidematsu",
+      "reading": "ばすていでまつ",
+      "segments": [
+        { "reading": "ばすていで", "accept": ["バス停で"] },
+        { "reading": "まつ", "accept": ["待つ"] }
+      ],
+      "accept": ["バス停で待つ"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-040",
+      "tier": "measured",
+      "tags": ["カタカナ語", "文節"],
+      "keys": "te-burunouenioku",
+      "reading": "てーぶるのうえにおく",
+      "segments": [
+        { "reading": "てーぶるの", "accept": ["テーブルの"] },
+        { "reading": "うえに", "accept": ["上に"] },
+        { "reading": "おく", "accept": ["置く"] }
+      ],
+      "accept": ["テーブルの上に置く"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-041",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "eakonwotsukeru",
+      "reading": "えあこんをつける",
+      "segments": [
+        { "reading": "えあこんを", "accept": ["エアコンを"] },
+        { "reading": "つける", "accept": ["つける", "点ける"] }
+      ],
+      "accept": ["エアコンをつける", "エアコンを点ける"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: つける／点ける。"
+    },
+    {
+      "id": "BS-KATAKANA-042",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "kurejittoka-dodeharau",
+      "reading": "くれじっとかーどではらう",
+      "segments": [
+        { "reading": "くれじっとかーどで", "accept": ["クレジットカードで"] },
+        { "reading": "はらう", "accept": ["払う"] }
+      ],
+      "accept": ["クレジットカードで払う"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-043",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "同音異義語", "否定", "短文"],
+      "keys": "saizugaawanai",
+      "reading": "さいずがあわない",
+      "segments": [
+        { "reading": "さいずが", "accept": ["サイズが"] },
+        { "reading": "あわない", "accept": ["合わない"] }
+      ],
+      "accept": ["サイズが合わない"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KATAKANA-044",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文"],
+      "keys": "pointowotameru",
+      "reading": "ぽいんとをためる",
+      "segments": [
+        { "reading": "ぽいんとを", "accept": ["ポイントを"] },
+        { "reading": "ためる", "accept": ["貯める", "ためる"] }
+      ],
+      "accept": ["ポイントを貯める", "ポイントをためる"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 貯める／ためる。"
+    },
+    {
+      "id": "BS-KATAKANA-045",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文", "拡張綴り"],
+      "keys": "fairuwohiraku",
+      "reading": "ふぁいるをひらく",
+      "segments": [
+        { "reading": "ふぁいるを", "accept": ["ファイルを"] },
+        { "reading": "ひらく", "accept": ["開く"] }
+      ],
+      "accept": ["ファイルを開く"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（fa）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-046",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文", "拡張綴り"],
+      "keys": "suma-tofonwokau",
+      "reading": "すまーとふぉんをかう",
+      "segments": [
+        { "reading": "すまーとふぉんを", "accept": ["スマートフォンを"] },
+        { "reading": "かう", "accept": ["買う"] }
+      ],
+      "accept": ["スマートフォンを買う"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（fo）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-047",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文", "拡張綴り"],
+      "keys": "sofutoweawokoushinsuru",
+      "reading": "そふとうぇあをこうしんする",
+      "segments": [
+        { "reading": "そふとうぇあを", "accept": ["ソフトウェアを"] },
+        { "reading": "こうしんする", "accept": ["更新する"] }
+      ],
+      "accept": ["ソフトウェアを更新する"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（we）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-048",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文", "拡張綴り"],
+      "keys": "naiyouwochekkusuru",
+      "reading": "ないようをちぇっくする",
+      "segments": [
+        { "reading": "ないようを", "accept": ["内容を"] },
+        { "reading": "ちぇっくする", "accept": ["チェックする"] }
+      ],
+      "accept": ["内容をチェックする"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（che）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-049",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文", "拡張綴り"],
+      "keys": "pa-thi-nisankasuru",
+      "reading": "ぱーてぃーにさんかする",
+      "segments": [
+        { "reading": "ぱーてぃーに", "accept": ["パーティーに"] },
+        { "reading": "さんかする", "accept": ["参加する"] }
+      ],
+      "accept": ["パーティーに参加する"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（thi）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-050",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文", "拡張綴り"],
+      "keys": "shashinwosheasuru",
+      "reading": "しゃしんをしぇあする",
+      "segments": [
+        { "reading": "しゃしんを", "accept": ["写真を"] },
+        { "reading": "しぇあする", "accept": ["シェアする"] }
+      ],
+      "accept": ["写真をシェアする"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（she）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-051",
+      "tier": "measured",
+      "tags": ["カタカナ語", "文節", "拡張綴り"],
+      "keys": "atarashiipurojekutogahajimaru",
+      "reading": "あたらしいぷろじぇくとがはじまる",
+      "segments": [
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "ぷろじぇくとが", "accept": ["プロジェクトが"] },
+        { "reading": "はじまる", "accept": ["始まる"] }
+      ],
+      "accept": ["新しいプロジェクトが始まる"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（je）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-052",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文", "拡張綴り"],
+      "keys": "windouwotojiru",
+      "reading": "うぃんどうをとじる",
+      "segments": [
+        { "reading": "うぃんどうを", "accept": ["ウィンドウを"] },
+        { "reading": "とじる", "accept": ["閉じる"] }
+      ],
+      "accept": ["ウィンドウを閉じる"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（wi）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-053",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文", "拡張綴り"],
+      "keys": "dhisupureiwotsunagu",
+      "reading": "でぃすぷれいをつなぐ",
+      "segments": [
+        { "reading": "でぃすぷれいを", "accept": ["ディスプレイを"] },
+        { "reading": "つなぐ", "accept": ["つなぐ", "繋ぐ"] }
+      ],
+      "accept": ["ディスプレイをつなぐ", "ディスプレイを繋ぐ"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: つなぐ／繋ぐ。前提: 契約 4.3 の必須範囲にない綴り（dhi）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-054",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文", "拡張綴り"],
+      "keys": "forudawosakuseisuru",
+      "reading": "ふぉるだをさくせいする",
+      "segments": [
+        { "reading": "ふぉるだを", "accept": ["フォルダを"] },
+        { "reading": "さくせいする", "accept": ["作成する"] }
+      ],
+      "accept": ["フォルダを作成する"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（fo）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-055",
+      "tier": "measured",
+      "tags": ["活用", "カタカナ語", "サ変", "短文", "拡張綴り"],
+      "keys": "sekyurithiwokyoukasuru",
+      "reading": "せきゅりてぃをきょうかする",
+      "segments": [
+        { "reading": "せきゅりてぃを", "accept": ["セキュリティを"] },
+        { "reading": "きょうかする", "accept": ["強化する"] }
+      ],
+      "accept": ["セキュリティを強化する"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（thi）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-056",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文", "拡張綴り"],
+      "keys": "mi-thingunideru",
+      "reading": "みーてぃんぐにでる",
+      "segments": [
+        { "reading": "みーてぃんぐに", "accept": ["ミーティングに"] },
+        { "reading": "でる", "accept": ["出る"] }
+      ],
+      "accept": ["ミーティングに出る"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（thi）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-057",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文", "拡張綴り"],
+      "keys": "ofisudehataraku",
+      "reading": "おふぃすではたらく",
+      "segments": [
+        { "reading": "おふぃすで", "accept": ["オフィスで"] },
+        { "reading": "はたらく", "accept": ["働く"] }
+      ],
+      "accept": ["オフィスで働く"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（fi）を受け付ける。"
+    },
+    {
+      "id": "BS-KATAKANA-058",
+      "tier": "measured",
+      "tags": ["カタカナ語", "短文", "拡張綴り"],
+      "keys": "kafedemachiawaseru",
+      "reading": "かふぇでまちあわせる",
+      "segments": [
+        { "reading": "かふぇで", "accept": ["カフェで"] },
+        { "reading": "まちあわせる", "accept": ["待ち合わせる"] }
+      ],
+      "accept": ["カフェで待ち合わせる"],
+      "require": "top1",
+      "note": "前提: 契約 4.3 の必須範囲にない綴り（fe）を受け付ける。"
+    }
+  ]
+}

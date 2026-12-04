@@ -1,0 +1,32 @@
+# Local builds and editor state
+/target/
+/.build/
+DerivedData/
+.DS_Store
+*.xcuserstate
+xcuserdata/
+
+# Local secrets and personal IME state are never source assets.
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.mobileprovision
+*.keychain-db
+/local-state/
+/private-data/
+/captures/
+/raw-input/
+/personal-dictionaries/
+/personal-models/
+
+# Downloaded resources and local experiment output
+/downloads/
+/artifacts/
+/tmp/
+/website/dist/
+/.wrangler/
+
+__pycache__/
+*.pyc

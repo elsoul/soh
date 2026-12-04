@@ -1,0 +1,601 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-SUUJI-001",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "3nindeiku",
+      "reading": "3にんでいく",
+      "segments": [
+        { "reading": "3にんで", "accept": ["3人で"] },
+        { "reading": "いく", "accept": ["行く"] }
+      ],
+      "accept": ["3人で行く"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-002",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "10jiniaimashou",
+      "reading": "10じにあいましょう",
+      "segments": [
+        { "reading": "10じに", "accept": ["10時に"] },
+        { "reading": "あいましょう", "accept": ["会いましょう"] }
+      ],
+      "accept": ["10時に会いましょう"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-003",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節"],
+      "keys": "2025nen4gatsu1nichi",
+      "reading": "2025ねん4がつ1にち",
+      "segments": [
+        { "reading": "2025ねん", "accept": ["2025年"] },
+        { "reading": "4がつ", "accept": ["4月"] },
+        { "reading": "1にち", "accept": ["1日"] }
+      ],
+      "accept": ["2025年4月1日"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-004",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "5funmattekudasai",
+      "reading": "5ふんまってください",
+      "segments": [
+        { "reading": "5ふん", "accept": ["5分"] },
+        { "reading": "まってください", "accept": ["待ってください", "待って下さい"] }
+      ],
+      "accept": ["5分待ってください", "5分待って下さい"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 待ってください／待って下さい。前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-005",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "カタカナ語", "短文"],
+      "keys": "100ennnopan",
+      "reading": "100えんのぱん",
+      "segments": [
+        { "reading": "100えんの", "accept": ["100円の"] },
+        { "reading": "ぱん", "accept": ["パン"] }
+      ],
+      "accept": ["100円のパン"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-006",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節"],
+      "keys": "enpitsuwo3bonkau",
+      "reading": "えんぴつを3ぼんかう",
+      "segments": [
+        { "reading": "えんぴつを", "accept": ["鉛筆を"] },
+        { "reading": "3ぼん", "accept": ["3本"] },
+        { "reading": "かう", "accept": ["買う"] }
+      ],
+      "accept": ["鉛筆を3本買う"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-007",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "カタカナ語", "文節"],
+      "keys": "ko-hi-wo2hainomu",
+      "reading": "こーひーを2はいのむ",
+      "segments": [
+        { "reading": "こーひーを", "accept": ["コーヒーを"] },
+        { "reading": "2はい", "accept": ["2杯"] },
+        { "reading": "のむ", "accept": ["飲む"] }
+      ],
+      "accept": ["コーヒーを2杯飲む"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-008",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節"],
+      "keys": "honwo1satsuyomu",
+      "reading": "ほんを1さつよむ",
+      "segments": [
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "1さつ", "accept": ["1冊"] },
+        { "reading": "よむ", "accept": ["読む"] }
+      ],
+      "accept": ["本を1冊読む"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-009",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節"],
+      "keys": "kamiwo5maikubaru",
+      "reading": "かみを5まいくばる",
+      "segments": [
+        { "reading": "かみを", "accept": ["紙を"] },
+        { "reading": "5まい", "accept": ["5枚"] },
+        { "reading": "くばる", "accept": ["配る"] }
+      ],
+      "accept": ["紙を5枚配る"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-010",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節"],
+      "keys": "nekoga3bikiiru",
+      "reading": "ねこが3びきいる",
+      "segments": [
+        { "reading": "ねこが", "accept": ["猫が"] },
+        { "reading": "3びき", "accept": ["3匹"] },
+        { "reading": "いる", "accept": ["いる", "居る"] }
+      ],
+      "accept": ["猫が3匹いる", "猫が3匹居る"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いる／居る。前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-011",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "4kainiagaru",
+      "reading": "4かいにあがる",
+      "segments": [
+        { "reading": "4かいに", "accept": ["4階に"] },
+        { "reading": "あがる", "accept": ["上がる"] }
+      ],
+      "accept": ["4階に上がる"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-012",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "3jikankakaru",
+      "reading": "3じかんかかる",
+      "segments": [
+        { "reading": "3じかん", "accept": ["3時間"] },
+        { "reading": "かかる", "accept": ["かかる", "掛かる"] }
+      ],
+      "accept": ["3時間かかる", "3時間掛かる"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: かかる／掛かる。前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-013",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "dai2shouwoyomu",
+      "reading": "だい2しょうをよむ",
+      "segments": [
+        { "reading": "だい2しょうを", "accept": ["第2章を"] },
+        { "reading": "よむ", "accept": ["読む"] }
+      ],
+      "accept": ["第2章を読む"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-014",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "9gatsunihajimaru",
+      "reading": "9がつにはじまる",
+      "segments": [
+        { "reading": "9がつに", "accept": ["9月に"] },
+        { "reading": "はじまる", "accept": ["始まる"] }
+      ],
+      "accept": ["9月に始まる"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-015",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節"],
+      "keys": "1nichi3kainomu",
+      "reading": "1にち3かいのむ",
+      "segments": [
+        { "reading": "1にち", "accept": ["1日"] },
+        { "reading": "3かい", "accept": ["3回"] },
+        { "reading": "のむ", "accept": ["飲む"] }
+      ],
+      "accept": ["1日3回飲む"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-016",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節"],
+      "keys": "kurumaga2daiaru",
+      "reading": "くるまが2だいある",
+      "segments": [
+        { "reading": "くるまが", "accept": ["車が"] },
+        { "reading": "2だい", "accept": ["2台"] },
+        { "reading": "ある", "accept": ["ある"] }
+      ],
+      "accept": ["車が2台ある"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。"
+    },
+    {
+      "id": "BS-SUUJI-017",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "hitotsukudasai",
+      "reading": "ひとつください",
+      "segments": [
+        { "reading": "ひとつ", "accept": ["一つ", "ひとつ", "1つ"] },
+        { "reading": "ください", "accept": ["ください", "下さい"] }
+      ],
+      "accept": [
+        "一つください",
+        "一つ下さい",
+        "ひとつください",
+        "ひとつ下さい",
+        "1つください",
+        "1つ下さい"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 一つ／ひとつ／1つ、ください／下さい。"
+    },
+    {
+      "id": "BS-SUUJI-018",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "futarideiku",
+      "reading": "ふたりでいく",
+      "segments": [
+        { "reading": "ふたりで", "accept": ["二人で", "2人で", "ふたりで"] },
+        { "reading": "いく", "accept": ["行く"] }
+      ],
+      "accept": [
+        "二人で行く",
+        "2人で行く",
+        "ふたりで行く"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 二人で／2人で／ふたりで。"
+    },
+    {
+      "id": "BS-SUUJI-019",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "mikkakannyasumu",
+      "reading": "みっかかんやすむ",
+      "segments": [
+        { "reading": "みっかかん", "accept": ["三日間", "3日間"] },
+        { "reading": "やすむ", "accept": ["休む"] }
+      ],
+      "accept": ["三日間休む", "3日間休む"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 三日間／3日間。"
+    },
+    {
+      "id": "BS-SUUJI-020",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "カタカナ語", "短文"],
+      "keys": "hyakuennnopan",
+      "reading": "ひゃくえんのぱん",
+      "segments": [
+        { "reading": "ひゃくえんの", "accept": ["百円の", "100円の"] },
+        { "reading": "ぱん", "accept": ["パン"] }
+      ],
+      "accept": ["百円のパン", "100円のパン"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 百円の／100円の。"
+    },
+    {
+      "id": "BS-SUUJI-021",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "ichimannenwoharau",
+      "reading": "いちまんえんをはらう",
+      "segments": [
+        { "reading": "いちまんえんを", "accept": ["一万円を", "1万円を"] },
+        { "reading": "はらう", "accept": ["払う"] }
+      ],
+      "accept": ["一万円を払う", "1万円を払う"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 一万円を／1万円を。"
+    },
+    {
+      "id": "BS-SUUJI-022",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "sanzennendesu",
+      "reading": "さんぜんえんです",
+      "segments": [
+        { "reading": "さんぜんえんです", "accept": ["三千円です", "3000円です", "3千円です"] }
+      ],
+      "accept": [
+        "三千円です",
+        "3000円です",
+        "3千円です"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 三千円です／3000円です／3千円です。"
+    },
+    {
+      "id": "BS-SUUJI-023",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "hatachininaru",
+      "reading": "はたちになる",
+      "segments": [
+        { "reading": "はたちに", "accept": ["二十歳に", "20歳に", "はたちに"] },
+        { "reading": "なる", "accept": ["なる"] }
+      ],
+      "accept": [
+        "二十歳になる",
+        "20歳になる",
+        "はたちになる"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 二十歳に／20歳に／はたちに。"
+    },
+    {
+      "id": "BS-SUUJI-024",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "tsuitachikarahajimaru",
+      "reading": "ついたちからはじまる",
+      "segments": [
+        { "reading": "ついたちから", "accept": ["一日から", "1日から"] },
+        { "reading": "はじまる", "accept": ["始まる"] }
+      ],
+      "accept": ["一日から始まる", "1日から始まる"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 一日から／1日から。"
+    },
+    {
+      "id": "BS-SUUJI-025",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節"],
+      "keys": "mouikkaiittekudasai",
+      "reading": "もういっかいいってください",
+      "segments": [
+        { "reading": "もう", "accept": ["もう"] },
+        { "reading": "いっかい", "accept": ["一回", "1回"] },
+        { "reading": "いってください", "accept": ["言ってください", "言って下さい"] }
+      ],
+      "accept": [
+        "もう一回言ってください",
+        "もう一回言って下さい",
+        "もう1回言ってください",
+        "もう1回言って下さい"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 一回／1回、言ってください／言って下さい。"
+    },
+    {
+      "id": "BS-SUUJI-026",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節"],
+      "keys": "nibanmenokadowomagaru",
+      "reading": "にばんめのかどをまがる",
+      "segments": [
+        { "reading": "にばんめの", "accept": ["二番目の", "2番目の"] },
+        { "reading": "かどを", "accept": ["角を"] },
+        { "reading": "まがる", "accept": ["曲がる"] }
+      ],
+      "accept": ["二番目の角を曲がる", "2番目の角を曲がる"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 二番目の／2番目の。"
+    },
+    {
+      "id": "BS-SUUJI-027",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "nannninkimasuka",
+      "reading": "なんにんきますか",
+      "segments": [
+        { "reading": "なんにん", "accept": ["何人"] },
+        { "reading": "きますか", "accept": ["来ますか"] }
+      ],
+      "accept": ["何人来ますか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-SUUJI-028",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "imananjidesuka",
+      "reading": "いまなんじですか",
+      "segments": [
+        { "reading": "いま", "accept": ["今"] },
+        { "reading": "なんじですか", "accept": ["何時ですか"] }
+      ],
+      "accept": ["今何時ですか"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-SUUJI-029",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "suujitsukakarimasu",
+      "reading": "すうじつかかります",
+      "segments": [
+        { "reading": "すうじつ", "accept": ["数日"] },
+        { "reading": "かかります", "accept": ["かかります", "掛かります"] }
+      ],
+      "accept": ["数日かかります", "数日掛かります"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: かかります／掛かります。"
+    },
+    {
+      "id": "BS-SUUJI-030",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "nijuppunhodomatsu",
+      "reading": "にじゅっぷんほどまつ",
+      "segments": [
+        { "reading": "にじゅっぷんほど", "accept": ["二十分ほど", "20分ほど"] },
+        { "reading": "まつ", "accept": ["待つ"] }
+      ],
+      "accept": ["二十分ほど待つ", "20分ほど待つ"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 二十分ほど／20分ほど。"
+    },
+    {
+      "id": "BS-SUUJI-031",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "sannninnnokodomo",
+      "reading": "さんにんのこども",
+      "segments": [
+        { "reading": "さんにんの", "accept": ["三人の", "3人の"] },
+        { "reading": "こども", "accept": ["子供", "子ども"] }
+      ],
+      "accept": [
+        "三人の子供",
+        "三人の子ども",
+        "3人の子供",
+        "3人の子ども"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 三人の／3人の、子供／子ども。"
+    },
+    {
+      "id": "BS-SUUJI-032",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "同音異義語", "短文"],
+      "keys": "gokainiarimasu",
+      "reading": "ごかいにあります",
+      "segments": [
+        { "reading": "ごかいに", "accept": ["五階に", "5階に"] },
+        { "reading": "あります", "accept": ["あります"] }
+      ],
+      "accept": ["五階にあります", "5階にあります"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 五階に／5階に。"
+    },
+    {
+      "id": "BS-SUUJI-033",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "カタカナ語", "短文"],
+      "keys": "ipponnnopen",
+      "reading": "いっぽんのぺん",
+      "segments": [
+        { "reading": "いっぽんの", "accept": ["一本の", "1本の"] },
+        { "reading": "ぺん", "accept": ["ペン"] }
+      ],
+      "accept": ["一本のペン", "1本のペン"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 一本の／1本の。"
+    },
+    {
+      "id": "BS-SUUJI-034",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "sennensatsu",
+      "reading": "せんえんさつ",
+      "segments": [
+        { "reading": "せんえんさつ", "accept": ["千円札", "1000円札"] }
+      ],
+      "accept": ["千円札", "1000円札"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 千円札／1000円札。"
+    },
+    {
+      "id": "BS-SUUJI-035",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "nijikanmatta",
+      "reading": "にじかんまった",
+      "segments": [
+        { "reading": "にじかん", "accept": ["二時間", "2時間"] },
+        { "reading": "まった", "accept": ["待った"] }
+      ],
+      "accept": ["二時間待った", "2時間待った"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 二時間／2時間。"
+    },
+    {
+      "id": "BS-SUUJI-036",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "rokujiniokiru",
+      "reading": "ろくじにおきる",
+      "segments": [
+        { "reading": "ろくじに", "accept": ["六時に", "6時に"] },
+        { "reading": "おきる", "accept": ["起きる"] }
+      ],
+      "accept": ["六時に起きる", "6時に起きる"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 六時に／6時に。"
+    },
+    {
+      "id": "BS-SUUJI-037",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "juunigatsu",
+      "reading": "じゅうにがつ",
+      "segments": [
+        { "reading": "じゅうにがつ", "accept": ["十二月", "12月"] }
+      ],
+      "accept": ["十二月", "12月"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 十二月／12月。"
+    },
+    {
+      "id": "BS-SUUJI-038",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "hanbuntaberu",
+      "reading": "はんぶんたべる",
+      "segments": [
+        { "reading": "はんぶん", "accept": ["半分"] },
+        { "reading": "たべる", "accept": ["食べる"] }
+      ],
+      "accept": ["半分食べる"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-SUUJI-039",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "短文"],
+      "keys": "nankaimoyomu",
+      "reading": "なんかいもよむ",
+      "segments": [
+        { "reading": "なんかいも", "accept": ["何回も"] },
+        { "reading": "よむ", "accept": ["読む"] }
+      ],
+      "accept": ["何回も読む"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-SUUJI-040",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "かな書き", "短文"],
+      "keys": "ikutsuarimasuka",
+      "reading": "いくつありますか",
+      "segments": [
+        { "reading": "いくつ", "accept": ["いくつ", "幾つ"] },
+        { "reading": "ありますか", "accept": ["ありますか"] }
+      ],
+      "accept": ["いくつありますか", "幾つありますか"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: いくつ／幾つ。"
+    }
+  ]
+}

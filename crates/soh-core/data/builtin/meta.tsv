@@ -1,0 +1,16 @@
+# Soh built-in dictionary: label and the words the core makes up.
+# Synthetic data written for this project. See ../README.md.
+#
+# The ids are the classes listed in ../README.md.
+label	soh-builtin-2026-11-29.2
+bos_right_id	0
+eos_left_id	0
+# left id, right id, cost, cost per character
+unknown_kana	12	12	4000	1800
+# left id, right id, cost
+number	13	13	1000
+literal	14	14	1000
+symbol	17	17	1500
+# How much more than the cheapest conversion of a segment a joined
+# conversion may cost and still be listed.
+path_cost_margin	8000

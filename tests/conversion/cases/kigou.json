@@ -1,0 +1,321 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-KIGOU-001",
+      "tier": "required",
+      "tags": ["句読点・記号", "短文"],
+      "keys": "kyouha,amedesu.",
+      "reading": "きょうは、あめです。",
+      "segments": [
+        { "reading": "きょうは、", "accept": ["今日は、"] },
+        { "reading": "あめです。", "accept": ["雨です。"] }
+      ],
+      "accept": ["今日は、雨です。"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KIGOU-002",
+      "tier": "required",
+      "tags": ["句読点・記号", "文節"],
+      "keys": "shikashi,mondaigaaru.",
+      "reading": "しかし、もんだいがある。",
+      "segments": [
+        { "reading": "しかし、", "accept": ["しかし、"] },
+        { "reading": "もんだいが", "accept": ["問題が"] },
+        { "reading": "ある。", "accept": ["ある。"] }
+      ],
+      "accept": ["しかし、問題がある。"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KIGOU-003",
+      "tier": "required",
+      "tags": ["句読点・記号", "文節"],
+      "keys": "asa,hayakuokita.",
+      "reading": "あさ、はやくおきた。",
+      "segments": [
+        { "reading": "あさ、", "accept": ["朝、"] },
+        { "reading": "はやく", "accept": ["早く"] },
+        { "reading": "おきた。", "accept": ["起きた。"] }
+      ],
+      "accept": ["朝、早く起きた。"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KIGOU-004",
+      "tier": "measured",
+      "tags": ["句読点・記号", "短文"],
+      "keys": "hai,wakarimashita.",
+      "reading": "はい、わかりました。",
+      "segments": [
+        { "reading": "はい、", "accept": ["はい、"] },
+        { "reading": "わかりました。", "accept": ["分かりました。", "わかりました。"] }
+      ],
+      "accept": ["はい、分かりました。", "はい、わかりました。"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 分かりました。／わかりました。。"
+    },
+    {
+      "id": "BS-KIGOU-005",
+      "tier": "measured",
+      "tags": ["句読点・記号", "文節"],
+      "keys": "ekinitsuitara,denwashimasu.",
+      "reading": "えきについたら、でんわします。",
+      "segments": [
+        { "reading": "えきに", "accept": ["駅に"] },
+        { "reading": "ついたら、", "accept": ["着いたら、"] },
+        { "reading": "でんわします。", "accept": ["電話します。"] }
+      ],
+      "accept": ["駅に着いたら、電話します。"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KIGOU-006",
+      "tier": "measured",
+      "tags": ["句読点・記号", "カタカナ語", "文節"],
+      "keys": "hon,no-to,penwokatta.",
+      "reading": "ほん、のーと、ぺんをかった。",
+      "segments": [
+        { "reading": "ほん、", "accept": ["本、"] },
+        { "reading": "のーと、", "accept": ["ノート、"] },
+        { "reading": "ぺんを", "accept": ["ペンを"] },
+        { "reading": "かった。", "accept": ["買った。"] }
+      ],
+      "accept": ["本、ノート、ペンを買った。"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KIGOU-007",
+      "tier": "measured",
+      "tags": ["句読点・記号", "文節"],
+      "keys": "kyouhayasumidesu.ashitahashigotodesu.",
+      "reading": "きょうはやすみです。あしたはしごとです。",
+      "segments": [
+        { "reading": "きょうは", "accept": ["今日は"] },
+        { "reading": "やすみです。", "accept": ["休みです。"] },
+        { "reading": "あしたは", "accept": ["明日は"] },
+        { "reading": "しごとです。", "accept": ["仕事です。"] }
+      ],
+      "accept": ["今日は休みです。明日は仕事です。"],
+      "require": "top1",
+      "note": "二つの文を続けて打ってから変換する場合。"
+    },
+    {
+      "id": "BS-KIGOU-008",
+      "tier": "measured",
+      "tags": ["句読点・記号", "文節"],
+      "keys": "tsukaretanode,hayakunemasu.",
+      "reading": "つかれたので、はやくねます。",
+      "segments": [
+        { "reading": "つかれたので、", "accept": ["疲れたので、"] },
+        { "reading": "はやく", "accept": ["早く"] },
+        { "reading": "ねます。", "accept": ["寝ます。"] }
+      ],
+      "accept": ["疲れたので、早く寝ます。"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KIGOU-009",
+      "tier": "measured",
+      "tags": ["句読点・記号", "短文"],
+      "keys": "iie,chigaimasu.",
+      "reading": "いいえ、ちがいます。",
+      "segments": [
+        { "reading": "いいえ、", "accept": ["いいえ、"] },
+        { "reading": "ちがいます。", "accept": ["違います。"] }
+      ],
+      "accept": ["いいえ、違います。"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-KIGOU-010",
+      "tier": "measured",
+      "tags": ["句読点・記号", "文節"],
+      "keys": "amegafuttekitanode,kasawokaimashita.",
+      "reading": "あめがふってきたので、かさをかいました。",
+      "segments": [
+        { "reading": "あめが", "accept": ["雨が"] },
+        { "reading": "ふってきたので、", "accept": ["降ってきたので、", "降って来たので、"] },
+        { "reading": "かさを", "accept": ["傘を"] },
+        { "reading": "かいました。", "accept": ["買いました。"] }
+      ],
+      "accept": ["雨が降ってきたので、傘を買いました。", "雨が降って来たので、傘を買いました。"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 降ってきたので、／降って来たので、。"
+    },
+    {
+      "id": "BS-KIGOU-011",
+      "tier": "measured",
+      "tags": ["句読点・記号", "短文"],
+      "keys": "hontoudesuka?",
+      "reading": "ほんとうですか？",
+      "segments": [
+        { "reading": "ほんとうですか？", "accept": ["本当ですか？"] }
+      ],
+      "accept": ["本当ですか？"],
+      "require": "top1",
+      "note": "前提: `?` を全角の記号にする（契約 4.3。ABI 版 3 で追加）。"
+    },
+    {
+      "id": "BS-KIGOU-012",
+      "tier": "measured",
+      "tags": ["句読点・記号", "短文"],
+      "keys": "sugoi!",
+      "reading": "すごい！",
+      "segments": [
+        { "reading": "すごい！", "accept": ["すごい！", "凄い！"] }
+      ],
+      "accept": ["すごい！", "凄い！"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: すごい！／凄い！。前提: `!` を全角の記号にする（契約 4.3。ABI 版 3 で追加）。"
+    },
+    {
+      "id": "BS-KIGOU-013",
+      "tier": "measured",
+      "tags": ["句読点・記号", "かな書き", "短文"],
+      "keys": "[konnnichiha]toitta",
+      "reading": "「こんにちは」といった",
+      "segments": [
+        { "reading": "「こんにちは」と", "accept": ["「こんにちは」と"] },
+        { "reading": "いった", "accept": ["言った"] }
+      ],
+      "accept": ["「こんにちは」と言った"],
+      "require": "top1",
+      "note": "前提: `[]` を全角の記号にする（契約 4.3。ABI 版 3 で追加）。"
+    },
+    {
+      "id": "BS-KIGOU-014",
+      "tier": "measured",
+      "tags": ["句読点・記号", "短文"],
+      "keys": "toukyou(nihon)",
+      "reading": "とうきょう（にほん）",
+      "segments": [
+        { "reading": "とうきょう", "accept": ["東京"] },
+        { "reading": "（にほん）", "accept": ["（日本）"] }
+      ],
+      "accept": ["東京（日本）"],
+      "require": "top1",
+      "note": "開きかっこは後ろの文節に、閉じかっこは前の文節に付けた。前提: `()` を全角の記号にする（契約 4.3。ABI 版 3 で追加）。"
+    },
+    {
+      "id": "BS-KIGOU-015",
+      "tier": "measured",
+      "tags": ["句読点・記号", "文節"],
+      "keys": "asa/hiru/yoru",
+      "reading": "あさ・ひる・よる",
+      "segments": [
+        { "reading": "あさ・", "accept": ["朝・"] },
+        { "reading": "ひる・", "accept": ["昼・"] },
+        { "reading": "よる", "accept": ["夜"] }
+      ],
+      "accept": ["朝・昼・夜"],
+      "require": "top1",
+      "note": "前提: `/` を全角の記号にする（契約 4.3。ABI 版 3 で追加）。"
+    },
+    {
+      "id": "BS-KIGOU-016",
+      "tier": "measured",
+      "tags": ["句読点・記号", "数字・助数詞", "短文"],
+      "keys": "10ji~12ji",
+      "reading": "10じ〜12じ",
+      "segments": [
+        { "reading": "10じ〜", "accept": ["10時〜"] },
+        { "reading": "12じ", "accept": ["12時"] }
+      ],
+      "accept": ["10時〜12時"],
+      "require": "top1",
+      "note": "前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。前提: `~` を全角の記号にする（契約 4.3。ABI 版 3 で追加）。"
+    },
+    {
+      "id": "BS-KIGOU-017",
+      "tier": "measured",
+      "tags": ["句読点・記号", "文節"],
+      "keys": "chuui:ashimotonikiwotsukeru",
+      "reading": "ちゅうい：あしもとにきをつける",
+      "segments": [
+        { "reading": "ちゅうい：", "accept": ["注意："] },
+        { "reading": "あしもとに", "accept": ["足元に", "足下に"] },
+        { "reading": "きを", "accept": ["気を"] },
+        { "reading": "つける", "accept": ["つける", "付ける"] }
+      ],
+      "accept": [
+        "注意：足元に気をつける",
+        "注意：足元に気を付ける",
+        "注意：足下に気をつける",
+        "注意：足下に気を付ける"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 足元に／足下に、つける／付ける。前提: `:` を全角の記号にする（契約 4.3。ABI 版 3 で追加）。"
+    },
+    {
+      "id": "BS-KIGOU-018",
+      "tier": "measured",
+      "tags": ["句読点・記号", "文節"],
+      "keys": "nazedesuka?riyuuwooshietekudasai.",
+      "reading": "なぜですか？りゆうをおしえてください。",
+      "segments": [
+        { "reading": "なぜですか？", "accept": ["なぜですか？", "何故ですか？"] },
+        { "reading": "りゆうを", "accept": ["理由を"] },
+        { "reading": "おしえてください。", "accept": ["教えてください。", "教えて下さい。"] }
+      ],
+      "accept": [
+        "なぜですか？理由を教えてください。",
+        "なぜですか？理由を教えて下さい。",
+        "何故ですか？理由を教えてください。",
+        "何故ですか？理由を教えて下さい。"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: なぜですか？／何故ですか？、教えてください。／教えて下さい。。前提: `?` を全角の記号にする（契約 4.3。ABI 版 3 で追加）。"
+    },
+    {
+      "id": "BS-KIGOU-019",
+      "tier": "measured",
+      "tags": ["句読点・記号", "数字・助数詞", "短文"],
+      "keys": "50%nokakuritsu",
+      "reading": "50%のかくりつ",
+      "segments": [
+        { "reading": "50%の", "accept": ["50%の"] },
+        { "reading": "かくりつ", "accept": ["確率"] }
+      ],
+      "accept": ["50%の確率"],
+      "require": "top1",
+      "note": "`%` は表にない記号で、打った文字のまま。前提: 数字は半角のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待も半角の数字。前提: 表にない ASCII 記号は打った文字のまま読みに入る（契約 4.3）。"
+    },
+    {
+      "id": "BS-KIGOU-020",
+      "tier": "measured",
+      "tags": ["句読点・記号", "短文"],
+      "keys": "yatta!goukakushita!",
+      "reading": "やった！ごうかくした！",
+      "segments": [
+        { "reading": "やった！", "accept": ["やった！"] },
+        { "reading": "ごうかくした！", "accept": ["合格した！"] }
+      ],
+      "accept": ["やった！合格した！"],
+      "require": "top1",
+      "note": "前提: `!` を全角の記号にする（契約 4.3。ABI 版 3 で追加）。"
+    },
+    {
+      "id": "BS-KIGOU-021",
+      "tier": "measured",
+      "tags": ["句読点・記号", "短文"],
+      "keys": "extu,hontou?",
+      "reading": "えっ、ほんとう？",
+      "segments": [
+        { "reading": "えっ、", "accept": ["えっ、"] },
+        { "reading": "ほんとう？", "accept": ["本当？"] }
+      ],
+      "accept": ["えっ、本当？"],
+      "require": "top1",
+      "note": "前提: `?` を全角の記号にする（契約 4.3。ABI 版 3 で追加）。"
+    }
+  ]
+}

@@ -1,0 +1,574 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-CHOUBUN-001",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "kinouhaamegafutteitanodeichinichijuuiedehonwoyondeimashita",
+      "reading": "きのうはあめがふっていたのでいちにちじゅういえでほんをよんでいました",
+      "segments": [
+        { "reading": "きのうは", "accept": ["昨日は"] },
+        { "reading": "あめが", "accept": ["雨が"] },
+        { "reading": "ふっていたので", "accept": ["降っていたので"] },
+        { "reading": "いちにちじゅう", "accept": ["一日中", "1日中"] },
+        { "reading": "いえで", "accept": ["家で"] },
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "よんでいました", "accept": ["読んでいました"] }
+      ],
+      "accept": ["昨日は雨が降っていたので一日中家で本を読んでいました", "昨日は雨が降っていたので1日中家で本を読んでいました"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 一日中／1日中。"
+    },
+    {
+      "id": "BS-CHOUBUN-002",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "raishuunokinnyoubimadenihoukokushowomatometebuchouniteishutsusuruyoteidesu",
+      "reading": "らいしゅうのきんようびまでにほうこくしょをまとめてぶちょうにていしゅつするよていです",
+      "segments": [
+        { "reading": "らいしゅうの", "accept": ["来週の"] },
+        { "reading": "きんようびまでに", "accept": ["金曜日までに"] },
+        { "reading": "ほうこくしょを", "accept": ["報告書を"] },
+        { "reading": "まとめて", "accept": ["まとめて"] },
+        { "reading": "ぶちょうに", "accept": ["部長に"] },
+        { "reading": "ていしゅつする", "accept": ["提出する"] },
+        { "reading": "よていです", "accept": ["予定です"] }
+      ],
+      "accept": ["来週の金曜日までに報告書をまとめて部長に提出する予定です"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-CHOUBUN-003",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "ekikaraaruitejuppunnnotokoroniatarashiitoshokangadekitasoudesu",
+      "reading": "えきからあるいてじゅっぷんのところにあたらしいとしょかんができたそうです",
+      "segments": [
+        { "reading": "えきから", "accept": ["駅から"] },
+        { "reading": "あるいて", "accept": ["歩いて"] },
+        { "reading": "じゅっぷんの", "accept": ["十分の", "10分の"] },
+        { "reading": "ところに", "accept": ["ところに", "所に"] },
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "としょかんが", "accept": ["図書館が"] },
+        { "reading": "できたそうです", "accept": ["できたそうです", "出来たそうです"] }
+      ],
+      "accept": [
+        "駅から歩いて十分のところに新しい図書館ができたそうです",
+        "駅から歩いて十分のところに新しい図書館が出来たそうです",
+        "駅から歩いて十分の所に新しい図書館ができたそうです",
+        "駅から歩いて十分の所に新しい図書館が出来たそうです",
+        "駅から歩いて10分のところに新しい図書館ができたそうです",
+        "駅から歩いて10分のところに新しい図書館が出来たそうです",
+        "駅から歩いて10分の所に新しい図書館ができたそうです",
+        "駅から歩いて10分の所に新しい図書館が出来たそうです"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 十分の／10分の、ところに／所に、できたそうです／出来たそうです。"
+    },
+    {
+      "id": "BS-CHOUBUN-004",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "atarashiishigotonihamadanareteimasengamainichisukoshizutsuoboeteimasu",
+      "reading": "あたらしいしごとにはまだなれていませんがまいにちすこしずつおぼえています",
+      "segments": [
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "しごとには", "accept": ["仕事には"] },
+        { "reading": "まだ", "accept": ["まだ"] },
+        { "reading": "なれていませんが", "accept": ["慣れていませんが"] },
+        { "reading": "まいにち", "accept": ["毎日"] },
+        { "reading": "すこしずつ", "accept": ["少しずつ"] },
+        { "reading": "おぼえています", "accept": ["覚えています"] }
+      ],
+      "accept": ["新しい仕事にはまだ慣れていませんが毎日少しずつ覚えています"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-CHOUBUN-005",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "kodomonokorohanatsuyasumininarutosofunoieniasobiniitteimashita",
+      "reading": "こどものころはなつやすみになるとそふのいえにあそびにいっていました",
+      "segments": [
+        { "reading": "こどもの", "accept": ["子供の", "子どもの"] },
+        { "reading": "ころは", "accept": ["頃は", "ころは"] },
+        { "reading": "なつやすみに", "accept": ["夏休みに"] },
+        { "reading": "なると", "accept": ["なると"] },
+        { "reading": "そふの", "accept": ["祖父の"] },
+        { "reading": "いえに", "accept": ["家に"] },
+        { "reading": "あそびに", "accept": ["遊びに"] },
+        { "reading": "いっていました", "accept": ["行っていました"] }
+      ],
+      "accept": [
+        "子供の頃は夏休みになると祖父の家に遊びに行っていました",
+        "子供のころは夏休みになると祖父の家に遊びに行っていました",
+        "子どもの頃は夏休みになると祖父の家に遊びに行っていました",
+        "子どものころは夏休みになると祖父の家に遊びに行っていました"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 子供の／子どもの、頃は／ころは。"
+    },
+    {
+      "id": "BS-CHOUBUN-006",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "kaiginoshiryouwojunbisurutamenikinouhaosokumadekaishaninokotteimashita",
+      "reading": "かいぎのしりょうをじゅんびするためにきのうはおそくまでかいしゃにのこっていました",
+      "segments": [
+        { "reading": "かいぎの", "accept": ["会議の"] },
+        { "reading": "しりょうを", "accept": ["資料を"] },
+        { "reading": "じゅんびする", "accept": ["準備する"] },
+        { "reading": "ために", "accept": ["ために", "為に"] },
+        { "reading": "きのうは", "accept": ["昨日は"] },
+        { "reading": "おそくまで", "accept": ["遅くまで"] },
+        { "reading": "かいしゃに", "accept": ["会社に"] },
+        { "reading": "のこっていました", "accept": ["残っていました"] }
+      ],
+      "accept": ["会議の資料を準備するために昨日は遅くまで会社に残っていました", "会議の資料を準備する為に昨日は遅くまで会社に残っていました"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ために／為に。"
+    },
+    {
+      "id": "BS-CHOUBUN-007",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "konohonhanaiyougamuzukashiinodesaigomadeyomunonijikangakakarisoudesu",
+      "reading": "このほんはないようがむずかしいのでさいごまでよむのにじかんがかかりそうです",
+      "segments": [
+        { "reading": "この", "accept": ["この"] },
+        { "reading": "ほんは", "accept": ["本は"] },
+        { "reading": "ないようが", "accept": ["内容が"] },
+        { "reading": "むずかしいので", "accept": ["難しいので"] },
+        { "reading": "さいごまで", "accept": ["最後まで"] },
+        { "reading": "よむのに", "accept": ["読むのに"] },
+        { "reading": "じかんが", "accept": ["時間が"] },
+        { "reading": "かかりそうです", "accept": ["かかりそうです", "掛かりそうです"] }
+      ],
+      "accept": ["この本は内容が難しいので最後まで読むのに時間がかかりそうです", "この本は内容が難しいので最後まで読むのに時間が掛かりそうです"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: かかりそうです／掛かりそうです。"
+    },
+    {
+      "id": "BS-CHOUBUN-008",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "kesahadenshagaokuretatameyakusokunojikannnimaniaimasendeshita",
+      "reading": "けさはでんしゃがおくれたためやくそくのじかんにまにあいませんでした",
+      "segments": [
+        { "reading": "けさは", "accept": ["今朝は"] },
+        { "reading": "でんしゃが", "accept": ["電車が"] },
+        { "reading": "おくれた", "accept": ["遅れた"] },
+        { "reading": "ため", "accept": ["ため", "為"] },
+        { "reading": "やくそくの", "accept": ["約束の"] },
+        { "reading": "じかんに", "accept": ["時間に"] },
+        { "reading": "まにあいませんでした", "accept": ["間に合いませんでした"] }
+      ],
+      "accept": ["今朝は電車が遅れたため約束の時間に間に合いませんでした", "今朝は電車が遅れた為約束の時間に間に合いませんでした"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ため／為。"
+    },
+    {
+      "id": "BS-CHOUBUN-009",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "shuumatsunitomodachitochikakunoyamaninoborukeikakuwotateteimasu",
+      "reading": "しゅうまつにともだちとちかくのやまにのぼるけいかくをたてています",
+      "segments": [
+        { "reading": "しゅうまつに", "accept": ["週末に"] },
+        { "reading": "ともだちと", "accept": ["友達と", "友だちと"] },
+        { "reading": "ちかくの", "accept": ["近くの"] },
+        { "reading": "やまに", "accept": ["山に"] },
+        { "reading": "のぼる", "accept": ["登る"] },
+        { "reading": "けいかくを", "accept": ["計画を"] },
+        { "reading": "たてています", "accept": ["立てています"] }
+      ],
+      "accept": ["週末に友達と近くの山に登る計画を立てています", "週末に友だちと近くの山に登る計画を立てています"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 友達と／友だちと。"
+    },
+    {
+      "id": "BS-CHOUBUN-010",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "nihonnnonatsuhashitsudogatakakutemushiatsuihigatsudukimasu",
+      "reading": "にほんのなつはしつどがたかくてむしあついひがつづきます",
+      "segments": [
+        { "reading": "にほんの", "accept": ["日本の"] },
+        { "reading": "なつは", "accept": ["夏は"] },
+        { "reading": "しつどが", "accept": ["湿度が"] },
+        { "reading": "たかくて", "accept": ["高くて"] },
+        { "reading": "むしあつい", "accept": ["蒸し暑い"] },
+        { "reading": "ひが", "accept": ["日が"] },
+        { "reading": "つづきます", "accept": ["続きます"] }
+      ],
+      "accept": ["日本の夏は湿度が高くて蒸し暑い日が続きます"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-CHOUBUN-011",
+      "tier": "measured",
+      "tags": ["カタカナ語", "長文"],
+      "keys": "atarashiipasokonwokattanodefuruihouhaotoutoniagerukotonishimashita",
+      "reading": "あたらしいぱそこんをかったのでふるいほうはおとうとにあげることにしました",
+      "segments": [
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "ぱそこんを", "accept": ["パソコンを"] },
+        { "reading": "かったので", "accept": ["買ったので"] },
+        { "reading": "ふるい", "accept": ["古い"] },
+        { "reading": "ほうは", "accept": ["方は", "ほうは"] },
+        { "reading": "おとうとに", "accept": ["弟に"] },
+        { "reading": "あげる", "accept": ["あげる"] },
+        { "reading": "ことに", "accept": ["ことに", "事に"] },
+        { "reading": "しました", "accept": ["しました"] }
+      ],
+      "accept": [
+        "新しいパソコンを買ったので古い方は弟にあげることにしました",
+        "新しいパソコンを買ったので古い方は弟にあげる事にしました",
+        "新しいパソコンを買ったので古いほうは弟にあげることにしました",
+        "新しいパソコンを買ったので古いほうは弟にあげる事にしました"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 方は／ほうは、ことに／事に。"
+    },
+    {
+      "id": "BS-CHOUBUN-012",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "kazewohiiteshimattanodekyouhashigotowoyasundebyouinnniikimasu",
+      "reading": "かぜをひいてしまったのできょうはしごとをやすんでびょういんにいきます",
+      "segments": [
+        { "reading": "かぜを", "accept": ["風邪を"] },
+        { "reading": "ひいてしまったので", "accept": ["引いてしまったので", "ひいてしまったので"] },
+        { "reading": "きょうは", "accept": ["今日は"] },
+        { "reading": "しごとを", "accept": ["仕事を"] },
+        { "reading": "やすんで", "accept": ["休んで"] },
+        { "reading": "びょういんに", "accept": ["病院に"] },
+        { "reading": "いきます", "accept": ["行きます"] }
+      ],
+      "accept": ["風邪を引いてしまったので今日は仕事を休んで病院に行きます", "風邪をひいてしまったので今日は仕事を休んで病院に行きます"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 引いてしまったので／ひいてしまったので。"
+    },
+    {
+      "id": "BS-CHOUBUN-013",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "konomondainitsuiteharaishuunokaigidemouichidominnnadehanashiaimashou",
+      "reading": "このもんだいについてはらいしゅうのかいぎでもういちどみんなではなしあいましょう",
+      "segments": [
+        { "reading": "この", "accept": ["この"] },
+        { "reading": "もんだいについては", "accept": ["問題については"] },
+        { "reading": "らいしゅうの", "accept": ["来週の"] },
+        { "reading": "かいぎで", "accept": ["会議で"] },
+        { "reading": "もういちど", "accept": ["もう一度"] },
+        { "reading": "みんなで", "accept": ["みんなで", "皆で"] },
+        { "reading": "はなしあいましょう", "accept": ["話し合いましょう"] }
+      ],
+      "accept": ["この問題については来週の会議でもう一度みんなで話し合いましょう", "この問題については来週の会議でもう一度皆で話し合いましょう"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: みんなで／皆で。「問題に｜ついては」「もう｜一度」と分ける区切りもありうる。"
+    },
+    {
+      "id": "BS-CHOUBUN-014",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "oosakanishucchoushitatokinifuruiyuujintohisashiburiniaimashita",
+      "reading": "おおさかにしゅっちょうしたときにふるいゆうじんとひさしぶりにあいました",
+      "segments": [
+        { "reading": "おおさかに", "accept": ["大阪に"] },
+        { "reading": "しゅっちょうした", "accept": ["出張した"] },
+        { "reading": "ときに", "accept": ["ときに", "時に"] },
+        { "reading": "ふるい", "accept": ["古い"] },
+        { "reading": "ゆうじんと", "accept": ["友人と"] },
+        { "reading": "ひさしぶりに", "accept": ["久しぶりに", "久し振りに"] },
+        { "reading": "あいました", "accept": ["会いました"] }
+      ],
+      "accept": [
+        "大阪に出張したときに古い友人と久しぶりに会いました",
+        "大阪に出張したときに古い友人と久し振りに会いました",
+        "大阪に出張した時に古い友人と久しぶりに会いました",
+        "大阪に出張した時に古い友人と久し振りに会いました"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ときに／時に、久しぶりに／久し振りに。"
+    },
+    {
+      "id": "BS-CHOUBUN-015",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節", "長文"],
+      "keys": "maiasarokujiniokiteekimadehashirunoganikkaninatteimasu",
+      "reading": "まいあさろくじにおきてえきまではしるのがにっかになっています",
+      "segments": [
+        { "reading": "まいあさ", "accept": ["毎朝"] },
+        { "reading": "ろくじに", "accept": ["六時に", "6時に"] },
+        { "reading": "おきて", "accept": ["起きて"] },
+        { "reading": "えきまで", "accept": ["駅まで"] },
+        { "reading": "はしるのが", "accept": ["走るのが"] },
+        { "reading": "にっかに", "accept": ["日課に"] },
+        { "reading": "なっています", "accept": ["なっています"] }
+      ],
+      "accept": ["毎朝六時に起きて駅まで走るのが日課になっています", "毎朝6時に起きて駅まで走るのが日課になっています"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 六時に／6時に。"
+    },
+    {
+      "id": "BS-CHOUBUN-016",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "ryokounoyoteiwotaterumaenimazuyosanwokimenakerebanarimasen",
+      "reading": "りょこうのよていをたてるまえにまずよさんをきめなければなりません",
+      "segments": [
+        { "reading": "りょこうの", "accept": ["旅行の"] },
+        { "reading": "よていを", "accept": ["予定を"] },
+        { "reading": "たてる", "accept": ["立てる"] },
+        { "reading": "まえに", "accept": ["前に"] },
+        { "reading": "まず", "accept": ["まず"] },
+        { "reading": "よさんを", "accept": ["予算を"] },
+        { "reading": "きめなければ", "accept": ["決めなければ"] },
+        { "reading": "なりません", "accept": ["なりません"] }
+      ],
+      "accept": ["旅行の予定を立てる前にまず予算を決めなければなりません"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-CHOUBUN-017",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節", "長文"],
+      "keys": "toukyoukarakyoutomadehashinkansendenijikannamarikakarimasugamadokaranokeshikigakireidesu",
+      "reading": "とうきょうからきょうとまではしんかんせんでにじかんあまりかかりますがまどからのけしきがきれいです",
+      "segments": [
+        { "reading": "とうきょうから", "accept": ["東京から"] },
+        { "reading": "きょうとまでは", "accept": ["京都までは"] },
+        { "reading": "しんかんせんで", "accept": ["新幹線で"] },
+        { "reading": "にじかんあまり", "accept": ["二時間あまり", "2時間あまり", "二時間余り", "2時間余り"] },
+        { "reading": "かかりますが", "accept": ["かかりますが", "掛かりますが"] },
+        { "reading": "まどからの", "accept": ["窓からの"] },
+        { "reading": "けしきが", "accept": ["景色が"] },
+        { "reading": "きれいです", "accept": ["きれいです", "綺麗です"] }
+      ],
+      "accept": [
+        "東京から京都までは新幹線で二時間あまりかかりますが窓からの景色がきれいです",
+        "東京から京都までは新幹線で二時間あまりかかりますが窓からの景色が綺麗です",
+        "東京から京都までは新幹線で二時間あまり掛かりますが窓からの景色がきれいです",
+        "東京から京都までは新幹線で二時間あまり掛かりますが窓からの景色が綺麗です",
+        "東京から京都までは新幹線で2時間あまりかかりますが窓からの景色がきれいです",
+        "東京から京都までは新幹線で2時間あまりかかりますが窓からの景色が綺麗です",
+        "東京から京都までは新幹線で2時間あまり掛かりますが窓からの景色がきれいです",
+        "東京から京都までは新幹線で2時間あまり掛かりますが窓からの景色が綺麗です",
+        "東京から京都までは新幹線で二時間余りかかりますが窓からの景色がきれいです",
+        "東京から京都までは新幹線で二時間余りかかりますが窓からの景色が綺麗です",
+        "東京から京都までは新幹線で二時間余り掛かりますが窓からの景色がきれいです",
+        "東京から京都までは新幹線で二時間余り掛かりますが窓からの景色が綺麗です",
+        "東京から京都までは新幹線で2時間余りかかりますが窓からの景色がきれいです",
+        "東京から京都までは新幹線で2時間余りかかりますが窓からの景色が綺麗です",
+        "東京から京都までは新幹線で2時間余り掛かりますが窓からの景色がきれいです",
+        "東京から京都までは新幹線で2時間余り掛かりますが窓からの景色が綺麗です"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 二時間あまり／2時間あまり／二時間余り／2時間余り、かかりますが／掛かりますが、きれいです／綺麗です。"
+    },
+    {
+      "id": "BS-CHOUBUN-018",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "hokkaidounofuyuhasamusagakibishikuyukimotakusanfurimasu",
+      "reading": "ほっかいどうのふゆはさむさがきびしくゆきもたくさんふります",
+      "segments": [
+        { "reading": "ほっかいどうの", "accept": ["北海道の"] },
+        { "reading": "ふゆは", "accept": ["冬は"] },
+        { "reading": "さむさが", "accept": ["寒さが"] },
+        { "reading": "きびしく", "accept": ["厳しく"] },
+        { "reading": "ゆきも", "accept": ["雪も"] },
+        { "reading": "たくさん", "accept": ["たくさん", "沢山"] },
+        { "reading": "ふります", "accept": ["降ります"] }
+      ],
+      "accept": ["北海道の冬は寒さが厳しく雪もたくさん降ります", "北海道の冬は寒さが厳しく雪も沢山降ります"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: たくさん／沢山。"
+    },
+    {
+      "id": "BS-CHOUBUN-019",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "karegaittakotogahontoukadoukatashikameruhitsuyougaarimasu",
+      "reading": "かれがいったことがほんとうかどうかたしかめるひつようがあります",
+      "segments": [
+        { "reading": "かれが", "accept": ["彼が"] },
+        { "reading": "いった", "accept": ["言った"] },
+        { "reading": "ことが", "accept": ["ことが", "事が"] },
+        { "reading": "ほんとうか", "accept": ["本当か"] },
+        { "reading": "どうか", "accept": ["どうか"] },
+        { "reading": "たしかめる", "accept": ["確かめる"] },
+        { "reading": "ひつようが", "accept": ["必要が"] },
+        { "reading": "あります", "accept": ["あります"] }
+      ],
+      "accept": ["彼が言ったことが本当かどうか確かめる必要があります", "彼が言った事が本当かどうか確かめる必要があります"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: ことが／事が。"
+    },
+    {
+      "id": "BS-CHOUBUN-020",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "moshiwakaranaikotogaarebaitsudemoenryonakukiitekudasai",
+      "reading": "もしわからないことがあればいつでもえんりょなくきいてください",
+      "segments": [
+        { "reading": "もし", "accept": ["もし"] },
+        { "reading": "わからない", "accept": ["分からない", "わからない"] },
+        { "reading": "ことが", "accept": ["ことが", "事が"] },
+        { "reading": "あれば", "accept": ["あれば"] },
+        { "reading": "いつでも", "accept": ["いつでも"] },
+        { "reading": "えんりょなく", "accept": ["遠慮なく"] },
+        { "reading": "きいてください", "accept": ["聞いてください", "聞いて下さい"] }
+      ],
+      "accept": [
+        "もし分からないことがあればいつでも遠慮なく聞いてください",
+        "もし分からないことがあればいつでも遠慮なく聞いて下さい",
+        "もし分からない事があればいつでも遠慮なく聞いてください",
+        "もし分からない事があればいつでも遠慮なく聞いて下さい",
+        "もしわからないことがあればいつでも遠慮なく聞いてください",
+        "もしわからないことがあればいつでも遠慮なく聞いて下さい",
+        "もしわからない事があればいつでも遠慮なく聞いてください",
+        "もしわからない事があればいつでも遠慮なく聞いて下さい"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 分からない／わからない、ことが／事が、聞いてください／聞いて下さい。"
+    },
+    {
+      "id": "BS-CHOUBUN-021",
+      "tier": "measured",
+      "tags": ["数字・助数詞", "文節", "長文"],
+      "keys": "ashitanoasahachijiniekinokaisatsuguchidemachiawasewoshimashou",
+      "reading": "あしたのあさはちじにえきのかいさつぐちでまちあわせをしましょう",
+      "segments": [
+        { "reading": "あしたの", "accept": ["明日の"] },
+        { "reading": "あさ", "accept": ["朝"] },
+        { "reading": "はちじに", "accept": ["八時に", "8時に"] },
+        { "reading": "えきの", "accept": ["駅の"] },
+        { "reading": "かいさつぐちで", "accept": ["改札口で"] },
+        { "reading": "まちあわせを", "accept": ["待ち合わせを", "待ち合せを", "待合せを"] },
+        { "reading": "しましょう", "accept": ["しましょう"] }
+      ],
+      "accept": [
+        "明日の朝八時に駅の改札口で待ち合わせをしましょう",
+        "明日の朝八時に駅の改札口で待ち合せをしましょう",
+        "明日の朝八時に駅の改札口で待合せをしましょう",
+        "明日の朝8時に駅の改札口で待ち合わせをしましょう",
+        "明日の朝8時に駅の改札口で待ち合せをしましょう",
+        "明日の朝8時に駅の改札口で待合せをしましょう"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 八時に／8時に、待ち合わせを／待ち合せを／待合せを。"
+    },
+    {
+      "id": "BS-CHOUBUN-022",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "sengetsuhajimetabakarinoatarashiishumigadandantanoshikunattekimashita",
+      "reading": "せんげつはじめたばかりのあたらしいしゅみがだんだんたのしくなってきました",
+      "segments": [
+        { "reading": "せんげつ", "accept": ["先月"] },
+        { "reading": "はじめたばかりの", "accept": ["始めたばかりの"] },
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "しゅみが", "accept": ["趣味が"] },
+        { "reading": "だんだん", "accept": ["だんだん", "段々"] },
+        { "reading": "たのしく", "accept": ["楽しく"] },
+        { "reading": "なってきました", "accept": ["なってきました", "なって来ました"] }
+      ],
+      "accept": [
+        "先月始めたばかりの新しい趣味がだんだん楽しくなってきました",
+        "先月始めたばかりの新しい趣味がだんだん楽しくなって来ました",
+        "先月始めたばかりの新しい趣味が段々楽しくなってきました",
+        "先月始めたばかりの新しい趣味が段々楽しくなって来ました"
+      ],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: だんだん／段々、なってきました／なって来ました。"
+    },
+    {
+      "id": "BS-CHOUBUN-023",
+      "tier": "measured",
+      "tags": ["長文"],
+      "keys": "chichihamaishuunichiyoubinichikakunokawadetsuriwosurunowotanoshiminishiteimasu",
+      "reading": "ちちはまいしゅうにちようびにちかくのかわでつりをするのをたのしみにしています",
+      "segments": [
+        { "reading": "ちちは", "accept": ["父は"] },
+        { "reading": "まいしゅう", "accept": ["毎週"] },
+        { "reading": "にちようびに", "accept": ["日曜日に"] },
+        { "reading": "ちかくの", "accept": ["近くの"] },
+        { "reading": "かわで", "accept": ["川で"] },
+        { "reading": "つりを", "accept": ["釣りを"] },
+        { "reading": "するのを", "accept": ["するのを"] },
+        { "reading": "たのしみに", "accept": ["楽しみに"] },
+        { "reading": "しています", "accept": ["しています"] }
+      ],
+      "accept": ["父は毎週日曜日に近くの川で釣りをするのを楽しみにしています"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-CHOUBUN-024",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "toshokandekaritahonwoyomiowattanodeashitakaeshiniikutsumoridesu",
+      "reading": "としょかんでかりたほんをよみおわったのであしたかえしにいくつもりです",
+      "segments": [
+        { "reading": "としょかんで", "accept": ["図書館で"] },
+        { "reading": "かりた", "accept": ["借りた"] },
+        { "reading": "ほんを", "accept": ["本を"] },
+        { "reading": "よみおわったので", "accept": ["読み終わったので"] },
+        { "reading": "あした", "accept": ["明日"] },
+        { "reading": "かえしに", "accept": ["返しに"] },
+        { "reading": "いく", "accept": ["行く"] },
+        { "reading": "つもりです", "accept": ["つもりです"] }
+      ],
+      "accept": ["図書館で借りた本を読み終わったので明日返しに行くつもりです"],
+      "require": "top1",
+      "note": ""
+    },
+    {
+      "id": "BS-CHOUBUN-025",
+      "tier": "measured",
+      "tags": ["カタカナ語", "文節", "長文"],
+      "keys": "amegayandarakouenmadesanponiittekaerinipanwokaimashou",
+      "reading": "あめがやんだらこうえんまでさんぽにいってかえりにぱんをかいましょう",
+      "segments": [
+        { "reading": "あめが", "accept": ["雨が"] },
+        { "reading": "やんだら", "accept": ["止んだら", "やんだら"] },
+        { "reading": "こうえんまで", "accept": ["公園まで"] },
+        { "reading": "さんぽに", "accept": ["散歩に"] },
+        { "reading": "いって", "accept": ["行って"] },
+        { "reading": "かえりに", "accept": ["帰りに"] },
+        { "reading": "ぱんを", "accept": ["パンを"] },
+        { "reading": "かいましょう", "accept": ["買いましょう"] }
+      ],
+      "accept": ["雨が止んだら公園まで散歩に行って帰りにパンを買いましょう", "雨がやんだら公園まで散歩に行って帰りにパンを買いましょう"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 止んだら／やんだら。"
+    },
+    {
+      "id": "BS-CHOUBUN-026",
+      "tier": "measured",
+      "tags": ["文節", "長文"],
+      "keys": "kyonennnoakinikazokudekyoutowootozuretefuruimachinamiwoarukimashita",
+      "reading": "きょねんのあきにかぞくできょうとをおとずれてふるいまちなみをあるきました",
+      "segments": [
+        { "reading": "きょねんの", "accept": ["去年の"] },
+        { "reading": "あきに", "accept": ["秋に"] },
+        { "reading": "かぞくで", "accept": ["家族で"] },
+        { "reading": "きょうとを", "accept": ["京都を"] },
+        { "reading": "おとずれて", "accept": ["訪れて"] },
+        { "reading": "ふるい", "accept": ["古い"] },
+        { "reading": "まちなみを", "accept": ["町並みを", "街並みを"] },
+        { "reading": "あるきました", "accept": ["歩きました"] }
+      ],
+      "accept": ["去年の秋に家族で京都を訪れて古い町並みを歩きました", "去年の秋に家族で京都を訪れて古い街並みを歩きました"],
+      "require": "top1",
+      "note": "どれも普通の表記として受け入れる: 町並みを／街並みを。"
+    }
+  ]
+}

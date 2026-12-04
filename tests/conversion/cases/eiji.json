@@ -1,0 +1,248 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "BS-EIJI-001",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "PDF",
+      "reading": "PDF",
+      "segments": [
+        { "reading": "PDF", "accept": ["PDF"] }
+      ],
+      "accept": ["PDF"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-002",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "URL",
+      "reading": "URL",
+      "segments": [
+        { "reading": "URL", "accept": ["URL"] }
+      ],
+      "accept": ["URL"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-003",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "README.md",
+      "reading": "README.md",
+      "segments": [
+        { "reading": "README.md", "accept": ["README.md"] }
+      ],
+      "accept": ["README.md"],
+      "require": "top1",
+      "note": "`.` が「。」にならないこと。前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-004",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "E-mail",
+      "reading": "E-mail",
+      "segments": [
+        { "reading": "E-mail", "accept": ["E-mail"] }
+      ],
+      "accept": ["E-mail"],
+      "require": "top1",
+      "note": "`-` が「ー」にならないこと。前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-005",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "OK",
+      "reading": "OK",
+      "segments": [
+        { "reading": "OK", "accept": ["OK"] }
+      ],
+      "accept": ["OK"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-006",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "Hello",
+      "reading": "Hello",
+      "segments": [
+        { "reading": "Hello", "accept": ["Hello"] }
+      ],
+      "accept": ["Hello"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-007",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "Tokyo",
+      "reading": "Tokyo",
+      "segments": [
+        { "reading": "Tokyo", "accept": ["Tokyo"] }
+      ],
+      "accept": ["Tokyo"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-008",
+      "tier": "measured",
+      "tags": ["英字混在", "数字・助数詞", "短文"],
+      "keys": "A4",
+      "reading": "A4",
+      "segments": [
+        { "reading": "A4", "accept": ["A4"] }
+      ],
+      "accept": ["A4"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-009",
+      "tier": "measured",
+      "tags": ["英字混在", "数字・助数詞", "短文"],
+      "keys": "No.1",
+      "reading": "No.1",
+      "segments": [
+        { "reading": "No.1", "accept": ["No.1"] }
+      ],
+      "accept": ["No.1"],
+      "require": "top1",
+      "note": "`.` が「。」にならず、数字もそのまま残ること。前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-010",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "Q&A",
+      "reading": "Q&A",
+      "segments": [
+        { "reading": "Q&A", "accept": ["Q&A"] }
+      ],
+      "accept": ["Q&A"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-011",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "korehaPDF",
+      "reading": "これはPDF",
+      "segments": [
+        { "reading": "これは", "accept": ["これは"] },
+        { "reading": "PDF", "accept": ["PDF"] }
+      ],
+      "accept": ["これはPDF"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-012",
+      "tier": "measured",
+      "tags": ["活用", "英字混在", "形容詞", "短文"],
+      "keys": "atarashiiOS",
+      "reading": "あたらしいOS",
+      "segments": [
+        { "reading": "あたらしい", "accept": ["新しい"] },
+        { "reading": "OS", "accept": ["OS"] }
+      ],
+      "accept": ["新しいOS"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-013",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "keishikihaCSV",
+      "reading": "けいしきはCSV",
+      "segments": [
+        { "reading": "けいしきは", "accept": ["形式は"] },
+        { "reading": "CSV", "accept": ["CSV"] }
+      ],
+      "accept": ["形式はCSV"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-014",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "hozonsakihaUSB",
+      "reading": "ほぞんさきはUSB",
+      "segments": [
+        { "reading": "ほぞんさきは", "accept": ["保存先は"] },
+        { "reading": "USB", "accept": ["USB"] }
+      ],
+      "accept": ["保存先はUSB"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-015",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "saishinnnoAI",
+      "reading": "さいしんのAI",
+      "segments": [
+        { "reading": "さいしんの", "accept": ["最新の"] },
+        { "reading": "AI", "accept": ["AI"] }
+      ],
+      "accept": ["最新のAI"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-016",
+      "tier": "measured",
+      "tags": ["英字混在", "文節"],
+      "keys": "tsuginokaigihaWeb",
+      "reading": "つぎのかいぎはWeb",
+      "segments": [
+        { "reading": "つぎの", "accept": ["次の"] },
+        { "reading": "かいぎは", "accept": ["会議は"] },
+        { "reading": "Web", "accept": ["Web"] }
+      ],
+      "accept": ["次の会議はWeb"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-017",
+      "tier": "measured",
+      "tags": ["英字混在", "短文"],
+      "keys": "henjihaOK",
+      "reading": "へんじはOK",
+      "segments": [
+        { "reading": "へんじは", "accept": ["返事は"] },
+        { "reading": "OK", "accept": ["OK"] }
+      ],
+      "accept": ["返事はOK"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    },
+    {
+      "id": "BS-EIJI-018",
+      "tier": "measured",
+      "tags": ["英字混在", "数字・助数詞", "短文"],
+      "keys": "youshihaA4",
+      "reading": "ようしはA4",
+      "segments": [
+        { "reading": "ようしは", "accept": ["用紙は"] },
+        { "reading": "A4", "accept": ["A4"] }
+      ],
+      "accept": ["用紙はA4"],
+      "require": "top1",
+      "note": "前提: 大文字を打った後は、その入力の残りが打った文字のまま読みに入る（契約 4.3。ABI 版 3 で追加）。期待は打ったままの表記。"
+    }
+  ]
+}

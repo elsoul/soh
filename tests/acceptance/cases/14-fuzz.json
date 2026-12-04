@@ -1,0 +1,170 @@
+{
+  "schema": 2,
+  "suite": "fuzz",
+  "title": "決定的な擬似乱数のキー列（常時検査のみ）",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面に由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 3 の契約）と include/soh_core.h から、製品コードを読まずに導出した。期待値は作成者が決め、JSON への書き出しにだけ補助スクリプトを使った。この JSON が正本である。",
+  "created": "2026-11-29",
+  "context": "なし。入力開始前の文脈、学習状態、作業範囲を使わない条件（文脈なし）。エンジンは soh_engine_new（組み込みの人工辞書）。",
+  "notes": "擬似乱数は実行器内の SplitMix64。種と、コアが返す状態・候補数が同じなら同じ列になる（次の操作の選び方が、返った状態と候補数に依存するため）。実入力に由来するデータは使わない。",
+  "cases": [
+    {
+      "id": "FUZZ-KEYS-1",
+      "purpose": "決定的な擬似乱数のキー列（keys、種 20261129、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "全種別のキー、Shift 付き、Control の表のキー、修飾付き、数字、記号、大文字、commit、cancel、snapshot、有効な選択と番号での選択、古い選択、入力モードの切替、再変換を混ぜる。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 20261129, "count": 3000, "profile": "keys"}
+      ]
+    },
+    {
+      "id": "FUZZ-KEYS-2",
+      "purpose": "決定的な擬似乱数のキー列（keys、種 104729、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "全種別のキー、Shift 付き、Control の表のキー、修飾付き、数字、記号、大文字、commit、cancel、snapshot、有効な選択と番号での選択、古い選択、入力モードの切替、再変換を混ぜる。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 104729, "count": 3000, "profile": "keys"}
+      ]
+    },
+    {
+      "id": "FUZZ-KEYS-3",
+      "purpose": "決定的な擬似乱数のキー列（keys、種 7919、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "全種別のキー、Shift 付き、Control の表のキー、修飾付き、数字、記号、大文字、commit、cancel、snapshot、有効な選択と番号での選択、古い選択、入力モードの切替、再変換を混ぜる。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 7919, "count": 3000, "profile": "keys"}
+      ]
+    },
+    {
+      "id": "FUZZ-KEYS-4",
+      "purpose": "決定的な擬似乱数のキー列（keys、種 65537、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "全種別のキー、Shift 付き、Control の表のキー、修飾付き、数字、記号、大文字、commit、cancel、snapshot、有効な選択と番号での選択、古い選択、入力モードの切替、再変換を混ぜる。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 65537, "count": 3000, "profile": "keys"}
+      ]
+    },
+    {
+      "id": "FUZZ-TYPING-1",
+      "purpose": "決定的な擬似乱数のキー列（typing、種 3、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "契約が保証する綴りを音節ごとに打ち、打ち終えるたびに、未確定文字列が打鍵から決まる文字列と一致することを確かめる（検査 M01）。変換、確定、読みへ戻る操作を混ぜる。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 3, "count": 3000, "profile": "typing"}
+      ]
+    },
+    {
+      "id": "FUZZ-TYPING-2",
+      "purpose": "決定的な擬似乱数のキー列（typing、種 1009、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "契約が保証する綴りを音節ごとに打ち、打ち終えるたびに、未確定文字列が打鍵から決まる文字列と一致することを確かめる（検査 M01）。変換、確定、読みへ戻る操作を混ぜる。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 1009, "count": 3000, "profile": "typing"}
+      ]
+    },
+    {
+      "id": "FUZZ-TYPING-3",
+      "purpose": "決定的な擬似乱数のキー列（typing、種 271828、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "契約が保証する綴りを音節ごとに打ち、打ち終えるたびに、未確定文字列が打鍵から決まる文字列と一致することを確かめる（検査 M01）。変換、確定、読みへ戻る操作を混ぜる。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 271828, "count": 3000, "profile": "typing"}
+      ]
+    },
+    {
+      "id": "FUZZ-EDITING-1",
+      "purpose": "決定的な擬似乱数のキー列（editing、種 11、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "未確定文字列の中でキャレットの移動、Backspace、前方削除、Control の編集キー、文字の挿入を混ぜる（検査 T02、T15〜T17）。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 11, "count": 3000, "profile": "editing"}
+      ]
+    },
+    {
+      "id": "FUZZ-EDITING-2",
+      "purpose": "決定的な擬似乱数のキー列（editing、種 4099、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "未確定文字列の中でキャレットの移動、Backspace、前方削除、Control の編集キー、文字の挿入を混ぜる（検査 T02、T15〜T17）。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 4099, "count": 3000, "profile": "editing"}
+      ]
+    },
+    {
+      "id": "FUZZ-EDITING-3",
+      "purpose": "決定的な擬似乱数のキー列（editing、種 314159、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "未確定文字列の中でキャレットの移動、Backspace、前方削除、Control の編集キー、文字の挿入を混ぜる（検査 T02、T15〜T17）。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 314159, "count": 3000, "profile": "editing"}
+      ]
+    },
+    {
+      "id": "FUZZ-SEGMENTS-1",
+      "purpose": "決定的な擬似乱数のキー列（segments、種 5、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "契約 4.4 の文や音節の列を変換し、注目の移動、候補の移動、伸縮、文字種の切替、選択、番号での選択、再変換を混ぜる（検査 T19〜T23、S、C）。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 5, "count": 3000, "profile": "segments"}
+      ]
+    },
+    {
+      "id": "FUZZ-SEGMENTS-2",
+      "purpose": "決定的な擬似乱数のキー列（segments、種 2053、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "契約 4.4 の文や音節の列を変換し、注目の移動、候補の移動、伸縮、文字種の切替、選択、番号での選択、再変換を混ぜる（検査 T19〜T23、S、C）。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 2053, "count": 3000, "profile": "segments"}
+      ]
+    },
+    {
+      "id": "FUZZ-SEGMENTS-3",
+      "purpose": "決定的な擬似乱数のキー列（segments、種 161803、3000 イベント）で、すべての応答が常時検査を満たす",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse"],
+      "basis": "robustness",
+      "note": "契約 4.4 の文や音節の列を変換し、注目の移動、候補の移動、伸縮、文字種の切替、選択、番号での選択、再変換を混ぜる（検査 T19〜T23、S、C）。個別の期待値は置かず、実行器の常時検査だけで判定する。",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "seed": 161803, "count": 3000, "profile": "segments"}
+      ]
+    },
+    {
+      "id": "FUZZ-TWO-SESSIONS",
+      "purpose": "二つのセッションで別々の擬似乱数のキー列を続けて流しても、互いに影響しない",
+      "contract": ["4.1 状態遷移の表", "4.2 候補", "4.3 ローマ字かな、数字、記号、英字", "4.5 文節", "4.6 入力モード", "4.7 再変換", "5 文字列、範囲", "6 エラー", "include/soh_core.h SohResponse", "3 セッションの寿命"],
+      "basis": "robustness",
+      "timeout_s": 300,
+      "steps": [
+        {"op": "fuzz", "session": "A", "seed": 42, "count": 1500, "profile": "keys"},
+        {"op": "fuzz", "session": "B", "seed": 43, "count": 1500, "profile": "segments"},
+        {"op": "fuzz", "session": "A", "seed": 44, "count": 1500, "profile": "typing"},
+        {"op": "snapshot", "session": "B", "expect": {"state": "IDLE"}}
+      ],
+      "final": {"A": {"state": "IDLE"}, "B": {"state": "IDLE"}}
+    }
+  ]
+}

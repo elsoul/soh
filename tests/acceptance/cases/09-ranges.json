@@ -1,0 +1,120 @@
+{
+  "schema": 2,
+  "suite": "ranges",
+  "title": "契約 5: UTF-16 単位の長さ、キャレット、注目文節と各文節の範囲（サロゲートペアを含む）",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面に由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 3 の契約）と include/soh_core.h から、製品コードを読まずに導出した。期待値は作成者が決め、JSON への書き出しにだけ補助スクリプトを使った。この JSON が正本である。",
+  "created": "2026-11-29",
+  "context": "なし。入力開始前の文脈、学習状態、作業範囲を使わない条件（文脈なし）。エンジンは soh_engine_new（組み込みの人工辞書）。",
+  "cases": [
+    {
+      "id": "RANGE-COMPOSING-LENGTHS",
+      "purpose": "COMPOSING の preedit_len_utf16 とキャレットは UTF-16 単位で数える",
+      "contract": ["5 preedit_len_utf16 は、preedit を UTF-16 にした長さと必ず一致する", "4.1 caret_utf16 は、COMPOSING ではキャレットの位置"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"preedit_len_utf16": 1, "caret_utf16": 1}},
+        {"op": "key", "kind": "char", "codepoint": 127843, "expect": {"preedit": "か🍣", "preedit_len_utf16": 3, "caret_utf16": 3}},
+        {"op": "key", "kind": "char", "codepoint": 134071, "expect": {"preedit": "か🍣𠮷", "preedit_len_utf16": 5, "caret_utf16": 5}},
+        {"op": "type", "text": "ki", "expect": {"preedit_len_utf16": 6, "caret_utf16": 6}},
+        {"op": "key", "kind": "home", "expect": {"caret_utf16": 0}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 5}},
+        {"op": "key", "kind": "backspace", "expect": {"preedit": "か🍣き", "preedit_len_utf16": 4, "caret_utf16": 3}},
+        {"op": "key", "kind": "delete_forward", "expect": {"preedit": "か🍣", "preedit_len_utf16": 3, "caret_utf16": 3}}
+      ],
+      "final": {"A": {"preedit": "か🍣"}}
+    },
+    {
+      "id": "RANGE-CONVERTING-SURROGATE-SINGLE",
+      "purpose": "サロゲートペアを含む表記でも、未確定文字列の長さ、キャレット、注目の範囲が UTF-16 単位で正しい",
+      "contract": ["5 サロゲートペアや結合文字を含む表記でも同じである", "4.4 𠮷野家 は UTF-16 で 4 単位"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "yoshinoya"},
+        {"op": "key", "kind": "space", "expect": {"preedit": "𠮷野家", "preedit_len_utf16": 4, "caret_utf16": 4, "focus_start_utf16": 0, "focus_len_utf16": 4, "segment_count": 1}},
+        {"op": "select", "text": "よしのや", "expect": {"preedit": "よしのや", "preedit_len_utf16": 4, "focus_len_utf16": 4}},
+        {"op": "key", "kind": "enter"},
+        {"op": "type", "text": "sushi"},
+        {"op": "key", "kind": "space"},
+        {"op": "select", "text": "🍣", "expect": {"preedit": "🍣", "preedit_len_utf16": 2, "caret_utf16": 2, "focus_start_utf16": 0, "focus_len_utf16": 2}}
+      ],
+      "final": {"A": {"committed": "よしのや", "preedit": "🍣"}}
+    },
+    {
+      "id": "RANGE-MULTI-SEGMENT-WITH-SURROGATES",
+      "purpose": "サロゲートペアを含む文節が並んでも、文節の範囲は重ならず、隙間なく並び、合計が preedit_len_utf16 に一致する",
+      "contract": ["5 文節の範囲は重ならず、左から隙間なく並び、合計が preedit_len_utf16 に一致する", "4.5 伸縮"],
+      "basis": "derived",
+      "note": "よしのや と すし を読みに持つ文節の一覧に 𠮷野家 と 🍣 があることは、4.4 の一語での例から導いた。最初の区切りは決めていないので、伸縮で区切りを作る。",
+      "steps": [
+        {"op": "type", "text": "yoshinoyasushi", "expect": {"preedit": "よしのやすし"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING"}},
+        {"op": "key", "kind": "home"},
+        {"op": "resize_to", "reading": "よしのや", "expect": {"focused_segment": 0, "candidates_include": ["𠮷野家"]}},
+        {"op": "select", "text": "𠮷野家"},
+        {"op": "key", "kind": "right", "expect": {"focused_segment": 1}},
+        {"op": "resize_to", "reading": "すし", "expect": {"segment_count": 2, "candidates_include": ["🍣", "寿司"]}},
+        {"op": "select", "text": "🍣", "expect": {"segments": ["𠮷野家", "🍣"], "preedit": "𠮷野家🍣", "preedit_len_utf16": 6, "caret_utf16": 6, "focus_start_utf16": 4, "focus_len_utf16": 2, "focused_segment": 1}},
+        {"op": "key", "kind": "left", "expect": {"focus_start_utf16": 0, "focus_len_utf16": 4, "focused_segment": 0}},
+        {"op": "select", "text": "よしのや", "expect": {"segments": ["よしのや", "🍣"], "preedit_len_utf16": 6, "focus_len_utf16": 4}},
+        {"op": "key", "kind": "right", "expect": {"focus_start_utf16": 4, "focus_len_utf16": 2}},
+        {"op": "select", "text": "寿司", "expect": {"segments": ["よしのや", "寿司"], "preedit_len_utf16": 6}},
+        {"op": "select", "text": "🍣"},
+        {"op": "key", "kind": "left"},
+        {"op": "select", "text": "𠮷野家"},
+        {"op": "key", "kind": "enter", "expect": {"commit": "𠮷野家🍣", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "𠮷野家🍣"}}
+    },
+    {
+      "id": "RANGE-FOCUS-PER-SEGMENT",
+      "purpose": "注目の範囲は、注目文節の範囲に一致する",
+      "contract": ["4.5 focus_start_utf16 と focus_len_utf16 は注目文節の未確定文字列の中での範囲"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "watashinonamaehanakanodesu"},
+        {"op": "key", "kind": "space", "expect": {"preedit": "私の名前は中野です", "preedit_len_utf16": 9, "caret_utf16": 9, "focus_start_utf16": 0, "focus_len_utf16": 2}},
+        {"op": "key", "kind": "right", "expect": {"focus_start_utf16": 2, "focus_len_utf16": 3}},
+        {"op": "key", "kind": "right", "expect": {"focus_start_utf16": 5, "focus_len_utf16": 4}},
+        {"op": "select", "text": "なかのです", "expect": {"preedit": "私の名前はなかのです", "preedit_len_utf16": 10, "caret_utf16": 10, "focus_start_utf16": 5, "focus_len_utf16": 5}},
+        {"op": "key", "kind": "home"},
+        {"op": "select", "text": "わたしの", "expect": {"preedit": "わたしの名前はなかのです", "preedit_len_utf16": 12, "focus_start_utf16": 0, "focus_len_utf16": 4}},
+        {"op": "key", "kind": "end", "expect": {"focus_start_utf16": 7, "focus_len_utf16": 5}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    },
+    {
+      "id": "RANGE-COMMIT-AND-PREEDIT-IN-ONE-RESPONSE",
+      "purpose": "確定と新しい未確定文字列が一つの応答に入るとき、長さと範囲は新しい未確定文字列のもの",
+      "contract": ["4 一つの応答が確定と新しい未確定文字列の両方を含むことがある", "5 preedit_len_utf16"],
+      "basis": "explicit",
+      "note": "2 回目の確定は、あ を変換した先頭の候補で、表記は決めていない（a の変換結果は 4.4 にない）。表示していた文字列との一致は常時検査 T11 が確かめる。",
+      "steps": [
+        {"op": "type", "text": "yoshinoya"},
+        {"op": "key", "kind": "space", "expect": {"preedit_len_utf16": 4}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"handled": 1, "state": "COMPOSING", "commit": "𠮷野家", "preedit": "あ", "preedit_len_utf16": 1, "caret_utf16": 1, "focus_start_utf16": 0, "focus_len_utf16": 0, "segment_count": 0}},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "char", "char": "3", "expect": {"preedit": "3", "preedit_len_utf16": 1}}
+      ],
+      "final": {"A": {"preedit": "3"}}
+    },
+    {
+      "id": "RANGE-FOCUS-ZERO-OUTSIDE-CONVERSION",
+      "purpose": "CONVERTING 以外では focus_len_utf16 は 0",
+      "contract": ["include/soh_core.h focus_len_utf16 is 0 unless state == SOH_STATE_CONVERTING"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "snapshot", "expect": {"focus_start_utf16": 0, "focus_len_utf16": 0}},
+        {"op": "type", "text": "kanji", "expect": {"focus_len_utf16": 0}},
+        {"op": "key", "kind": "space", "expect": {"focus_len_utf16": 2}},
+        {"op": "key", "kind": "escape", "expect": {"focus_len_utf16": 0}},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "enter", "expect": {"focus_len_utf16": 0, "focus_start_utf16": 0}}
+      ],
+      "final": {"A": {"committed": "漢字"}}
+    }
+  ]
+}

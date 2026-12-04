@@ -1,0 +1,18 @@
+[package]
+name = "soh-lm"
+description = "Local small Japanese GPT-2 language model reranker (Q8_0, Accelerate AMX / pure Rust) for Soh."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "soh_lm"
+
+[features]
+# Optional OpenBLAS CBLAS acceleration on non-macOS targets (macOS always uses
+# Apple's system Accelerate framework regardless of this feature).
+cblas = []
+
+# Zero external dependencies: uses only std and soh-core (plus Apple Accelerate on macOS).
+[dependencies]
+soh-core = { path = "../soh-core" }

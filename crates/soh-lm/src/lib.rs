@@ -1,0 +1,1014 @@
+//! Local small Japanese GPT-2 language model reranker (`.sohlm` v1) for Soh.
+//!
+//! Zero external crate dependencies (`std` + `soh-core` only; Apple's system
+//! `Accelerate` framework is linked on macOS for AMX-accelerated `cblas_sgemm`,
+//! with a pure-Rust fallback on other platforms).
+//!
+//! Design invariants:
+//! - Only [`SohLm::open`] touches the file system, read-only, once.
+//! - After opening, [`SohLm`] is immutable and `Send + Sync`.
+//! - Scoring performs zero file I/O, spawns no threads, logs no text, and
+//!   returns `None` immediately when `budget_ms` expires (or when `budget_ms == 0`).
+#![deny(unsafe_op_in_unsafe_fn)]
+
+pub mod format;
+mod gemm;
+mod model;
+mod tokenizer;
+
+use std::io::Read;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use soh_core::SentenceReranker;
+
+pub use format::{
+    checksum, encode_sohlm, f16_to_f32, f32_to_f16, parse_header, tiny_synthetic_sohlm, Header,
+    LayerSpec, LmError, LmInfo, ModelSpec, FLAG_ADD_DUMMY_PREFIX, FLAG_DO_LOWER_CASE,
+    FLAG_ESCAPE_WHITESPACES, FLAG_REMOVE_EXTRA_WHITESPACES, FLAG_WPE_F16, FORMAT_VERSION,
+    HEADER_SIZE, MAGIC, MAX_LABEL_BYTES, MAX_MODEL_BYTES, PIECE_TYPE_BYTE, PIECE_TYPE_CONTROL,
+    PIECE_TYPE_NORMAL, PIECE_TYPE_UNKNOWN, PIECE_TYPE_UNUSED, PIECE_TYPE_USER_DEFINED, QUANT_Q8_0,
+};
+use format::{parse_file, ModelWeights};
+use tokenizer::Tokenizer;
+
+/// Immutable, thread-safe local small Japanese GPT-2 language model reranker.
+///
+/// Weights stay in their compact row-wise Q8_0 representation inside a single
+/// byte buffer (`bytes`) so resident memory matches the `.sohlm` file size
+/// closely (~40 MB for `rinna-japanese-gpt2-xsmall`).
+pub struct SohLm {
+    bytes: Vec<u8>,
+    header: Header,
+    label: String,
+    tokenizer: Tokenizer,
+    weights: ModelWeights,
+    /// Reusable per-conversion numerical scratch buffers (never holds user text)
+    /// so repeated `Space` conversions avoid per-call multi-MiB `mmap`/`munmap`
+    /// page faults and cross-core TLB shootdowns. Lazily populated on first use.
+    scratch: Mutex<model::ScratchBuffers>,
+}
+
+impl SohLm {
+    /// Opens and validates a compiled `.sohlm` file read-only.
+    ///
+    /// Checks the 64-byte header first so non-model or oversized files are
+    /// rejected before allocating the full buffer. Never panics on corrupt
+    /// files.
+    pub fn open(path: impl AsRef<Path>) -> Result<SohLm, LmError> {
+        let mut file = std::fs::File::open(path).map_err(|_| LmError::Io)?;
+        let metadata = file.metadata().map_err(|_| LmError::Io)?;
+        let size = metadata.len();
+        if !metadata.is_file() {
+            return Err(LmError::Io);
+        }
+        if size < HEADER_SIZE as u64 {
+            return Err(LmError::TooSmall);
+        }
+        if size > MAX_MODEL_BYTES {
+            return Err(LmError::TooLarge);
+        }
+
+        let mut header_buf = [0u8; HEADER_SIZE];
+        file.read_exact(&mut header_buf).map_err(|_| LmError::Io)?;
+        let header = parse_header(&header_buf)?;
+        if header.file_size != size {
+            return Err(LmError::SizeMismatch);
+        }
+
+        let size_usize = usize::try_from(size).map_err(|_| LmError::TooLarge)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size_usize)
+            .map_err(|_| LmError::TooLarge)?;
+        bytes.extend_from_slice(&header_buf);
+        // Read one byte past expected size so a file that grew during read is
+        // caught by the exact size check inside `from_bytes`.
+        let remaining = size - HEADER_SIZE as u64;
+        (&mut file)
+            .take(remaining.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|_| LmError::Io)?;
+
+        SohLm::from_bytes(bytes)
+    }
+
+    /// Validates and constructs a [`SohLm`] from an in-memory `.sohlm` image.
+    /// Performs no file I/O and never panics on malformed bytes.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<SohLm, LmError> {
+        let parsed = parse_file(&bytes)?;
+        let header = parsed.header;
+        let label = parsed.label.to_owned();
+        let tokenizer = Tokenizer::build(&header, &parsed.pieces, parsed.charsmap)?;
+        let weights = parsed.weights;
+        Ok(SohLm {
+            bytes,
+            header,
+            label,
+            tokenizer,
+            weights,
+            scratch: Mutex::new(model::ScratchBuffers::default()),
+        })
+    }
+
+    /// Short ASCII label identifying the loaded model (safe to log).
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Structural metadata from the validated header.
+    pub fn info(&self) -> LmInfo {
+        LmInfo {
+            version: self.header.version,
+            file_size: self.header.file_size,
+            vocab_size: self.header.vocab_size,
+            n_positions: self.header.n_positions,
+            n_embd: self.header.n_embd,
+            n_layer: self.header.n_layer,
+            n_head: self.header.n_head,
+            n_inner: self.header.n_inner,
+            quant_kind: self.header.quant_kind,
+            bos_id: self.header.bos_id,
+            unk_id: self.header.unk_id,
+            do_lower_case: self.header.do_lower_case(),
+            add_dummy_prefix: self.header.add_dummy_prefix(),
+            wpe_f16: self.header.wpe_f16(),
+        }
+    }
+
+    /// Tokenizes `text` into model token IDs (`add_bos = false` matches raw
+    /// SentencePiece `EncodeAsIds`, `add_bos = true` prepends `bos_id`).
+    pub fn tokenize(&self, text: &str, add_bos: bool) -> Vec<u32> {
+        self.tokenizer.encode(text, add_bos)
+    }
+
+    /// Scores candidate sentence surfaces with an explicit millisecond budget.
+    ///
+    /// Budget semantics:
+    /// - `budget_ms == 0`: immediate fallback (`None`), so budget-exceeded
+    ///   fallback is deterministic and testable without sleeping.
+    /// - `budget_ms > 0`: checks the deadline before each transformer layer,
+    ///   linear projection tile, and `lm_head` tile; returns `None` immediately
+    ///   upon expiry.
+    pub fn score_candidates(&self, surfaces: &[&str], budget_ms: u32) -> Option<Vec<f32>> {
+        if surfaces.is_empty() {
+            return Some(Vec::new());
+        }
+        if budget_ms == 0 {
+            return None;
+        }
+        let deadline = Instant::now().checked_add(Duration::from_millis(u64::from(budget_ms)));
+        self.score_with_deadline(surfaces, deadline)
+    }
+
+    /// Scores candidate sentence surfaces conditioned on immediate preceding
+    /// `left_context` (B3-Ctx) using shared-prefix `lm_head` skip.
+    ///
+    /// Returns conditional log-likelihoods `log P(suffix_b | common_prefix)`
+    /// whose pairwise deltas `scores[i] - scores[j]` match full
+    /// `score_candidates(&[ctx + s_0, ctx + s_1, ...])` while skipping Final
+    /// LayerNorm and `lm_head` on every shared left-context prefix node.
+    pub fn score_candidates_with_context(
+        &self,
+        left_context: &str,
+        surfaces: &[&str],
+        budget_ms: u32,
+    ) -> Option<Vec<f32>> {
+        if surfaces.is_empty() {
+            return Some(Vec::new());
+        }
+        if budget_ms == 0 {
+            return None;
+        }
+        if left_context.is_empty() || surfaces.len() <= 1 {
+            return self.score_candidates(surfaces, budget_ms);
+        }
+        let deadline = Instant::now().checked_add(Duration::from_millis(u64::from(budget_ms)));
+        let sequences = fit_left_context_sequences(
+            &self.tokenizer,
+            left_context,
+            surfaces,
+            self.header.n_positions as usize,
+        )?;
+        let lcp_len = longest_common_prefix_len(&sequences);
+        let score_from_pos = lcp_len.saturating_sub(1);
+        self.score_sequences_with_deadline(&sequences, score_from_pos, deadline)
+    }
+
+    /// Scores candidate sentence surfaces without a time budget (for offline
+    /// verification and benchmarks).
+    pub fn score_candidates_unbounded(&self, surfaces: &[&str]) -> Option<Vec<f32>> {
+        if surfaces.is_empty() {
+            return Some(Vec::new());
+        }
+        self.score_with_deadline(surfaces, None)
+    }
+
+    fn score_with_deadline(
+        &self,
+        surfaces: &[&str],
+        deadline: Option<Instant>,
+    ) -> Option<Vec<f32>> {
+        let sequences: Vec<Vec<u32>> = surfaces
+            .iter()
+            .map(|&s| self.tokenizer.encode(s, true))
+            .collect();
+        self.score_sequences_with_deadline(&sequences, 0, deadline)
+    }
+
+    fn score_sequences_with_deadline(
+        &self,
+        sequences: &[Vec<u32>],
+        score_from_pos: usize,
+        deadline: Option<Instant>,
+    ) -> Option<Vec<f32>> {
+        if let Ok(mut guard) = self.scratch.try_lock() {
+            model::score_sequences(
+                &self.bytes,
+                &self.header,
+                &self.weights,
+                sequences,
+                score_from_pos,
+                deadline,
+                &mut guard,
+            )
+        } else {
+            let mut local = model::ScratchBuffers::default();
+            model::score_sequences(
+                &self.bytes,
+                &self.header,
+                &self.weights,
+                sequences,
+                score_from_pos,
+                deadline,
+                &mut local,
+            )
+        }
+    }
+}
+
+/// Tokenizes `format!("{left_context}{surface}")` for every candidate with
+/// `add_bos = true`, shrinking `left_context` from the left on valid UTF-8
+/// character boundaries if any sequence would exceed `n_positions`.
+fn fit_left_context_sequences(
+    tokenizer: &Tokenizer,
+    left_context: &str,
+    surfaces: &[&str],
+    n_positions: usize,
+) -> Option<Vec<Vec<u32>>> {
+    let mut ctx = left_context;
+    let mut joined = String::new();
+    loop {
+        let mut sequences = Vec::with_capacity(surfaces.len());
+        let mut max_len = 0usize;
+        for &surface in surfaces {
+            joined.clear();
+            joined.push_str(ctx);
+            joined.push_str(surface);
+            let ids = tokenizer.encode(&joined, true);
+            if ids.len() > max_len {
+                max_len = ids.len();
+            }
+            sequences.push(ids);
+        }
+        if max_len <= n_positions {
+            return Some(sequences);
+        }
+        if ctx.is_empty() {
+            return None;
+        }
+        let excess = max_len - n_positions;
+        let ctx_chars = ctx.chars().count();
+        let drop_chars = excess.max(1).min(ctx_chars);
+        let next_start = ctx
+            .char_indices()
+            .nth(drop_chars)
+            .map_or(ctx.len(), |(idx, _)| idx);
+        ctx = &ctx[next_start..];
+    }
+}
+
+/// Length of the longest common token prefix across all sequences.
+fn longest_common_prefix_len(sequences: &[Vec<u32>]) -> usize {
+    let Some(first) = sequences.first() else {
+        return 0;
+    };
+    let mut lcp = first.len();
+    for seq in &sequences[1..] {
+        lcp = lcp.min(seq.len());
+        let mut i = 0;
+        while i < lcp && first[i] == seq[i] {
+            i += 1;
+        }
+        lcp = i;
+        if lcp == 0 {
+            break;
+        }
+    }
+    lcp
+}
+
+impl SentenceReranker for SohLm {
+    fn score_candidates(&self, surfaces: &[&str], budget_ms: u32) -> Option<Vec<f32>> {
+        SohLm::score_candidates(self, surfaces, budget_ms)
+    }
+
+    fn score_candidates_with_context(
+        &self,
+        left_context: &str,
+        surfaces: &[&str],
+        budget_ms: u32,
+    ) -> Option<Vec<f32>> {
+        SohLm::score_candidates_with_context(self, left_context, surfaces, budget_ms)
+    }
+
+    fn label(&self) -> &str {
+        SohLm::label(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soh_lm_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<SohLm>();
+    }
+
+    #[test]
+    fn synthetic_model_scores_batched_identically_to_unbatched_and_respects_zero_budget() {
+        let bytes = tiny_synthetic_sohlm("test-lm+123456789abc");
+        let lm = SohLm::from_bytes(bytes).expect("open synthetic");
+        assert_eq!(lm.label(), "test-lm+123456789abc");
+        assert_eq!(lm.info().version, 1);
+
+        let surfaces = ["漢字", "あい", "漢あい", ""];
+        // budget_ms == 0 must immediately fall back with None.
+        assert_eq!(lm.score_candidates(&surfaces, 0), None);
+
+        let batched = lm
+            .score_candidates(&surfaces, 5_000)
+            .expect("batched score");
+        assert_eq!(batched.len(), surfaces.len());
+        assert_eq!(batched[3], 0.0); // empty string -> 0.0
+
+        // Unbatched scores must match batched scores (verifies packing and
+        // causal-prefix deduplication exactness!).
+        for (idx, &surf) in surfaces.iter().enumerate() {
+            let single = lm.score_candidates(&[surf], 5_000).expect("single score");
+            assert!(
+                (batched[idx] - single[0]).abs() < 1e-4,
+                "idx={idx} surf={surf:?}: batched={} single={}",
+                batched[idx],
+                single[0]
+            );
+        }
+
+        // Duplicate candidates produce identical finite scores.
+        let dup = lm.score_candidates(&["漢字", "漢字"], 5_000).unwrap();
+        assert!((dup[0] - dup[1]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn open_rejects_missing_and_corrupt_files_without_panicking() {
+        let missing = std::env::temp_dir().join("soh-lm-nonexistent-999999.sohlm");
+        assert_eq!(SohLm::open(&missing).err(), Some(LmError::Io));
+
+        let corrupt_path =
+            std::env::temp_dir().join(format!("soh-lm-corrupt-{}.sohlm", std::process::id()));
+        std::fs::write(&corrupt_path, b"not a model").unwrap();
+        assert_eq!(SohLm::open(&corrupt_path).err(), Some(LmError::TooSmall));
+        let _ = std::fs::remove_file(&corrupt_path);
+    }
+
+    #[test]
+    fn context_scoring_matches_full_deltas_and_skips_shared_prefix_in_lm_head() {
+        let bytes = tiny_synthetic_sohlm("test-ctx-lm+abcdef012345");
+        let lm = SohLm::from_bytes(bytes).expect("open synthetic");
+
+        let ctx = "あい漢あい";
+        let surfaces = ["漢字", "あい", "漢", "漢字あ", ""];
+        let joined: Vec<String> = surfaces.iter().map(|s| format!("{ctx}{s}")).collect();
+        let joined_refs: Vec<&str> = joined.iter().map(String::as_str).collect();
+
+        let full = lm
+            .score_candidates(&joined_refs, 5_000)
+            .expect("full context scores");
+        let ctx_scores = lm
+            .score_candidates_with_context(ctx, &surfaces, 5_000)
+            .expect("conditional context scores");
+        assert_eq!(ctx_scores.len(), surfaces.len());
+
+        // Pairwise deltas MUST match full log P(ctx + s) within 1e-4 for every pair!
+        for i in 0..surfaces.len() {
+            for j in 0..surfaces.len() {
+                let d_full = full[i] - full[j];
+                let d_ctx = ctx_scores[i] - ctx_scores[j];
+                assert!(
+                    (d_full - d_ctx).abs() < 1e-4,
+                    "pair ({i},{j}) ({:?},{:?}): d_full={d_full} d_ctx={d_ctx}",
+                    surfaces[i],
+                    surfaces[j]
+                );
+            }
+        }
+
+        // Directly verify that `lm_head` genuinely skipped all shared prefix nodes.
+        let sequences = fit_left_context_sequences(
+            &lm.tokenizer,
+            ctx,
+            &surfaces,
+            lm.header.n_positions as usize,
+        )
+        .unwrap();
+        let lcp_len = longest_common_prefix_len(&sequences);
+        assert!(lcp_len >= 5, "expected shared prefix >= 5, got {lcp_len}");
+        let mut scratch = model::ScratchBuffers::default();
+        let (raw_scores, stats) = model::score_sequences_with_stats(
+            &lm.bytes,
+            &lm.header,
+            &lm.weights,
+            &sequences,
+            lcp_len.saturating_sub(1),
+            None,
+            &mut scratch,
+        )
+        .expect("stats score");
+        assert_eq!(raw_scores, ctx_scores);
+        assert!(
+            stats.lm_head_nodes < stats.total_nodes,
+            "expected lm_head_nodes ({}) < total_nodes ({})",
+            stats.lm_head_nodes,
+            stats.total_nodes
+        );
+        assert_eq!(
+            stats.total_nodes - stats.lm_head_nodes,
+            lcp_len - 1,
+            "every shared prefix node before lcp_len - 1 must be skipped in lm_head"
+        );
+    }
+
+    #[test]
+    fn context_scoring_handles_empty_single_duplicates_utf8_truncation_and_zero_budget() {
+        let bytes = tiny_synthetic_sohlm("test-ctx-edge+001122334455");
+        let lm = SohLm::from_bytes(bytes).expect("open synthetic");
+
+        // budget == 0 -> immediate None fallback.
+        assert_eq!(
+            lm.score_candidates_with_context("あい", &["漢字", "あい"], 0),
+            None
+        );
+
+        // Empty surfaces -> empty vec.
+        assert_eq!(
+            lm.score_candidates_with_context("あい", &[], 5_000),
+            Some(Vec::new())
+        );
+
+        // Empty context -> identical to score_candidates.
+        let base = lm.score_candidates(&["漢字", "あい"], 5_000).unwrap();
+        let empty_ctx = lm
+            .score_candidates_with_context("", &["漢字", "あい"], 5_000)
+            .unwrap();
+        assert_eq!(base, empty_ctx);
+
+        // Single candidate -> delegates cleanly to score_candidates.
+        let single_base = lm.score_candidates(&["漢字"], 5_000).unwrap();
+        let single_ctx = lm
+            .score_candidates_with_context("あい漢", &["漢字"], 5_000)
+            .unwrap();
+        assert_eq!(single_base, single_ctx);
+
+        // Duplicate identical candidates -> finite equal scores (delta 0).
+        let dup = lm
+            .score_candidates_with_context("あい漢", &["漢字", "漢字"], 5_000)
+            .unwrap();
+        assert_eq!(dup.len(), 2);
+        assert!((dup[0] - dup[1]).abs() < 1e-6);
+
+        // Overlong multibyte UTF-8 context (> n_positions = 16 on tiny_synthetic_sohlm)
+        // truncates cleanly from the left on valid UTF-8 boundaries without panicking.
+        let overlong_ctx = "漢字あい漢字あい漢字あい漢字あい漢字あい";
+        let truncated = lm
+            .score_candidates_with_context(overlong_ctx, &["漢字", "あい"], 5_000)
+            .expect("overlong multibyte context should truncate cleanly");
+        assert_eq!(truncated.len(), 2);
+        assert!(truncated.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn real_model_left_context_disambiguates_synthetic_cases_and_matches_full_deltas() {
+        use soh_core::{Dictionary, Engine, Image, Key, KeyEvent, Session, SessionFeatures};
+        use std::sync::Arc;
+
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dict_path = manifest_dir.join("../../target/dict/system.sohdict");
+        let lm_path = manifest_dir.join("../../target/lm/system.sohlm");
+        if !dict_path.is_file() || !lm_path.is_file() {
+            return;
+        }
+
+        let dict_bytes = std::fs::read(&dict_path).expect("read system.sohdict");
+        let dict = Dictionary::from_image(Image::new(dict_bytes)).expect("open system.sohdict");
+        let engine = Arc::new(Engine::with_dictionary(dict));
+        let lm = Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
+
+        // 1. Exact delta equivalence & shared-prefix lm_head skip on the real GPT-2 model.
+        let check_ctx = "新しい論文を";
+        let check_cands = ["書き", "下記", "夏季", "牡蠣", "柿"];
+        let joined: Vec<String> = check_cands
+            .iter()
+            .map(|c| format!("{check_ctx}{c}"))
+            .collect();
+        let joined_refs: Vec<&str> = joined.iter().map(String::as_str).collect();
+        let full = lm.score_candidates(&joined_refs, 5_000).expect("full");
+        let cond = lm
+            .score_candidates_with_context(check_ctx, &check_cands, 5_000)
+            .expect("cond");
+        for i in 0..check_cands.len() {
+            for j in 0..check_cands.len() {
+                let d_full = full[i] - full[j];
+                let d_cond = cond[i] - cond[j];
+                assert!(
+                    (d_full - d_cond).abs() < 1e-4,
+                    "real model pair ({i},{j}): d_full={d_full} d_cond={d_cond}"
+                );
+            }
+        }
+        let seqs = fit_left_context_sequences(
+            &lm.tokenizer,
+            check_ctx,
+            &check_cands,
+            lm.header.n_positions as usize,
+        )
+        .unwrap();
+        let lcp = longest_common_prefix_len(&seqs);
+        let mut scratch = model::ScratchBuffers::default();
+        let (_s, stats) = model::score_sequences_with_stats(
+            &lm.bytes,
+            &lm.header,
+            &lm.weights,
+            &seqs,
+            lcp.saturating_sub(1),
+            None,
+            &mut scratch,
+        )
+        .unwrap();
+        assert!(
+            stats.lm_head_nodes < stats.total_nodes,
+            "real model must skip shared prefix in lm_head: {} vs {}",
+            stats.lm_head_nodes,
+            stats.total_nodes
+        );
+
+        // 2. End-to-end Session disambiguation across the 4 synthetic acceptance cases.
+        let convert_with_ctx = |ctx: &str, romaji: &str| -> (String, Vec<String>) {
+            let mut s = Session::new(Arc::clone(&engine));
+            s.set_lm(Some(Arc::clone(&lm) as Arc<dyn SentenceReranker>));
+            s.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+            s.set_context(1, ctx);
+            for ch in romaji.chars() {
+                s.handle_key(KeyEvent::plain(Key::Char(ch)));
+            }
+            let r = s.handle_key(KeyEvent::plain(Key::Space));
+            let preedit = r.preedit.to_owned();
+            let cands: Vec<String> = (0..r.candidate_count as usize)
+                .filter_map(|i| s.candidate(i).map(|c| c.text.to_owned()))
+                .collect();
+            (preedit, cands)
+        };
+
+        let (p1, c1) = convert_with_ctx("新しい論文を", "kaki");
+        assert_eq!(p1, "書き");
+        assert!(
+            c1.iter().any(|c| c == "下記"),
+            "下記 must remain selectable"
+        );
+
+        let (p2, c2) = convert_with_ctx("詳細は", "kaki");
+        assert_eq!(p2, "下記");
+        assert!(
+            c2.iter().any(|c| c == "書き"),
+            "書き must remain selectable"
+        );
+
+        let (p3, c3) = convert_with_ctx("宇宙開発の採掘ミッションで珍しい", "kouseki");
+        assert_eq!(p3, "鉱石");
+        assert!(
+            c3.iter().any(|c| c == "功績"),
+            "功績 must remain selectable"
+        );
+
+        let (p4, c4) = convert_with_ctx("長年の努力で大きな", "kouseki");
+        assert_eq!(p4, "功績");
+        assert!(
+            c4.iter().any(|c| c == "鉱石"),
+            "鉱石 must remain selectable"
+        );
+    }
+
+    #[test]
+    fn real_model_right_neighbor_guard_and_recent_committed_fallback() {
+        use soh_core::{
+            Dictionary, Engine, Image, Key, KeyEvent, PersonalLearner, Session, SessionFeatures,
+        };
+        use std::sync::Arc;
+
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dict_path = manifest_dir.join("../../target/dict/system.sohdict");
+        let lm_path = manifest_dir.join("../../target/lm/system.sohlm");
+        if !dict_path.is_file() || !lm_path.is_file() {
+            return;
+        }
+
+        let dict_bytes = std::fs::read(&dict_path).expect("read system.sohdict");
+        let dict = Dictionary::from_image(Image::new(dict_bytes)).expect("open system.sohdict");
+        let engine = Arc::new(Engine::with_dictionary(dict));
+        let lm = Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
+        // Warm up reusable scratch buffers before exercising the 25 ms key-path budget.
+        let _ = lm.score_candidates(&["書き", "下記"], 5_000);
+
+        let type_keys = |s: &mut Session, romaji: &str| {
+            for ch in romaji.chars() {
+                s.handle_key(KeyEvent::plain(Key::Char(ch)));
+            }
+        };
+
+        // --- Fix B: Right-neighbor morphosyntactic connection guard ---
+        // 1. B2 ctx = "下記" must NOT corrupt compound verbs ("書き終えてる",
+        //    "書き始める", "論文も書き終えてる？"), while standalone "下記",
+        //    "下記に", "下記の", "下記について", and same-POS "描き終えてる" still work.
+        let mut s = Session::new(Arc::clone(&engine));
+        s.set_lm(Some(Arc::clone(&lm) as Arc<dyn SentenceReranker>));
+        s.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+        s.set_context(1, "下記");
+
+        for (romaji, want) in [
+            ("kakioeteru", "書き終えてる"),
+            ("ronbunmokakioeteru?", "論文も書き終えてる？"),
+            ("kakihajimeru", "書き始める"),
+            ("kaki", "下記"),
+            ("kakini", "下記に"),
+            ("kakino", "下記の"),
+            ("kakinitsuite", "下記について"),
+        ] {
+            type_keys(&mut s, romaji);
+            let preedit = s.handle_key(KeyEvent::plain(Key::Space)).preedit.to_owned();
+            assert_eq!(preedit, want, "B2 ctx=下記 on {romaji}");
+            s.cancel();
+        }
+
+        // Same-POS verb homophone "描き" in B2 context still promotes "描き終えてる".
+        s.set_context(2, "描き");
+        type_keys(&mut s, "kakioeteru");
+        assert_eq!(
+            s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+            "描き終えてる"
+        );
+        s.cancel();
+
+        // 2. M4 personal unigram "かき -> 下記" must NOT corrupt "書き終えてる"
+        //    or "論文も書き終えてる？", while standalone "kaki" still promotes "下記".
+        let learner = Arc::new(PersonalLearner::new());
+        learner
+            .record_explicit_choice(None, "かき", "下記")
+            .unwrap();
+        let mut s_lrn = Session::new(Arc::clone(&engine));
+        s_lrn.set_lm(Some(Arc::clone(&lm) as Arc<dyn SentenceReranker>));
+        s_lrn.set_learner(Some(Arc::clone(&learner)));
+        s_lrn.set_features(SessionFeatures::PERSONAL_LEARNING | SessionFeatures::LM_RERANK);
+
+        for (romaji, want) in [
+            ("kakioeteru", "書き終えてる"),
+            ("ronbunmokakioeteru?", "論文も書き終えてる？"),
+            ("kaki", "下記"),
+        ] {
+            type_keys(&mut s_lrn, romaji);
+            let preedit = s_lrn
+                .handle_key(KeyEvent::plain(Key::Space))
+                .preedit
+                .to_owned();
+            assert_eq!(preedit, want, "M4 unigram kaki->下記 on {romaji}");
+            s_lrn.cancel();
+        }
+
+        // --- Fix A: Ephemeral recent_committed fallback for B3-Ctx ---
+        // Without any host set_context (simulating Electron / Linux terminals),
+        // committing "論文も" or "論文を" and then converting "kaki" disambiguates
+        // to "書き", even when clear_context() is called before Space (Linux IBus pattern).
+        let mut s_fb = Session::new(Arc::clone(&engine));
+        s_fb.set_lm(Some(Arc::clone(&lm) as Arc<dyn SentenceReranker>));
+        s_fb.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+
+        for (prefix_romaji, prefix_surface) in [("ronbunmo", "論文も"), ("ronbunwo", "論文を")]
+        {
+            type_keys(&mut s_fb, prefix_romaji);
+            assert_eq!(
+                s_fb.handle_key(KeyEvent::plain(Key::Space)).preedit,
+                prefix_surface
+            );
+            assert_eq!(
+                s_fb.handle_key(KeyEvent::plain(Key::Enter)).commit,
+                prefix_surface
+            );
+
+            // Linux IBus calls clear_context() when surrounding text is NULL right before Space.
+            s_fb.clear_context();
+            type_keys(&mut s_fb, "kaki");
+            let r = s_fb.handle_key(KeyEvent::plain(Key::Space));
+            assert_eq!(
+                r.preedit, "書き",
+                "recent_committed fallback should pick 書き after {prefix_surface}"
+            );
+            s_fb.handle_key(KeyEvent::plain(Key::Escape));
+            s_fb.handle_key(KeyEvent::plain(Key::Escape));
+
+            // Pressing Enter while IDLE breaks paragraph and clears recent_committed -> back to stateless "下記".
+            let idle_enter = s_fb.handle_key(KeyEvent::plain(Key::Enter));
+            assert!(!idle_enter.handled);
+            type_keys(&mut s_fb, "kaki");
+            assert_eq!(
+                s_fb.handle_key(KeyEvent::plain(Key::Space)).preedit,
+                "下記",
+                "IDLE Enter must clear recent_committed fallback after {prefix_surface}"
+            );
+            s_fb.cancel();
+        }
+
+        // --- Direct-mode inline digit & English left-context fallback ("2週間", "mainに追いついて") ---
+        for (direct_text, hiragana_romaji, want, stateless_want) in [
+            ("2", "shuukan", "週間", "習慣"),
+            ("main", "nioitsuite", "に追いついて", "臭い付いて"),
+            ("main ", "nioitsuite", "に追いついて", "臭い付いて"),
+        ] {
+            let mut s_dir = Session::new(Arc::clone(&engine));
+            s_dir.set_lm(Some(Arc::clone(&lm) as Arc<dyn SentenceReranker>));
+            s_dir.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+            s_dir.set_input_mode(soh_core::InputMode::Direct);
+            for ch in direct_text.chars() {
+                let key = if ch == ' ' {
+                    KeyEvent::plain(Key::Space)
+                } else {
+                    KeyEvent::plain(Key::Char(ch))
+                };
+                assert!(!s_dir.handle_key(key).handled);
+            }
+            s_dir.set_input_mode(soh_core::InputMode::Hiragana);
+            s_dir.clear_context();
+            type_keys(&mut s_dir, hiragana_romaji);
+            assert_eq!(
+                s_dir.handle_key(KeyEvent::plain(Key::Space)).preedit,
+                want,
+                "Direct-mode left context {direct_text:?} should steer {hiragana_romaji} to {want}"
+            );
+            s_dir.handle_key(KeyEvent::plain(Key::Escape));
+            s_dir.handle_key(KeyEvent::plain(Key::Escape));
+
+            // Direct-mode Enter clears recent_committed -> back to stateless conversion.
+            s_dir.set_input_mode(soh_core::InputMode::Direct);
+            assert!(!s_dir.handle_key(KeyEvent::plain(Key::Enter)).handled);
+            s_dir.set_input_mode(soh_core::InputMode::Hiragana);
+            type_keys(&mut s_dir, hiragana_romaji);
+            assert_eq!(
+                s_dir.handle_key(KeyEvent::plain(Key::Space)).preedit,
+                stateless_want,
+                "Direct Enter must clear left context before {hiragana_romaji}"
+            );
+            s_dir.cancel();
+        }
+
+        // --- Colloquial long sentence "...してたの..." must not fall back to "...して他の..." ---
+        // Also verifies valid "他の人" (tanohito) is preserved (no word banning).
+        let mut s_col = Session::new(Arc::clone(&engine));
+        s_col.set_lm(Some(Arc::clone(&lm) as Arc<dyn SentenceReranker>));
+        s_col.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+        for (romaji, want) in [
+            (
+                "zuttonokottetarishitetanonandattandaro",
+                "ずっと残ってたりしてたのなんだったんだろ",
+            ),
+            ("tanohito", "他の人"),
+        ] {
+            type_keys(&mut s_col, romaji);
+            assert_eq!(
+                s_col.handle_key(KeyEvent::plain(Key::Space)).preedit,
+                want,
+                "colloquial LM check failed for {romaji}"
+            );
+            s_col.cancel();
+        }
+    }
+
+    #[test]
+    fn real_model_heteronym_prior_prevents_false_reading_promotion() {
+        use soh_core::{Dictionary, Engine, Image, Reading};
+        use std::sync::Arc;
+
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dict_path = manifest_dir.join("../../target/dict/system.sohdict");
+        let lm_path = manifest_dir.join("../../target/lm/system.sohlm");
+        if !dict_path.is_file() || !lm_path.is_file() {
+            return;
+        }
+
+        let dict_bytes = std::fs::read(&dict_path).expect("read system.sohdict");
+        let dict = Dictionary::from_image(Image::new(dict_bytes)).expect("open system.sohdict");
+        let engine = Engine::with_dictionary(dict);
+        let lm = Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
+
+        // Use a generous test budget so concurrent host load never masks the real LM result.
+        struct GenerousLm(Arc<SohLm>);
+        impl SentenceReranker for GenerousLm {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                self.0.score_candidates(surfaces, 5_000)
+            }
+            fn score_candidates_with_context(
+                &self,
+                left_context: &str,
+                surfaces: &[&str],
+                _budget_ms: u32,
+            ) -> Option<Vec<f32>> {
+                self.0
+                    .score_candidates_with_context(left_context, surfaces, 5_000)
+            }
+            fn label(&self) -> &str {
+                self.0.label()
+            }
+        }
+        let reranker = GenerousLm(lm);
+
+        // "これけがしそう" must stay "これ怪我しそう" (not falsely promoted to "これ汚しそう"
+        // by surface-only LM scoring of the much commoner "よごしそう" reading).
+        let r_kega = Reading::untyped("これけがしそう");
+        let plan_kega =
+            engine.plan_with_context_and_lm(&r_kega, 0..r_kega.len(), None, Some(&reranker));
+        let hyp_kega: String = plan_kega
+            .segments
+            .iter()
+            .map(|s| s.shown.as_str())
+            .collect();
+        assert_eq!(hyp_kega, "これ怪我しそう");
+
+        // Common reading "くちまわりのぶぶん" stays "口周りの部分" (no word banning).
+        let r_kuchi = Reading::untyped("くちまわりのぶぶん");
+        let plan_kuchi =
+            engine.plan_with_context_and_lm(&r_kuchi, 0..r_kuchi.len(), None, Some(&reranker));
+        let hyp_kuchi: String = plan_kuchi
+            .segments
+            .iter()
+            .map(|s| s.shown.as_str())
+            .collect();
+        assert_eq!(hyp_kuchi, "口周りの部分");
+    }
+
+    #[test]
+    fn real_model_lm_sanity_veto_blocks_cross_pos_bias_overrides() {
+        use soh_core::{
+            Dictionary, Engine, Image, Key, KeyEvent, PersonalLearner, Session, SessionFeatures,
+        };
+        use std::sync::Arc;
+
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dict_path = manifest_dir.join("../../target/dict/system.sohdict");
+        let lm_path = manifest_dir.join("../../target/lm/system.sohlm");
+        if !dict_path.is_file() || !lm_path.is_file() {
+            return;
+        }
+
+        let dict_bytes = std::fs::read(&dict_path).expect("read system.sohdict");
+        let dict = Dictionary::from_image(Image::new(dict_bytes)).expect("open system.sohdict");
+        let engine = Arc::new(Engine::with_dictionary(dict));
+        let lm = Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
+
+        struct GenerousLm(Arc<SohLm>);
+        impl SentenceReranker for GenerousLm {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                self.0.score_candidates(surfaces, 5_000)
+            }
+            fn score_candidates_with_context(
+                &self,
+                left_context: &str,
+                surfaces: &[&str],
+                _budget_ms: u32,
+            ) -> Option<Vec<f32>> {
+                self.0
+                    .score_candidates_with_context(left_context, surfaces, 5_000)
+            }
+            fn label(&self) -> &str {
+                self.0.label()
+            }
+        }
+        let reranker: Arc<dyn SentenceReranker> = Arc::new(GenerousLm(lm));
+
+        let type_str = |s: &mut Session, text: &str| {
+            for ch in text.chars() {
+                s.handle_key(KeyEvent::plain(Key::Char(ch)));
+            }
+        };
+
+        // 1. B2 work context containing "沿う" must not corrupt "そう感じましたか？" / "そう感じた".
+        for ctx in ["沿う", "方針に沿う", "方針に沿う。"] {
+            for (romaji, want) in [
+                ("soukanjimashitaka?", "そう感じましたか？"),
+                ("soukanjita", "そう感じた"),
+            ] {
+                let mut s = Session::new(Arc::clone(&engine));
+                s.set_lm(Some(Arc::clone(&reranker)));
+                s.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+                s.set_context(1, ctx);
+                type_str(&mut s, romaji);
+                let (preedit, count) = {
+                    let resp = s.handle_key(KeyEvent::plain(Key::Space));
+                    (resp.preedit.to_owned(), resp.candidate_count as usize)
+                };
+                assert_eq!(preedit, want, "B2 ctx={ctx} must not corrupt {romaji}");
+                assert!(
+                    (0..count)
+                        .filter_map(|i| s.candidate(i))
+                        .any(|c| c.text == "沿う"),
+                    "沿う must remain selectable in seg[0] candidates"
+                );
+            }
+        }
+
+        // 2. M3 session adaptation & M4 personal unigram ("そう" -> "沿う"):
+        let learner = Arc::new(PersonalLearner::new());
+        let mut s_m3 = Session::new(Arc::clone(&engine));
+        s_m3.set_lm(Some(Arc::clone(&reranker)));
+        s_m3.set_learner(Some(Arc::clone(&learner)));
+        s_m3.set_features(
+            SessionFeatures::SESSION_ADAPTATION
+                | SessionFeatures::PERSONAL_LEARNING
+                | SessionFeatures::LM_RERANK,
+        );
+        type_str(&mut s_m3, "sou");
+        let (list_id, count) = {
+            let resp = s_m3.handle_key(KeyEvent::plain(Key::Space));
+            (resp.candidate_list_id, resp.candidate_count as usize)
+        };
+        let sou_id = (0..count)
+            .filter_map(|i| s_m3.candidate(i))
+            .find(|c| c.text == "沿う")
+            .expect("沿う candidate")
+            .id;
+        s_m3.select_candidate(list_id, sou_id).expect("select 沿う");
+        s_m3.handle_key(KeyEvent::plain(Key::Enter));
+
+        // Standalone "そう" still promotes "沿う", and "ほうしんにそうかたち" -> "方針に沿う形".
+        type_str(&mut s_m3, "sou");
+        assert_eq!(s_m3.handle_key(KeyEvent::plain(Key::Space)).preedit, "沿う");
+        s_m3.cancel();
+
+        type_str(&mut s_m3, "houshinnnisoukatachi");
+        assert_eq!(
+            s_m3.handle_key(KeyEvent::plain(Key::Space)).preedit,
+            "方針に沿う形"
+        );
+        s_m3.cancel();
+
+        // Multi-segment "そうかんじましたか？" & "そうかんじた" stay clean under M3+M4.
+        for (romaji, want) in [
+            ("soukanjimashitaka?", "そう感じましたか？"),
+            ("soukanjita", "そう感じた"),
+        ] {
+            type_str(&mut s_m3, romaji);
+            assert_eq!(
+                s_m3.handle_key(KeyEvent::plain(Key::Space)).preedit,
+                want,
+                "M3+M4 must not corrupt {romaji}"
+            );
+            s_m3.cancel();
+        }
+
+        // Fresh session with M4 personal unigram only (no M3) stays clean.
+        let mut s_m4 = Session::new(Arc::clone(&engine));
+        s_m4.set_lm(Some(Arc::clone(&reranker)));
+        s_m4.set_learner(Some(Arc::clone(&learner)));
+        s_m4.set_features(SessionFeatures::PERSONAL_LEARNING | SessionFeatures::LM_RERANK);
+        type_str(&mut s_m4, "soukanjimashitaka?");
+        assert_eq!(
+            s_m4.handle_key(KeyEvent::plain(Key::Space)).preedit,
+            "そう感じましたか？"
+        );
+
+        // 3. Legitimate same-POS homophone B2 overrides that flip defaults still succeed.
+        for (ctx, romaji, want) in [
+            ("使用", "shiyouwokakuninnsuru", "使用を確認する"),
+            ("制度", "seidogatakai", "制度が高い"),
+        ] {
+            let mut s_hom = Session::new(Arc::clone(&engine));
+            s_hom.set_lm(Some(Arc::clone(&reranker)));
+            s_hom.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+            s_hom.set_context(1, ctx);
+            type_str(&mut s_hom, romaji);
+            assert_eq!(
+                s_hom.handle_key(KeyEvent::plain(Key::Space)).preedit,
+                want,
+                "legitimate same-POS homophone B2 ctx={ctx} must still flip {romaji}"
+            );
+        }
+    }
+}

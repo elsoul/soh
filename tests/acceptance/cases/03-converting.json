@@ -1,0 +1,390 @@
+{
+  "schema": 2,
+  "suite": "converting",
+  "title": "契約 4.1: CONVERTING の行（候補の移動、注目の移動、確定、読みへ戻る、文字による確定）",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面に由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 3 の契約）と include/soh_core.h から、製品コードを読まずに導出した。期待値は作成者が決め、JSON への書き出しにだけ補助スクリプトを使った。この JSON が正本である。",
+  "created": "2026-11-29",
+  "context": "なし。入力開始前の文脈、学習状態、作業範囲を使わない条件（文脈なし）。エンジンは soh_engine_new（組み込みの人工辞書）。",
+  "cases": [
+    {
+      "id": "CONV-START-MULTI-SEGMENT",
+      "purpose": "複数の文節に分かれる読みを変換すると、文節ごとの表記が連結されて表示され、注目は先頭の文節にある",
+      "contract": ["4.1 COMPOSING/Space", "4.5 文節", "4.4 kousuruhitsuyougaaru"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru", "expect": {"preedit": "こうするひつようがある", "caret_utf16": 11}},
+        {"op": "key", "kind": "space", "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "こうする必要がある", "preedit_len_utf16": 9, "caret_utf16": 9, "segment_count": 4, "focused_segment": 0, "focus_start_utf16": 0, "focus_len_utf16": 2, "segments": ["こう", "する", "必要が", "ある"], "segment_readings": ["こう", "する", "ひつようが", "ある"], "selected_index": 0, "flags": []}}
+      ],
+      "final": {"A": {"state": "CONVERTING", "preedit": "こうする必要がある"}}
+    },
+    {
+      "id": "CONV-SPACE-NEXT-SHOWS-LIST",
+      "purpose": "CONVERTING の Space は注目文節の次の候補へ進み、候補一覧を出す",
+      "contract": ["4.1 CONVERTING/Space、↓", "4.2 一覧を出す時機"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "space", "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "selected_index": 1, "list_id": "same", "flags": ["SHOW_CANDIDATES"], "segment_count": 1, "focused_segment": 0}},
+        {"op": "key", "kind": "down", "expect": {"selected_index": 2, "list_id": "same", "flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "down", "mods": ["shift"], "expect": {"selected_index": 3, "flags": ["SHOW_CANDIDATES"]}}
+      ],
+      "final": {"A": {"committed": "", "state": "CONVERTING"}}
+    },
+    {
+      "id": "CONV-PREV-WRAPS-TO-LAST",
+      "purpose": "先頭の候補での Shift+Space と ↑ は末尾の候補へ回る",
+      "contract": ["4.1 CONVERTING/Shift+Space、↑（先頭の前は末尾）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "up", "expect": {"handled": 1, "state": "CONVERTING", "selected_index": "last", "list_id": "same", "flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "down", "expect": {"selected_index": 0, "flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "space", "mods": ["shift"], "expect": {"selected_index": "last", "flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "space", "expect": {"selected_index": 0}},
+        {"op": "key", "kind": "up", "mods": ["shift"], "expect": {"selected_index": "last"}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    },
+    {
+      "id": "CONV-WALK-FULL-CYCLE",
+      "purpose": "候補数ぶん進むと元の候補へ戻る。4 通りの進み方のどれでも同じ",
+      "contract": ["4.1 CONVERTING/Space、↓（末尾の次は先頭）", "4.1 CONVERTING/Shift+Space、↑", "4.2 一覧の内容、順序、id は変わらない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "walk", "via": "space", "expect": {"selected_index": 0, "list_id": "same"}},
+        {"op": "walk", "via": "down", "expect": {"selected_index": 0, "list_id": "same"}},
+        {"op": "walk", "via": "shift_space", "expect": {"selected_index": 0, "list_id": "same"}},
+        {"op": "walk", "via": "up", "expect": {"selected_index": 0, "list_id": "same"}}
+      ],
+      "final": {"A": {"state": "CONVERTING", "preedit": "漢字"}}
+    },
+    {
+      "id": "CONV-STEP-ONLY-FOCUSED-SEGMENT",
+      "purpose": "候補を進めても、注目文節以外の文節と、文節の区切りは変わらない",
+      "contract": ["4.1 CONVERTING/Space、↓（注目文節の次の候補へ）", "4.5 文節"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "right", "expect": {"focused_segment": 1}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "segment_count": 4, "focused_segment": 1, "selected_index": 1, "segment_readings": ["こう", "する", "ひつようが", "ある"], "flags": ["SHOW_CANDIDATES"]}},
+        {"op": "move_to", "text": "刷る", "via": "space", "expect": {"segments": ["こう", "刷る", "必要が", "ある"], "preedit": "こう刷る必要がある", "focus_start_utf16": 2, "focus_len_utf16": 2, "preedit_len_utf16": 9}}
+      ],
+      "final": {"A": {"state": "CONVERTING", "preedit": "こう刷る必要がある"}}
+    },
+    {
+      "id": "CONV-PREEDIT-FOLLOWS-SELECTION",
+      "purpose": "CONVERTING の未確定文字列は、各文節の選択中の候補を連結したもの",
+      "contract": ["4.5 未確定文字列は、各文節の選択中の候補を左から連結したもの"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "move_to", "text": "幹事", "via": "space", "expect": {"preedit": "幹事", "selected_text": "幹事", "focus_len_utf16": 2}},
+        {"op": "move_to", "text": "かんじ", "via": "down", "expect": {"preedit": "かんじ", "preedit_len_utf16": 3, "focus_len_utf16": 3, "caret_utf16": 3}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かんじ", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "かんじ"}}
+    },
+    {
+      "id": "CONV-ENTER-COMMITS-ALL-SEGMENTS",
+      "purpose": "Enter はすべての文節の選択中の候補を確定して IDLE へ戻る",
+      "contract": ["4.1 CONVERTING/Enter"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "enter", "expect": {"handled": 1, "state": "IDLE", "commit": "こうする必要がある", "preedit": "", "segment_count": 0, "candidate_count": 0, "list_id": "zero", "flags": []}},
+        {"op": "key", "kind": "enter", "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "こうする必要がある", "client": "こうする必要がある\n"}}
+    },
+    {
+      "id": "CONV-ENTER-COMMITS-SELECTED",
+      "purpose": "別の候補を選んだ文節は、その候補で確定される",
+      "contract": ["4.1 CONVERTING/Enter", "4.4「刷る」を選べること"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "right"},
+        {"op": "move_to", "text": "刷る", "via": "space"},
+        {"op": "key", "kind": "enter", "expect": {"commit": "こう刷る必要がある", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "こう刷る必要がある"}}
+    },
+    {
+      "id": "CONV-ESCAPE-BACK-TO-READING",
+      "purpose": "Escape は変換をやめ、かなの読み全体を未確定文字列として COMPOSING へ戻る。キャレットは末尾。文字は消さない",
+      "contract": ["4.1 CONVERTING/Escape、Backspace"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "right"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "escape", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "こうするひつようがある", "preedit_len_utf16": 11, "caret_utf16": 11, "segment_count": 0, "candidate_count": 0, "list_id": "zero", "flags": [], "focus_len_utf16": 0}},
+        {"op": "key", "kind": "escape", "expect": {"handled": 1, "state": "IDLE", "commit": "", "preedit": ""}}
+      ],
+      "final": {"A": {"committed": "", "client": "", "state": "IDLE"}}
+    },
+    {
+      "id": "CONV-BACKSPACE-BACK-TO-READING",
+      "purpose": "CONVERTING の Backspace は Escape と同じく読みへ戻り、文字を消さない。もう一度押すと 1 単位消える",
+      "contract": ["4.1 CONVERTING/Escape、Backspace", "4.1 COMPOSING/Backspace"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "backspace", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "かんじ", "caret_utf16": 3}},
+        {"op": "key", "kind": "backspace", "expect": {"state": "COMPOSING", "preedit": "かん", "caret_utf16": 2}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かん"}}
+      ],
+      "final": {"A": {"committed": "かん"}}
+    },
+    {
+      "id": "CONV-ESCAPE-THEN-CONVERT-AGAIN",
+      "purpose": "読みへ戻ってからもう一度変換すると、区切りと選択は最初からやり直され、新しい候補一覧になる",
+      "contract": ["4.5 伸縮で指定した区切りは、Escape で読みへ戻ると失われる", "4.2 文節ができるたびに新しい candidate_list_id を発行する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "right", "remember": "first"},
+        {"op": "move_to", "text": "刷る", "via": "space"},
+        {"op": "key", "kind": "escape", "expect": {"state": "COMPOSING"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"], "focused_segment": 0, "selected_index": 0, "list_id": "new", "flags": []}},
+        {"op": "key", "kind": "right", "expect": {"selected_index": 0, "different_list_from": "first", "focused_text": "する"}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    },
+    {
+      "id": "CONV-ESCAPE-THEN-TYPE",
+      "purpose": "読みへ戻った後に打った文字は、読みの末尾に続く",
+      "contract": ["4.1 CONVERTING/Escape（キャレットは末尾）", "4.1 COMPOSING/印字可能な文字"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "escape", "expect": {"preedit": "かんじ", "caret_utf16": 3}},
+        {"op": "type", "text": "ka", "expect": {"preedit": "かんじか", "caret_utf16": 4}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "backspace", "expect": {"preedit": "かんか", "caret_utf16": 2}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かんか"}}
+      ],
+      "final": {"A": {"committed": "かんか"}}
+    },
+    {
+      "id": "CONV-CHAR-COMMITS-AND-STARTS",
+      "purpose": "CONVERTING で入力を開始できる文字を打つと、すべての文節を確定し、その文字で新しい COMPOSING を一つの応答で始める",
+      "contract": ["4.1 CONVERTING/入力を開始できる文字", "4 一つの応答が確定と新しい未確定文字列の両方を含むことがある"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "char", "char": "n", "expect": {"handled": 1, "state": "COMPOSING", "commit": "漢字", "preedit": "n", "preedit_len_utf16": 1, "caret_utf16": 1, "segment_count": 0, "candidate_count": 0, "list_id": "zero", "flags": []}},
+        {"op": "key", "kind": "char", "char": "i", "expect": {"commit": "", "preedit": "に"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "に"}}
+      ],
+      "final": {"A": {"committed": "漢字に", "client": "漢字に"}}
+    },
+    {
+      "id": "CONV-CHAR-COMMITS-ALL-SEGMENTS",
+      "purpose": "文字による確定は、選び直した文節を含むすべての文節を確定する",
+      "contract": ["4.1 CONVERTING/入力を開始できる文字（すべての文節を確定し）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "right"},
+        {"op": "move_to", "text": "刷る", "via": "space"},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"handled": 1, "state": "COMPOSING", "commit": "こう刷る必要がある", "preedit": "あ"}}
+      ],
+      "final": {"A": {"committed": "こう刷る必要がある", "preedit": "あ"}}
+    },
+    {
+      "id": "CONV-DIGIT-SYMBOL-UPPERCASE-START",
+      "purpose": "CONVERTING で数字、表の記号、大文字を打っても、確定してその文字で新しい入力が始まる",
+      "contract": ["4.1 CONVERTING/入力を開始できる文字", "4.1 IDLE/入力を開始できる文字（英字、数字、4.3 の表にある記号）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "char", "char": "3", "expect": {"handled": 1, "state": "COMPOSING", "commit": "漢字", "preedit": "3"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING"}},
+        {"op": "key", "kind": "char", "char": ".", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "。"}},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING"}},
+        {"op": "key", "kind": "char", "char": "M", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "M"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "M"}}
+      ],
+      "final": {"A": {"state": "IDLE"}}
+    },
+    {
+      "id": "CONV-NONSTARTING-CHAR-COMMITS-AND-PASSES",
+      "purpose": "CONVERTING で入力を開始できない印字可能な文字を打つと、すべての文節を確定して IDLE へ戻り、handled = 0 を返す",
+      "contract": ["4.1 CONVERTING/入力を開始できない印字可能な文字", "4 確定と handled == 0 の両方を含むこともある"],
+      "basis": "explicit",
+      "note": "ホストは確定を挿入してから元の文字をアプリへ渡す。模擬のクライアントでは 漢字@ の順になる。",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "char", "char": "@", "expect": {"handled": 0, "state": "IDLE", "commit": "漢字", "preedit": "", "segment_count": 0, "flags": []}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "char", "char": "'", "expect": {"handled": 0, "state": "IDLE", "commit": "漢字"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "char", "char": "あ", "expect": {"handled": 0, "state": "IDLE", "commit": "漢字"}}
+      ],
+      "final": {"A": {"committed": "漢字漢字漢字", "client": "漢字@漢字'漢字あ", "state": "IDLE"}}
+    },
+    {
+      "id": "CONV-IGNORED-KEYS",
+      "purpose": "CONVERTING の Tab、前方削除、その他のキーは消費して無視する（Shift 付きも同じ）",
+      "contract": ["4.1 CONVERTING/Tab、前方削除、その他", "4.1 Shift 付きの Tab、前方削除は Shift なしと同じ"],
+      "basis": "explicit",
+      "note": "U+001B を持つ文字キーは SOH_KEY_OTHER として読む（Escape キーではない）。",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "right"},
+        {"op": "key", "kind": "space", "expect": {"flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "tab", "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "CONVERTING", "flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "delete_forward", "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "CONVERTING", "flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "other", "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "CONVERTING", "flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "tab", "mods": ["shift"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "CONVERTING"}},
+        {"op": "key", "kind": "delete_forward", "mods": ["shift"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "CONVERTING"}},
+        {"op": "key", "kind": "char", "codepoint": 27, "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "CONVERTING"}}
+      ],
+      "final": {"A": {"committed": "", "client": "", "state": "CONVERTING"}}
+    },
+    {
+      "id": "CONV-FOCUS-LEFT-RIGHT",
+      "purpose": "← と → は注目を左、右の文節へ移す。端では動かない。文節の表記と区切りは変わらない",
+      "contract": ["4.1 CONVERTING/←、→", "4.5 focus_start_utf16 と focus_len_utf16 は注目文節の範囲"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "right", "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "focused_segment": 1, "focus_start_utf16": 2, "focus_len_utf16": 2, "segments": ["こう", "する", "必要が", "ある"], "flags": [], "caret_utf16": 9}},
+        {"op": "key", "kind": "right", "expect": {"focused_segment": 2, "focus_start_utf16": 4, "focus_len_utf16": 3}},
+        {"op": "key", "kind": "right", "expect": {"focused_segment": 3, "focus_start_utf16": 7, "focus_len_utf16": 2}},
+        {"op": "key", "kind": "right", "expect": {"handled": 1, "state": "CONVERTING", "focused_segment": 3, "focus_start_utf16": 7, "focus_len_utf16": 2, "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "left", "expect": {"focused_segment": 2}},
+        {"op": "key", "kind": "left", "expect": {"focused_segment": 1}},
+        {"op": "key", "kind": "left", "expect": {"focused_segment": 0, "focus_start_utf16": 0, "focus_len_utf16": 2}},
+        {"op": "key", "kind": "left", "expect": {"handled": 1, "state": "CONVERTING", "focused_segment": 0, "segments": ["こう", "する", "必要が", "ある"]}}
+      ],
+      "final": {"A": {"committed": "", "state": "CONVERTING", "preedit": "こうする必要がある"}}
+    },
+    {
+      "id": "CONV-FOCUS-HOME-END",
+      "purpose": "Home と End は注目を最初、最後の文節へ移す（Shift 付きも同じ）",
+      "contract": ["4.1 CONVERTING/Home、End", "4.1 Shift 付きの Home、End は Shift なしと同じ"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "end", "expect": {"handled": 1, "state": "CONVERTING", "focused_segment": 3, "focus_start_utf16": 7, "focus_len_utf16": 2, "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "end", "expect": {"focused_segment": 3}},
+        {"op": "key", "kind": "home", "expect": {"handled": 1, "focused_segment": 0, "focus_start_utf16": 0, "focus_len_utf16": 2}},
+        {"op": "key", "kind": "home", "expect": {"focused_segment": 0}},
+        {"op": "key", "kind": "right", "expect": {"focused_segment": 1}},
+        {"op": "key", "kind": "end", "mods": ["shift"], "expect": {"focused_segment": 3}},
+        {"op": "key", "kind": "home", "mods": ["shift"], "expect": {"focused_segment": 0}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    },
+    {
+      "id": "CONV-FOCUS-MOVE-HIDES-LIST",
+      "purpose": "注目を移すと候補一覧は隠れる。移った先で候補を進めると、その文節の一覧が出る",
+      "contract": ["4.1 CONVERTING/←、→（SOH_RESPONSE_SHOW_CANDIDATES を下ろす）", "4.2 注目を移した直後は出さず、候補を進めるか選んだときに出す"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "こうする必要がある", "segments": ["こう", "する", "必要が", "ある"]}},
+        {"op": "key", "kind": "space", "expect": {"flags": ["SHOW_CANDIDATES"], "focused_segment": 0}},
+        {"op": "key", "kind": "right", "expect": {"flags": [], "focused_segment": 1, "selected_index": 0}},
+        {"op": "key", "kind": "space", "expect": {"flags": ["SHOW_CANDIDATES"], "focused_segment": 1}},
+        {"op": "key", "kind": "left", "expect": {"flags": [], "focused_segment": 0}},
+        {"op": "key", "kind": "down", "expect": {"flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "end", "expect": {"flags": [], "focused_segment": 3}},
+        {"op": "key", "kind": "up", "expect": {"flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "home", "expect": {"flags": [], "focused_segment": 0}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    },
+    {
+      "id": "CONV-FOCUS-KEYS-AT-EDGE-HIDE-LIST",
+      "purpose": "注目が端にあって動かなかった場合も、←、→、Home、End は候補一覧を隠す",
+      "contract": ["4.1 CONVERTING/←、→（動かなかった場合も含めて、SOH_RESPONSE_SHOW_CANDIDATES を下ろす）", "4.1 CONVERTING/Home、End（SOH_RESPONSE_SHOW_CANDIDATES を下ろす）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "space", "expect": {"flags": ["SHOW_CANDIDATES"], "selected_index": 1}},
+        {"op": "key", "kind": "right", "expect": {"handled": 1, "state": "CONVERTING", "flags": [], "focused_segment": 0, "selected_index": 1, "list_id": "same"}},
+        {"op": "key", "kind": "space", "expect": {"flags": ["SHOW_CANDIDATES"], "selected_index": 2}},
+        {"op": "key", "kind": "left", "expect": {"flags": [], "selected_index": 2}},
+        {"op": "key", "kind": "down", "expect": {"flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "home", "expect": {"flags": [], "focused_segment": 0}},
+        {"op": "key", "kind": "up", "expect": {"flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "end", "expect": {"flags": [], "focused_segment": 0}},
+        {"op": "key", "kind": "space", "expect": {"flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "char", "char": "f", "mods": ["control"], "expect": {"flags": []}},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "char", "char": "a", "mods": ["control"], "expect": {"flags": []}}
+      ],
+      "final": {"A": {"committed": "", "state": "CONVERTING"}}
+    },
+    {
+      "id": "CONV-SINGLE-SEGMENT-ARROWS",
+      "purpose": "文節が一つのとき、←、→、Home、End は注目を動かさず、何も確定しない",
+      "contract": ["4.1 CONVERTING/←、→（端では動かない）", "4.1 CONVERTING/Home、End"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "left", "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "漢字", "segment_count": 1, "focused_segment": 0, "list_id": "same", "selected_index": 0}},
+        {"op": "key", "kind": "right", "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "漢字", "segment_count": 1, "focused_segment": 0, "list_id": "same", "selected_index": 0}},
+        {"op": "key", "kind": "home", "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "漢字", "segment_count": 1, "focused_segment": 0, "list_id": "same", "selected_index": 0}},
+        {"op": "key", "kind": "end", "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "漢字", "segment_count": 1, "focused_segment": 0, "list_id": "same", "selected_index": 0}}
+      ],
+      "final": {"A": {"committed": "", "state": "CONVERTING"}}
+    },
+    {
+      "id": "CONV-SHIFT-KEYS-SAME",
+      "purpose": "CONVERTING で Shift 付きの Enter、Escape、Backspace は Shift なしと同じ",
+      "contract": ["4.1 Shift 付きの Enter、Escape、Backspace は、Shift なしと同じに扱う"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "escape", "mods": ["shift"], "expect": {"handled": 1, "state": "COMPOSING", "preedit": "かんじ"}},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "backspace", "mods": ["shift"], "expect": {"handled": 1, "state": "COMPOSING", "preedit": "かんじ"}},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "enter", "mods": ["shift"], "expect": {"handled": 1, "state": "IDLE", "commit": "漢字"}}
+      ],
+      "final": {"A": {"committed": "漢字"}}
+    },
+    {
+      "id": "CONV-SPACE-AS-CHAR",
+      "purpose": "CONVERTING で U+0020 を持つ文字キーは Space として次の候補へ進む",
+      "contract": ["include/soh_core.h SohKeyEvent.codepoint", "4.1 CONVERTING/Space、↓"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "key", "kind": "char", "codepoint": 32, "expect": {"handled": 1, "state": "CONVERTING", "selected_index": 1, "flags": ["SHOW_CANDIDATES"]}}
+      ],
+      "final": {"A": {"state": "CONVERTING"}}
+    }
+  ]
+}

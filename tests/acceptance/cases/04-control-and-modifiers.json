@@ -1,0 +1,369 @@
+{
+  "schema": 2,
+  "suite": "control-and-modifiers",
+  "title": "契約 4.1: Control の表、修飾付きのイベント（確定してから渡す）、未定義の修飾ビット",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面に由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 3 の契約）と include/soh_core.h から、製品コードを読まずに導出した。期待値は作成者が決め、JSON への書き出しにだけ補助スクリプトを使った。この JSON が正本である。",
+  "created": "2026-11-29",
+  "context": "なし。入力開始前の文脈、学習状態、作業範囲を使わない条件（文脈なし）。エンジンは soh_engine_new（組み込みの人工辞書）。",
+  "cases": [
+    {
+      "id": "CTRL-H-BACKSPACE",
+      "purpose": "Control+H は Backspace として扱う（COMPOSING ではキャレットの前の 1 単位を消す）",
+      "contract": ["4.1 Control の表（H）", "4.1 COMPOSING/Backspace"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku", "expect": {"preedit": "かきく"}},
+        {"op": "key", "kind": "char", "char": "h", "mods": ["control"], "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "かき", "caret_utf16": 2}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "h", "mods": ["control"], "expect": {"preedit": "き", "caret_utf16": 0}},
+        {"op": "key", "kind": "char", "char": "h", "mods": ["control"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "き"}},
+        {"op": "key", "kind": "end"},
+        {"op": "key", "kind": "char", "char": "h", "mods": ["control"], "expect": {"handled": 1, "state": "IDLE", "preedit": ""}},
+        {"op": "key", "kind": "char", "char": "h", "mods": ["control"], "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "", "client": "", "state": "IDLE"}}
+    },
+    {
+      "id": "CTRL-D-DELETE-FORWARD",
+      "purpose": "Control+D は前方削除として扱う",
+      "contract": ["4.1 Control の表（D）", "4.1 COMPOSING/前方削除"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku"},
+        {"op": "key", "kind": "char", "char": "d", "mods": ["control"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING", "preedit": "かきく"}},
+        {"op": "key", "kind": "home"},
+        {"op": "key", "kind": "char", "char": "d", "mods": ["control"], "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "きく", "caret_utf16": 0}},
+        {"op": "key", "kind": "char", "char": "d", "mods": ["control"], "expect": {"preedit": "く"}},
+        {"op": "key", "kind": "char", "char": "d", "mods": ["control"], "expect": {"handled": 1, "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "", "state": "IDLE"}}
+    },
+    {
+      "id": "CTRL-B-F-CARET",
+      "purpose": "Control+B、Control+F は ←、→ として扱う（COMPOSING ではキャレットの移動）",
+      "contract": ["4.1 Control の表（B、F）", "4.1 COMPOSING/←、→"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku", "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "char", "char": "b", "mods": ["control"], "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "かきく", "caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "b", "mods": ["control"], "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "f", "mods": ["control"], "expect": {"handled": 1, "caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "f", "mods": ["control"], "expect": {"caret_utf16": 3}},
+        {"op": "key", "kind": "char", "char": "f", "mods": ["control"], "expect": {"caret_utf16": 3}}
+      ],
+      "final": {"A": {"preedit": "かきく"}}
+    },
+    {
+      "id": "CTRL-A-E-CARET",
+      "purpose": "Control+A、Control+E は Home、End として扱う",
+      "contract": ["4.1 Control の表（A、E）", "4.1 COMPOSING/Home、End"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku"},
+        {"op": "key", "kind": "char", "char": "a", "mods": ["control"], "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "かきく", "caret_utf16": 0}},
+        {"op": "type", "text": "o", "expect": {"preedit": "おかきく", "caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "e", "mods": ["control"], "expect": {"handled": 1, "caret_utf16": 4}},
+        {"op": "type", "text": "ke", "expect": {"preedit": "おかきくけ"}}
+      ],
+      "final": {"A": {"committed": "", "preedit": "おかきくけ"}}
+    },
+    {
+      "id": "CTRL-B-FIXES-PENDING-N",
+      "purpose": "Control+B も ← と同じく、途中の綴りを確定してから動く",
+      "contract": ["4.1 Control の表（B）", "4.3 途中の綴りの確定（キャレットの移動）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan", "expect": {"preedit": "かn"}},
+        {"op": "key", "kind": "char", "char": "b", "mods": ["control"], "expect": {"state": "COMPOSING", "preedit": "かん", "caret_utf16": 1}}
+      ],
+      "final": {"A": {"preedit": "かん"}}
+    },
+    {
+      "id": "CTRL-M-ENTER",
+      "purpose": "Control+M は Enter として扱う",
+      "contract": ["4.1 Control の表（M）", "4.1 COMPOSING/Enter", "4.1 CONVERTING/Enter"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "hon"},
+        {"op": "key", "kind": "char", "char": "m", "mods": ["control"], "expect": {"handled": 1, "state": "IDLE", "commit": "ほん"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "char", "char": "m", "mods": ["control"], "expect": {"handled": 1, "state": "IDLE", "commit": "漢字"}},
+        {"op": "key", "kind": "char", "char": "m", "mods": ["control"], "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "ほん漢字", "client": "ほん漢字"}}
+    },
+    {
+      "id": "CTRL-P-N",
+      "purpose": "Control+P、Control+N は ↑、↓ として扱う（COMPOSING では無視、CONVERTING では候補の移動）",
+      "contract": ["4.1 Control の表（P、N）", "4.1 COMPOSING/Tab、↑、↓", "4.1 CONVERTING/Space、↓", "4.1 CONVERTING/Shift+Space、↑"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "char", "char": "p", "mods": ["control"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING"}},
+        {"op": "key", "kind": "char", "char": "n", "mods": ["control"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "COMPOSING"}},
+        {"op": "key", "kind": "space", "expect": {"selected_index": 0, "flags": []}},
+        {"op": "key", "kind": "char", "char": "n", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "selected_index": 1, "list_id": "same", "flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "char", "char": "n", "mods": ["control"], "expect": {"selected_index": 2}},
+        {"op": "key", "kind": "char", "char": "p", "mods": ["control"], "expect": {"handled": 1, "selected_index": 1, "flags": ["SHOW_CANDIDATES"]}},
+        {"op": "key", "kind": "char", "char": "p", "mods": ["control"], "expect": {"selected_index": 0}},
+        {"op": "key", "kind": "char", "char": "p", "mods": ["control"], "expect": {"selected_index": "last"}}
+      ],
+      "final": {"A": {"committed": "", "state": "CONVERTING"}}
+    },
+    {
+      "id": "CTRL-CONVERTING-FOCUS-KEYS",
+      "purpose": "CONVERTING では Control+B、F、A、E は注目の移動として扱う",
+      "contract": ["4.1 Control の表（B、F、A、E）", "4.1 CONVERTING/←、→", "4.1 CONVERTING/Home、End"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "char", "char": "f", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "focused_segment": 1}},
+        {"op": "key", "kind": "char", "char": "e", "mods": ["control"], "expect": {"focused_segment": 3}},
+        {"op": "key", "kind": "char", "char": "b", "mods": ["control"], "expect": {"focused_segment": 2}},
+        {"op": "key", "kind": "char", "char": "a", "mods": ["control"], "expect": {"focused_segment": 0}},
+        {"op": "key", "kind": "char", "char": "b", "mods": ["control"], "expect": {"focused_segment": 0, "segments": ["こう", "する", "必要が", "ある"]}}
+      ],
+      "final": {"A": {"state": "CONVERTING", "preedit": "こうする必要がある"}}
+    },
+    {
+      "id": "CTRL-H-D-CONVERTING",
+      "purpose": "CONVERTING では Control+H は読みへ戻り、Control+D は無視する",
+      "contract": ["4.1 Control の表（H、D）", "4.1 CONVERTING/Escape、Backspace", "4.1 CONVERTING/Tab、前方削除、その他"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "char", "char": "d", "mods": ["control"], "expect": {"handled": 1, "unchanged": true, "commit": "", "state": "CONVERTING"}},
+        {"op": "key", "kind": "char", "char": "h", "mods": ["control"], "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "かんじ", "caret_utf16": 3}}
+      ],
+      "final": {"A": {"committed": "", "preedit": "かんじ"}}
+    },
+    {
+      "id": "CTRL-I-O-RESIZE",
+      "purpose": "CONVERTING では Control+I、Control+O は文節を縮める、伸ばす操作として扱う",
+      "contract": ["4.1 Control の表（I、O）", "4.1 CONVERTING/Shift+←、Shift+→", "4.4 文節の伸縮の例"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kyouhaishaniiku"},
+        {"op": "key", "kind": "space", "expect": {"segments": ["今日は", "医者に", "行く"]}},
+        {"op": "key", "kind": "char", "char": "i", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "segments": ["今日", "歯医者に", "行く"], "segment_readings": ["きょう", "はいしゃに", "いく"], "focused_segment": 0, "flags": []}},
+        {"op": "key", "kind": "char", "char": "o", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "segments": ["今日は", "医者に", "行く"], "segment_readings": ["きょうは", "いしゃに", "いく"], "focused_segment": 0}}
+      ],
+      "final": {"A": {"committed": "", "preedit": "今日は医者に行く"}}
+    },
+    {
+      "id": "CTRL-LETTER-CASE-INSENSITIVE",
+      "purpose": "Control の表の英字は大文字と小文字を区別しない（Shift のビットがなければ、大文字の値でも同じ）",
+      "contract": ["4.1 英字は Shift がないときだけで、大文字と小文字を区別しない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku"},
+        {"op": "key", "kind": "char", "char": "H", "mods": ["control"], "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "かき"}},
+        {"op": "key", "kind": "char", "char": "B", "mods": ["control", "caps_lock"], "expect": {"handled": 1, "preedit": "かき", "caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "E", "mods": ["control"], "expect": {"caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "M", "mods": ["control"], "expect": {"handled": 1, "state": "IDLE", "commit": "かき"}}
+      ],
+      "final": {"A": {"committed": "かき", "client": "かき"}}
+    },
+    {
+      "id": "CTRL-SHIFT-LETTER-IS-MODIFIED",
+      "purpose": "Control+Shift+英字は表のキーではなく、修飾付きとして確定してから渡す",
+      "contract": ["4.1 英字は Shift がないときだけ", "4.1 COMPOSING と CONVERTING での修飾付きのイベントは確定を行って IDLE へ戻り、handled = 0 を返す"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku"},
+        {"op": "key", "kind": "char", "char": "h", "mods": ["control", "shift"], "expect": {"handled": 0, "state": "IDLE", "commit": "かきく", "preedit": ""}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "char", "char": "k", "mods": ["control", "shift"], "expect": {"handled": 0, "state": "IDLE", "commit": "漢字"}}
+      ],
+      "final": {"A": {"committed": "かきく漢字", "client": "かきく漢字", "state": "IDLE"}}
+    },
+    {
+      "id": "CTRL-WITH-OPTION-OR-COMMAND-IS-MODIFIED",
+      "purpose": "Option や Command が一緒に付いた Control+英字は表のキーではなく、修飾付きとして扱う",
+      "contract": ["4.1 Control が付き、Option と Command がない次の文字キー"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kaki"},
+        {"op": "key", "kind": "char", "char": "h", "mods": ["control", "option"], "expect": {"handled": 0, "state": "IDLE", "commit": "かき"}},
+        {"op": "type", "text": "kaki"},
+        {"op": "key", "kind": "char", "char": "b", "mods": ["control", "command"], "expect": {"handled": 0, "state": "IDLE", "commit": "かき"}},
+        {"op": "type", "text": "kaki"},
+        {"op": "key", "kind": "char", "char": ";", "mods": ["control", "option"], "expect": {"handled": 0, "state": "IDLE", "commit": "かき"}}
+      ],
+      "final": {"A": {"committed": "かきかきかき", "client": "かきかきかき"}}
+    },
+    {
+      "id": "CTRL-UNLISTED-KEYS-ARE-MODIFIED",
+      "purpose": "表にない Control+文字（C、Z、R、数字など）と Control+文字以外のキーは、修飾付きとして確定してから渡す",
+      "contract": ["4.1 これ以外で Control、Option、Command のいずれかを含むイベントを「修飾付き」と呼ぶ"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "char", "char": "c", "mods": ["control"], "expect": {"handled": 0, "state": "IDLE", "commit": "か"}},
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "char", "char": "z", "mods": ["control"], "expect": {"handled": 0, "state": "IDLE", "commit": "か"}},
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "char", "char": "r", "mods": ["control"], "expect": {"handled": 0, "state": "IDLE", "commit": "か"}},
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "char", "char": "1", "mods": ["control"], "expect": {"handled": 0, "state": "IDLE", "commit": "か"}},
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "char", "char": ",", "mods": ["control"], "expect": {"handled": 0, "state": "IDLE", "commit": "か"}},
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "left", "mods": ["control"], "expect": {"handled": 0, "state": "IDLE", "commit": "か"}},
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "space", "mods": ["control"], "expect": {"handled": 0, "state": "IDLE", "commit": "か"}},
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "enter", "mods": ["control"], "expect": {"handled": 0, "state": "IDLE", "commit": "か"}},
+        {"op": "type", "text": "ka"},
+        {"op": "key", "kind": "backspace", "mods": ["control"], "expect": {"handled": 0, "state": "IDLE", "commit": "か"}}
+      ],
+      "final": {"A": {"committed": "かかかかかかかかか", "client": "かかかかかかかかか"}}
+    },
+    {
+      "id": "CTRL-SCRIPT-KEYS-WITH-AND-WITHOUT-SHIFT",
+      "purpose": "Control+; と Control+: は、その文字を生む打鍵であれば Shift の有無を問わない",
+      "contract": ["4.1 記号（; と :）は、その文字を生む打鍵であれば Shift の有無を問わない", "4.4 文字種を変える例"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "char", "char": ";", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "commit": "", "preedit": "ｶﾝｼﾞ", "segment_count": 1}},
+        {"op": "key", "kind": "escape"},
+        {"op": "key", "kind": "escape"},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "char", "char": ";", "mods": ["control", "shift"], "expect": {"handled": 1, "state": "CONVERTING", "preedit": "ｶﾝｼﾞ"}},
+        {"op": "key", "kind": "escape"},
+        {"op": "key", "kind": "escape"},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "char", "char": ":", "mods": ["control", "shift"], "expect": {"handled": 1, "state": "CONVERTING", "preedit": "kanji"}},
+        {"op": "key", "kind": "escape"},
+        {"op": "key", "kind": "escape"},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "char", "char": ":", "mods": ["control"], "expect": {"handled": 1, "state": "CONVERTING", "preedit": "kanji"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "kanji"}}
+      ],
+      "final": {"A": {"committed": "kanji"}}
+    },
+    {
+      "id": "MOD-COMPOSING-COMMITS-THEN-PASSES",
+      "purpose": "COMPOSING での修飾付きのイベントは、soh_session_commit と同じ確定を行って IDLE へ戻り、handled = 0 を返す",
+      "contract": ["4.1 COMPOSING と CONVERTING での修飾付きのイベント", "4 確定と handled == 0 の両方を含むこともある"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "char", "char": "a", "mods": ["command"], "expect": {"handled": 0, "state": "IDLE", "commit": "かんじ", "preedit": "", "preedit_len_utf16": 0}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "left", "mods": ["option"], "expect": {"handled": 0, "state": "IDLE", "commit": "かんじ"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "enter", "mods": ["command"], "expect": {"handled": 0, "state": "IDLE", "commit": "かんじ"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "tab", "mods": ["command", "shift"], "expect": {"handled": 0, "state": "IDLE", "commit": "かんじ"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "other", "mods": ["option", "caps_lock"], "expect": {"handled": 0, "state": "IDLE", "commit": "かんじ"}}
+      ],
+      "final": {"A": {"committed": "かんじかんじかんじかんじかんじ", "client": "かんじかんじかんじかんじかんじ", "state": "IDLE"}}
+    },
+    {
+      "id": "MOD-COMPOSING-FIXES-N",
+      "purpose": "修飾付きのイベントによる確定は、末尾の n を「ん」にする",
+      "contract": ["4.3 途中の綴りの確定（修飾付きのキーによる確定）", "4.3 キー以外による確定も、Enter と同じく末尾の n を「ん」にする"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan", "expect": {"preedit": "かn"}},
+        {"op": "key", "kind": "char", "char": "a", "mods": ["command"], "expect": {"handled": 0, "state": "IDLE", "commit": "かん"}},
+        {"op": "type", "text": "hon"},
+        {"op": "key", "kind": "left", "mods": ["option"], "expect": {"handled": 0, "commit": "ほん"}},
+        {"op": "type", "text": "ny"},
+        {"op": "key", "kind": "char", "char": "z", "mods": ["command"], "expect": {"handled": 0, "commit": "んy"}},
+        {"op": "type", "text": "kak"},
+        {"op": "key", "kind": "char", "char": "z", "mods": ["command"], "expect": {"handled": 0, "commit": "かk"}}
+      ],
+      "final": {"A": {"committed": "かんほんんyかk", "client": "かんほんんyかk"}}
+    },
+    {
+      "id": "MOD-COMPOSING-CARET-MIDDLE",
+      "purpose": "キャレットが途中にあっても、修飾付きのイベントは未確定文字列の全体を確定する",
+      "contract": ["4.1 COMPOSING と CONVERTING での修飾付きのイベント"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kakiku"},
+        {"op": "key", "kind": "home"},
+        {"op": "key", "kind": "char", "char": "a", "mods": ["command"], "expect": {"handled": 0, "state": "IDLE", "commit": "かきく"}}
+      ],
+      "final": {"A": {"committed": "かきく"}}
+    },
+    {
+      "id": "MOD-CONVERTING-COMMITS-ALL",
+      "purpose": "CONVERTING での修飾付きのイベントは、すべての文節の選択中の候補を確定して IDLE へ戻り、handled = 0 を返す",
+      "contract": ["4.1 COMPOSING と CONVERTING での修飾付きのイベント", "3 変換中は、すべての文節の選択中の候補を確定する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kousuruhitsuyougaaru"},
+        {"op": "key", "kind": "space"},
+        {"op": "key", "kind": "right"},
+        {"op": "move_to", "text": "刷る", "via": "space"},
+        {"op": "key", "kind": "char", "char": "a", "mods": ["command"], "expect": {"handled": 0, "state": "IDLE", "commit": "こう刷る必要がある", "preedit": "", "segment_count": 0, "flags": []}}
+      ],
+      "final": {"A": {"committed": "こう刷る必要がある", "client": "こう刷る必要がある"}}
+    },
+    {
+      "id": "MOD-COMMIT-NOT-DUPLICATED",
+      "purpose": "修飾付きのイベントで確定した後は、何も残っていない。続く commit は空で、次の入力は新しく始まる",
+      "contract": ["4.1 COMPOSING と CONVERTING での修飾付きのイベント", "3 セッションは IDLE に戻る"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kanji"},
+        {"op": "key", "kind": "char", "char": "z", "mods": ["command"], "expect": {"handled": 0, "commit": "かんじ", "state": "IDLE"}},
+        {"op": "commit", "expect": {"commit": "", "state": "IDLE"}},
+        {"op": "key", "kind": "char", "char": "z", "mods": ["command"], "expect": {"handled": 0, "unchanged": true, "commit": "", "state": "IDLE"}},
+        {"op": "type", "text": "a", "expect": {"preedit": "あ"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "あ"}}
+      ],
+      "final": {"A": {"committed": "かんじあ", "client": "かんじあ"}}
+    },
+    {
+      "id": "MOD-SHIFT-AND-CAPS-ARE-NOT-MODIFIERS",
+      "purpose": "Shift と Caps Lock だけが付いた文字キーは、修飾付きに数えない",
+      "contract": ["4.1 Shift と Caps Lock は修飾付きに数えない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "k", "mods": ["shift"], "expect": {"handled": 1, "state": "COMPOSING", "preedit": "k"}},
+        {"op": "key", "kind": "char", "char": "a", "mods": ["shift", "caps_lock"], "expect": {"handled": 1, "state": "COMPOSING", "preedit": "か", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "!", "mods": ["shift"], "expect": {"handled": 1, "preedit": "か！"}}
+      ],
+      "final": {"A": {"committed": "", "preedit": "か！"}}
+    },
+    {
+      "id": "MOD-UNDEFINED-BITS-IGNORED",
+      "purpose": "未定義の修飾ビットは無視する",
+      "contract": ["4.1 未定義の修飾ビットと、SOH_KEY_CHAR 以外での codepoint は無視する"],
+      "basis": "explicit",
+      "note": "3 手目は Control と未定義のビット。未定義のビットを無視すると Control+H で、Backspace として最後の 1 単位を消す。",
+      "steps": [
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 107, "modifiers": 256, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "preedit": "k"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 97, "modifiers": 2147483680, "expect": {"status": "OK", "handled": 1, "preedit": "か"}},
+        {"op": "ffi", "call": "raw_key", "kind": 1, "codepoint": 104, "modifiers": 258, "expect": {"status": "OK", "handled": 1, "state": "IDLE", "preedit": ""}}
+      ],
+      "final": {"A": {"committed": "", "state": "IDLE"}}
+    },
+    {
+      "id": "MOD-NONCHAR-CODEPOINT-IGNORED",
+      "purpose": "文字キー以外の種別では codepoint を無視する",
+      "contract": ["4.1 未定義の修飾ビットと、SOH_KEY_CHAR 以外での codepoint は無視する"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kan"},
+        {"op": "ffi", "call": "raw_key", "kind": 3, "codepoint": 97, "modifiers": 0, "expect": {"status": "OK", "handled": 1, "state": "IDLE", "commit": "かん"}},
+        {"op": "type", "text": "kanji"},
+        {"op": "ffi", "call": "raw_key", "kind": 2, "codepoint": 122, "modifiers": 0, "expect": {"status": "OK", "handled": 1, "state": "CONVERTING", "preedit": "漢字"}},
+        {"op": "ffi", "call": "raw_key", "kind": 4, "codepoint": 1114111, "modifiers": 0, "expect": {"status": "OK", "handled": 1, "state": "COMPOSING", "preedit": "かんじ"}}
+      ],
+      "final": {"A": {"committed": "かん", "preedit": "かんじ"}}
+    }
+  ]
+}

@@ -1,0 +1,505 @@
+{
+  "schema": 2,
+  "suite": "digits-symbols-letters",
+  "title": "契約 4.3: 数字、記号の表、数字の間の記号、大文字以降の扱い",
+  "origin": "本プロジェクトで作成した人工例",
+  "terms": "リポジトリのライセンスに従う（ライセンスは未決定）。第三者の辞書、文章、実入力、実画面に由来する文字列を含まない。",
+  "method": "docs/architecture/core-boundary.md（ABI 版 3 の契約）と include/soh_core.h から、製品コードを読まずに導出した。期待値は作成者が決め、JSON への書き出しにだけ補助スクリプトを使った。この JSON が正本である。",
+  "created": "2026-11-29",
+  "context": "なし。入力開始前の文脈、学習状態、作業範囲を使わない条件（文脈なし）。エンジンは soh_engine_new（組み込みの人工辞書）。",
+  "cases": [
+    {
+      "id": "DSL-DIGITS-HALF-WIDTH",
+      "purpose": "数字は半角の数字のまま未確定文字列に入り、かなと混ぜて打てる",
+      "contract": ["4.3 数字は、半角の数字のまま未確定文字列に入る（3nin → 3にん）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "3", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "3"}},
+        {"op": "key", "kind": "char", "char": "n", "expect": {"preedit": "3n"}},
+        {"op": "key", "kind": "char", "char": "i", "expect": {"preedit": "3に"}},
+        {"op": "key", "kind": "char", "char": "n", "expect": {"preedit": "3にn", "preedit_len_utf16": 3, "caret_utf16": 3}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "3にん"}},
+        {"op": "type", "text": "123", "expect": {"preedit": "123"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "123"}},
+        {"op": "type", "text": "ka2ki9", "expect": {"preedit": "か2き9"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "か2き9"}}
+      ],
+      "final": {"A": {"committed": "3にん123か2き9"}}
+    },
+    {
+      "id": "DSL-SYMBOL-TABLE-IN-COMPOSING",
+      "purpose": "表の 13 個の記号は、COMPOSING でも日本語の句読点・記号として入る",
+      "contract": ["4.3 記号の表"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "a"},
+        {"op": "key", "kind": "char", "char": ",", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": ".", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "-", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "!", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "?", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "(", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": ")", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "[", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "]", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "/", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "~", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": ":", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": ";", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "snapshot", "expect": {"preedit": "あ、。ー！？（）「」・〜：；", "preedit_len_utf16": 14}}
+      ],
+      "final": {"A": {"preedit": "あ、。ー！？（）「」・〜：；"}}
+    },
+    {
+      "id": "DSL-SYMBOL-SENTENCES",
+      "purpose": "句読点、かっこ、中点、波ダッシュ、コロンを含む入力",
+      "contract": ["4.3 記号の表"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "a,i.u-e!o?", "expect": {"preedit": "あ、い。うーえ！お？"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "あ、い。うーえ！お？"}},
+        {"op": "type", "text": "[a](i)", "expect": {"preedit": "「あ」（い）"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "「あ」（い）"}},
+        {"op": "type", "text": "a/i~u:e;o", "expect": {"preedit": "あ・い〜う：え；お"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "あ・い〜う：え；お"}}
+      ],
+      "final": {"A": {"committed": "あ、い。うーえ！お？「あ」（い）あ・い〜う：え；お"}}
+    },
+    {
+      "id": "DSL-TILDE-IS-WAVE-DASH",
+      "purpose": "~ は U+301C（波ダッシュ）になる。U+FF5E（全角チルダ）ではない",
+      "contract": ["4.3 記号の表（〜（U+301C））"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "~", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "〜", "preedit_len_utf16": 1}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "〜"}}
+      ],
+      "final": {"A": {"committed": "〜"}}
+    },
+    {
+      "id": "DSL-NUMBER-DOT",
+      "purpose": "数字の間の . は半角のまま（3.5）。打った時点では 。 と表示され、次の数字で直る",
+      "contract": ["4.3 数字と数字の間に打った . , : / - は、打った文字のまま（半角）にする", "4.3 記号を打った時点では表の文字として表示し、直後に数字が打たれた時点で直す"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "3", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "3"}},
+        {"op": "key", "kind": "char", "char": ".", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "3。"}},
+        {"op": "key", "kind": "char", "char": "5", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "3.5"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "3.5", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "3.5"}}
+    },
+    {
+      "id": "DSL-NUMBER-COMMA",
+      "purpose": "数字の間の , は半角のまま（1,000）",
+      "contract": ["4.3 数字と数字の間に打った . , : / - は、打った文字のまま（半角）にする", "4.3 記号を打った時点では表の文字として表示し、直後に数字が打たれた時点で直す"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "1", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "1"}},
+        {"op": "key", "kind": "char", "char": ",", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "1、"}},
+        {"op": "key", "kind": "char", "char": "0", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "1,0"}},
+        {"op": "key", "kind": "char", "char": "0", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "1,00"}},
+        {"op": "key", "kind": "char", "char": "0", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "1,000"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "1,000", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "1,000"}}
+    },
+    {
+      "id": "DSL-NUMBER-COLON",
+      "purpose": "数字の間の : は半角のまま（10:30）",
+      "contract": ["4.3 数字と数字の間に打った . , : / - は、打った文字のまま（半角）にする", "4.3 記号を打った時点では表の文字として表示し、直後に数字が打たれた時点で直す"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "1", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "1"}},
+        {"op": "key", "kind": "char", "char": "0", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "10"}},
+        {"op": "key", "kind": "char", "char": ":", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "10："}},
+        {"op": "key", "kind": "char", "char": "3", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "10:3"}},
+        {"op": "key", "kind": "char", "char": "0", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "10:30"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "10:30", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "10:30"}}
+    },
+    {
+      "id": "DSL-NUMBER-SLASH",
+      "purpose": "数字の間の / は半角のまま（1/2）",
+      "contract": ["4.3 数字と数字の間に打った . , : / - は、打った文字のまま（半角）にする", "4.3 記号を打った時点では表の文字として表示し、直後に数字が打たれた時点で直す"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "1", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "1"}},
+        {"op": "key", "kind": "char", "char": "/", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "1・"}},
+        {"op": "key", "kind": "char", "char": "2", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "1/2"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "1/2", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "1/2"}}
+    },
+    {
+      "id": "DSL-NUMBER-HYPHEN",
+      "purpose": "数字の間の - は半角のまま（3-5）",
+      "contract": ["4.3 数字と数字の間に打った . , : / - は、打った文字のまま（半角）にする", "4.3 記号を打った時点では表の文字として表示し、直後に数字が打たれた時点で直す"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "3", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "3"}},
+        {"op": "key", "kind": "char", "char": "-", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "3ー"}},
+        {"op": "key", "kind": "char", "char": "5", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "3-5"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "3-5", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "3-5"}}
+    },
+    {
+      "id": "DSL-NUMBER-CHAIN",
+      "purpose": "数字と記号が続く場合も、数字に挟まれた記号はそれぞれ半角になる（2026/11/29）",
+      "contract": ["4.3 数字と数字の間に打った . , : / - は、打った文字のまま（半角）にする", "4.3 記号を打った時点では表の文字として表示し、直後に数字が打たれた時点で直す"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "2", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "2"}},
+        {"op": "key", "kind": "char", "char": "0", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "20"}},
+        {"op": "key", "kind": "char", "char": "2", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "202"}},
+        {"op": "key", "kind": "char", "char": "6", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "2026"}},
+        {"op": "key", "kind": "char", "char": "/", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "2026・"}},
+        {"op": "key", "kind": "char", "char": "1", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "2026/1"}},
+        {"op": "key", "kind": "char", "char": "1", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "2026/11"}},
+        {"op": "key", "kind": "char", "char": "/", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "2026/11・"}},
+        {"op": "key", "kind": "char", "char": "2", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "2026/11/2"}},
+        {"op": "key", "kind": "char", "char": "9", "expect": {"handled": 1, "state": "COMPOSING", "commit": "", "preedit": "2026/11/29"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "2026/11/29", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "2026/11/29"}}
+    },
+    {
+      "id": "DSL-NUMBER-MORE-CHAINS",
+      "purpose": "桁区切り、時刻、範囲の連続",
+      "contract": ["4.3 数字と数字の間に打った . , : / - は、打った文字のまま（半角）にする"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "1,000,000", "expect": {"preedit": "1,000,000"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "1,000,000"}},
+        {"op": "type", "text": "10:30:15", "expect": {"preedit": "10:30:15"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "10:30:15"}},
+        {"op": "type", "text": "3.14", "expect": {"preedit": "3.14"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "3.14"}},
+        {"op": "type", "text": "3.5nin", "expect": {"preedit": "3.5にn"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "3.5にん"}},
+        {"op": "type", "text": "ka3-5ki", "expect": {"preedit": "か3-5き"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "か3-5き"}}
+      ],
+      "final": {"A": {"committed": "1,000,00010:30:153.143.5にんか3-5き"}}
+    },
+    {
+      "id": "DSL-NUMBER-SYMBOL-NOT-FOLLOWED-BY-DIGIT",
+      "purpose": "数字の後の記号でも、後ろに数字が続かなければ表の文字のまま",
+      "contract": ["4.3 数字の直後でない記号と、後ろに数字が続かない記号は、表の文字のままである"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "3.", "expect": {"preedit": "3。"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "3。"}},
+        {"op": "type", "text": "3.a", "expect": {"preedit": "3。あ"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "3。あ"}},
+        {"op": "type", "text": "10:ka", "expect": {"preedit": "10：か"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "10：か"}},
+        {"op": "type", "text": "5,6.", "expect": {"preedit": "5,6。"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "5,6。"}},
+        {"op": "type", "text": "1-", "expect": {"preedit": "1ー"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "1ー"}}
+      ],
+      "final": {"A": {"committed": "3。3。あ10：か5,6。1ー"}}
+    },
+    {
+      "id": "DSL-SYMBOL-NOT-AFTER-DIGIT",
+      "purpose": "数字の直後でない記号は、後ろに数字が続いても表の文字のまま",
+      "contract": ["4.3 数字の直後でない記号と、後ろに数字が続かない記号は、表の文字のままである"],
+      "basis": "explicit",
+      "note": "3..5 では、最初の . は後ろに数字が続かず、2 個目の . は数字の直後でないので、どちらも 。 のままである。",
+      "steps": [
+        {"op": "type", "text": ".5", "expect": {"preedit": "。5"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "。5"}},
+        {"op": "type", "text": "a.5", "expect": {"preedit": "あ。5"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "あ。5"}},
+        {"op": "type", "text": "a-1", "expect": {"preedit": "あー1"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "あー1"}},
+        {"op": "type", "text": "3..5", "expect": {"preedit": "3。。5"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "3。。5"}}
+      ],
+      "final": {"A": {"committed": "。5あ。5あー13。。5"}}
+    },
+    {
+      "id": "DSL-NUMBER-OTHER-TABLE-SYMBOLS-STAY",
+      "purpose": "数字に挟まれても、. , : / - 以外の表の記号は表の文字のまま",
+      "contract": ["4.3 数字と数字の間に打った . , : / - は…（この 5 個だけ）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "3!5", "expect": {"preedit": "3！5"}},
+        {"op": "key", "kind": "enter"},
+        {"op": "type", "text": "3?5", "expect": {"preedit": "3？5"}},
+        {"op": "key", "kind": "enter"},
+        {"op": "type", "text": "3(5)", "expect": {"preedit": "3（5）"}},
+        {"op": "key", "kind": "enter"},
+        {"op": "type", "text": "3[5]", "expect": {"preedit": "3「5」"}},
+        {"op": "key", "kind": "enter"},
+        {"op": "type", "text": "3~5", "expect": {"preedit": "3〜5"}},
+        {"op": "key", "kind": "enter"},
+        {"op": "type", "text": "3;5", "expect": {"preedit": "3；5"}},
+        {"op": "key", "kind": "enter"}
+      ],
+      "final": {"A": {"committed": "3！53？53（5）3「5」3〜53；5"}}
+    },
+    {
+      "id": "DSL-NUMBER-BACKSPACE-REMOVES-ONE-UNIT",
+      "purpose": "直した後の数字を Backspace で消すと、1 単位だけが消える",
+      "contract": ["4.3 直した記号は、後ろの数字を Backspace で消しても元へ戻さない（3.5、Backspace → 3.）", "4.1 COMPOSING/Backspace（キャレットの前の 1 単位を消す）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "3.5", "expect": {"preedit": "3.5"}},
+        {"op": "key", "kind": "backspace", "expect": {"state": "COMPOSING", "preedit": "3.", "caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "7", "expect": {"preedit": "3.7"}}
+      ],
+      "final": {"A": {"preedit": "3.7"}}
+    },
+    {
+      "id": "DSL-OTHER-SYMBOLS-RAW-IN-COMPOSING",
+      "purpose": "表にない ASCII の記号は、COMPOSING では打った文字のまま未確定文字列に入る（19 文字すべて）",
+      "contract": ["4.3 表にない ASCII の記号は、COMPOSING では打った文字のまま未確定文字列に入る"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "a"},
+        {"op": "key", "kind": "char", "char": "\"", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "#", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "$", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "%", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "&", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "'", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "*", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "+", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "<", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "=", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": ">", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "@", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "\\", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "^", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "_", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "`", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "{", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "|", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "char", "char": "}", "expect": {"handled": 1, "state": "COMPOSING", "commit": ""}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "あ\"#$%&'*+<=>@\\^_`{|}", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "あ\"#$%&'*+<=>@\\^_`{|}"}}
+    },
+    {
+      "id": "DSL-UPPERCASE-STAYS-AS-TYPED",
+      "purpose": "大文字の英字を打つと、以後に打つ英字はすべて打った文字のまま未確定文字列に入る",
+      "contract": ["4.3 大文字の英字を打つと、その入力が終わるまで、以後に打つ英字、数字、記号はすべて打った文字のまま（Mac → Mac、GitHub → GitHub）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "M", "expect": {"handled": 1, "state": "COMPOSING", "preedit": "M"}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"preedit": "Ma"}},
+        {"op": "key", "kind": "char", "char": "c", "expect": {"preedit": "Mac", "preedit_len_utf16": 3, "caret_utf16": 3}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "Mac", "state": "IDLE"}},
+        {"op": "type", "text": "GitHub", "expect": {"preedit": "GitHub"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "GitHub"}},
+        {"op": "type", "text": "KA", "mods": ["shift"], "expect": {"preedit": "KA"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "KA"}}
+      ],
+      "final": {"A": {"committed": "MacGitHubKA"}}
+    },
+    {
+      "id": "DSL-UPPERCASE-DIGITS-SYMBOLS-RAW",
+      "purpose": "大文字の後は、数字と記号も打った文字のままになる（表の記号も全角にならない）",
+      "contract": ["4.3 以後に打つ英字、数字、記号はすべて打った文字のまま（README.md → README.md）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "README.md", "expect": {"preedit": "README.md"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "README.md"}},
+        {"op": "type", "text": "A4", "expect": {"preedit": "A4"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "A4"}},
+        {"op": "type", "text": "No.1", "expect": {"preedit": "No.1"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "No.1"}},
+        {"op": "type", "text": "X-1,2!?", "expect": {"preedit": "X-1,2!?"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "X-1,2!?"}},
+        {"op": "type", "text": "Q&A", "expect": {"preedit": "Q&A"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "Q&A"}},
+        {"op": "type", "text": "A[1]:(b)/c~d;", "expect": {"preedit": "A[1]:(b)/c~d;"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "A[1]:(b)/c~d;"}}
+      ],
+      "final": {"A": {"committed": "README.mdA4No.1X-1,2!?Q&AA[1]:(b)/c~d;"}}
+    },
+    {
+      "id": "DSL-UPPERCASE-KEEPS-EARLIER-KANA",
+      "purpose": "大文字より前に打ってあったかなは変わらない。直前に残った n は「ん」になる",
+      "contract": ["4.3 その前に打ってあったかなは変わらない", "4.3「ん」は n の後に…大文字…が続いた時点で作る"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kaMac", "expect": {"preedit": "かMac"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かMac"}},
+        {"op": "type", "text": "korehaPDF", "expect": {"preedit": "これはPDF"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "これはPDF"}},
+        {"op": "type", "text": "kanMac", "expect": {"preedit": "かんMac"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かんMac"}},
+        {"op": "type", "text": "3.5Kg", "expect": {"preedit": "3.5Kg"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "3.5Kg"}}
+      ],
+      "final": {"A": {"committed": "かMacこれはPDFかんMac3.5Kg"}}
+    },
+    {
+      "id": "DSL-UPPERCASE-ENDS-WITH-THE-INPUT",
+      "purpose": "大文字以降の扱いは、その入力が確定か取消で終わるまで。次の入力はかなに戻る",
+      "contract": ["4.3 その入力が終わるまで（確定、取消、変換からの確定で IDLE へ戻るまで）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "Mac"},
+        {"op": "key", "kind": "enter", "expect": {"commit": "Mac", "state": "IDLE"}},
+        {"op": "type", "text": "ka", "expect": {"preedit": "か"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "か"}},
+        {"op": "type", "text": "Mac"},
+        {"op": "key", "kind": "escape", "expect": {"state": "IDLE"}},
+        {"op": "type", "text": "ki", "expect": {"preedit": "き"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "き"}},
+        {"op": "type", "text": "Mac"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING"}},
+        {"op": "key", "kind": "enter", "expect": {"state": "IDLE"}},
+        {"op": "type", "text": "ku", "expect": {"preedit": "く"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "く"}},
+        {"op": "type", "text": "Mac"},
+        {"op": "commit", "expect": {"commit": "Mac", "state": "IDLE"}},
+        {"op": "type", "text": "ke", "expect": {"preedit": "け"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "け"}},
+        {"op": "type", "text": "Mac"},
+        {"op": "cancel", "expect": {"state": "IDLE"}},
+        {"op": "type", "text": "ko", "expect": {"preedit": "こ"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "こ"}},
+        {"op": "type", "text": "Mac"},
+        {"op": "key", "kind": "backspace"},
+        {"op": "key", "kind": "backspace"},
+        {"op": "key", "kind": "backspace", "expect": {"state": "IDLE"}},
+        {"op": "type", "text": "sa", "expect": {"preedit": "さ"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "さ"}}
+      ],
+      "final": {"A": {"state": "IDLE"}}
+    },
+    {
+      "id": "DSL-UPPERCASE-CONTINUES-AFTER-ESCAPE-FROM-CONVERSION",
+      "purpose": "変換から Escape で読みへ戻っただけでは入力は終わっていない。続けて打つ英字は打った文字のまま",
+      "contract": ["4.3 その大文字を消しても、変換から Escape で読みへ戻っても続く", "4.1 CONVERTING/Escape（COMPOSING へ戻る）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "Mac"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING", "preedit": "Mac"}},
+        {"op": "key", "kind": "escape", "expect": {"state": "COMPOSING", "preedit": "Mac", "caret_utf16": 3}},
+        {"op": "type", "text": "ka", "expect": {"preedit": "Macka"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "Macka"}}
+      ],
+      "final": {"A": {"committed": "Macka"}}
+    },
+    {
+      "id": "DSL-UPPERCASE-ENDS-WHEN-CONVERSION-IS-COMMITTED-BY-A-CHARACTER",
+      "purpose": "変換中に次の文字を打つと、前の入力は確定で終わる。新しい入力はかなになる",
+      "contract": ["4.3 変換中に文字を打って確定した場合は、その文字から新しい入力が始まるので、解除される", "4.1 CONVERTING/入力を開始できる文字"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "Mac"},
+        {"op": "key", "kind": "space", "expect": {"state": "CONVERTING"}},
+        {"op": "key", "kind": "char", "char": "k", "expect": {"commit": "Mac", "state": "COMPOSING", "preedit": "k"}},
+        {"op": "key", "kind": "char", "char": "a", "expect": {"preedit": "か"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "か"}}
+      ],
+      "final": {"A": {"committed": "Macか"}}
+    },
+    {
+      "id": "DSL-CAPS-LOCK-LETTERS",
+      "purpose": "Caps Lock 中の英字は大文字として届き、打った文字のまま入る",
+      "contract": ["4.3 Caps Lock 中の英字は大文字として届くので、同じ扱いになる", "4 SOH_KEY_CHAR の文字（Caps Lock 中の英字は大文字で渡す）"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "KANJI", "mods": ["caps_lock"], "expect": {"handled": 1, "state": "COMPOSING", "preedit": "KANJI"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "KANJI"}}
+      ],
+      "final": {"A": {"committed": "KANJI"}}
+    },
+    {
+      "id": "DSL-NUMBER-SEPARATOR-NEEDS-THE-SYMBOL-BEFORE-THE-CARET",
+      "purpose": "数字を打つ時点でキャレットの直前にあるのが記号でなければ、記号は表の文字のまま",
+      "contract": ["4.3 判定には、数字を打つ時点でキャレットの直前にある文字を使う", "4.3 数字の直後でない記号と、後ろに数字が続かない記号は、表の文字のままである"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "3.", "expect": {"preedit": "3。", "caret_utf16": 2}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "char", "char": "5", "expect": {"handled": 1, "preedit": "35。", "caret_utf16": 2}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "35。"}}
+      ],
+      "final": {"A": {"committed": "35。"}}
+    },
+    {
+      "id": "DSL-NUMBER-SEPARATOR-AFTER-CARET-ROUND-TRIP",
+      "purpose": "キャレットを動かして戻した後でも、数字を打つ時点で直前にある記号は打った文字に直る",
+      "contract": ["4.3 判定には、数字を打つ時点でキャレットの直前にある文字を使う", "4.3 直後に数字が打たれた時点で、その記号を打った文字に直す"],
+      "basis": "derived",
+      "note": "記号を打ってから数字を打つまでの間にキャレットを動かした場合を、契約は直接には書いていない。「数字を打つ時点でキャレットの直前にある文字を使う」から、直ると読んだ。",
+      "steps": [
+        {"op": "type", "text": "3.", "expect": {"preedit": "3。"}},
+        {"op": "key", "kind": "left", "expect": {"caret_utf16": 1}},
+        {"op": "key", "kind": "right", "expect": {"caret_utf16": 2}},
+        {"op": "key", "kind": "char", "char": "5", "expect": {"preedit": "3.5", "caret_utf16": 3}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "3.5"}}
+      ],
+      "final": {"A": {"committed": "3.5"}}
+    },
+    {
+      "id": "DSL-UPPERCASE-CONTINUES-AFTER-DELETING-THE-LETTER",
+      "purpose": "大文字を Backspace で消しても、その入力の間は打った文字のままになる",
+      "contract": ["4.3 その大文字を消しても、変換から Escape で読みへ戻っても続く"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "kaM", "expect": {"preedit": "かM"}},
+        {"op": "key", "kind": "backspace", "expect": {"state": "COMPOSING", "preedit": "か", "caret_utf16": 1}},
+        {"op": "type", "text": "ki", "expect": {"preedit": "かki", "caret_utf16": 3}},
+        {"op": "key", "kind": "char", "char": "3", "expect": {"preedit": "かki3"}},
+        {"op": "key", "kind": "char", "char": ".", "expect": {"preedit": "かki3."}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "かki3.", "state": "IDLE"}}
+      ],
+      "final": {"A": {"committed": "かki3."}}
+    },
+    {
+      "id": "DSL-UPPERCASE-INDEPENDENT-OF-CARET",
+      "purpose": "大文字をどの位置に打っても、以後はキャレットがどこにあっても打った文字のままになる",
+      "contract": ["4.3 キャレットがどこにあっても同じで", "4.3 その前に打ってあったかなは変わらない"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "ka", "expect": {"preedit": "か"}},
+        {"op": "key", "kind": "home", "expect": {"caret_utf16": 0}},
+        {"op": "key", "kind": "char", "char": "M", "expect": {"preedit": "Mか", "caret_utf16": 1}},
+        {"op": "key", "kind": "end", "expect": {"caret_utf16": 2}},
+        {"op": "type", "text": "ki", "expect": {"preedit": "Mかki", "caret_utf16": 4}},
+        {"op": "key", "kind": "home", "expect": {"caret_utf16": 0}},
+        {"op": "type", "text": "a", "expect": {"preedit": "aMかki", "caret_utf16": 1}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "aMかki"}}
+      ],
+      "final": {"A": {"committed": "aMかki"}}
+    },
+    {
+      "id": "DSL-UPPERCASE-ENDS-WHEN-EVERYTHING-IS-DELETED",
+      "purpose": "大文字を含む未確定文字列を消し切って IDLE へ戻ると、次の入力はかなになる",
+      "contract": ["4.3 その入力が終わるまで（確定、取消、変換からの確定で IDLE へ戻るまで）", "4.1 COMPOSING/Backspace（未確定文字列が空になれば IDLE）"],
+      "basis": "derived",
+      "note": "括弧の中に「消し切って IDLE へ戻る」はないが、IDLE へ戻れば入力は終わっていると読んだ。",
+      "steps": [
+        {"op": "key", "kind": "char", "char": "M", "expect": {"preedit": "M"}},
+        {"op": "key", "kind": "backspace", "expect": {"state": "IDLE", "preedit": ""}},
+        {"op": "type", "text": "ka", "expect": {"state": "COMPOSING", "preedit": "か"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "か"}}
+      ],
+      "final": {"A": {"committed": "か"}}
+    },
+    {
+      "id": "DSL-UPPERCASE-ENDS-AFTER-ESCAPE",
+      "purpose": "大文字を含む入力を Escape で取り消すと、次の入力はかなになる",
+      "contract": ["4.3 その入力が終わるまで（確定、取消、変換からの確定で IDLE へ戻るまで）", "4.1 COMPOSING/Escape"],
+      "basis": "explicit",
+      "steps": [
+        {"op": "type", "text": "Mac", "expect": {"preedit": "Mac"}},
+        {"op": "key", "kind": "escape", "expect": {"state": "IDLE", "commit": ""}},
+        {"op": "type", "text": "ka", "expect": {"preedit": "か"}},
+        {"op": "key", "kind": "enter", "expect": {"commit": "か"}}
+      ],
+      "final": {"A": {"committed": "か"}}
+    }
+  ]
+}

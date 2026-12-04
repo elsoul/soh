@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  Development build of the Soh input method. The bundle identifier is a
+	  provisional value for local development; the release identifier is not
+	  decided. Text Input Sources requires ".inputmethod." in the identifier
+	  of an input method and the bundle identifier as the prefix of every
+	  input mode identifier.
+	  macos/scripts/build.sh sets LSMinimumSystemVersion when it assembles
+	  the bundle.
+
+	  Two input modes are declared, with the standard mode keys and JIS
+	  keyboard shortcuts:
+	    com.apple.inputmethod.Japanese  hiragana; the かな key (shortcut 1)
+	    com.apple.inputmethod.Roman     alphanumeric; the 英数 key (shortcut 3)
+	  Both modes declare TISIntendedLanguage = ja so that System Settings
+	  lists them together under Japanese (as macOS's non-Kotoeri multi-mode
+	  input methods do), while tsInputModeCharacterRepertoireKey = [Latn]
+	  keeps the alphanumeric mode ASCII-capable. TISUnifiedUIForInputMethodEnabling
+	  is intentionally omitted (it is an undocumented Kotoeri key that hides
+	  individual modes from the Add sheet).
+	  macos/SohDev/InputModes.swift maps them to the core's input modes.
+	-->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>SohDev</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.elsoullabo.inputmethod.SohDev</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Soh (dev)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Soh (dev)</string>
+	<key>CFBundleIconFile</key>
+	<string>Soh</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>10</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>MacOSX</string>
+	</array>
+	<key>LSMinimumSystemVersion</key>
+	<string>0.0</string>
+	<!-- No Dock icon and no menu bar; the process only serves input clients. -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+
+	<!-- InputMethodKit -->
+	<key>InputMethodConnectionName</key>
+	<string>com.elsoullabo.inputmethod.SohDev_Connection</string>
+	<key>InputMethodServerControllerClass</key>
+	<string>SohInputController</string>
+
+	<!-- Text Input Sources -->
+	<key>TISInputSourceID</key>
+	<string>com.elsoullabo.inputmethod.SohDev</string>
+	<key>TISIntendedLanguage</key>
+	<string>ja</string>
+	<key>TISIconIsTemplate</key>
+	<true/>
+	<key>tsInputMethodIconFileKey</key>
+	<string>SohDevIcon.pdf</string>
+	<key>tsInputMethodCharacterRepertoireKey</key>
+	<array>
+		<string>Hira</string>
+		<string>Kana</string>
+		<string>Hani</string>
+		<string>Latn</string>
+	</array>
+	<key>ComponentInputModeDict</key>
+	<dict>
+		<key>tsInputModeListKey</key>
+		<dict>
+			<!-- The standard key for a Japanese input mode. -->
+			<key>com.apple.inputmethod.Japanese</key>
+			<dict>
+				<key>TISInputSourceID</key>
+				<string>com.elsoullabo.inputmethod.SohDev.Japanese</string>
+				<key>TISIntendedLanguage</key>
+				<string>ja</string>
+				<key>TISIconLabels</key>
+				<dict>
+					<key>Primary</key>
+					<string>あ</string>
+				</dict>
+				<key>tsInputModeScriptKey</key>
+				<string>smJapanese</string>
+				<key>tsInputModeDefaultStateKey</key>
+				<true/>
+				<key>tsInputModeIsVisibleKey</key>
+				<true/>
+				<key>tsInputModePrimaryInScriptKey</key>
+				<true/>
+				<!-- 1: the かな key of a JIS keyboard selects this mode. -->
+				<key>tsInputModeJISKeyboardShortcutKey</key>
+				<integer>1</integer>
+				<key>tsInputModeCharacterRepertoireKey</key>
+				<array>
+					<string>Hira</string>
+					<string>Kana</string>
+					<string>Hani</string>
+				</array>
+				<key>tsInputModeMenuIconFileKey</key>
+				<string>SohDevIcon.pdf</string>
+				<key>tsInputModeAlternateMenuIconFileKey</key>
+				<string>SohDevIcon.pdf</string>
+				<key>tsInputModePaletteIconFileKey</key>
+				<string>SohDevIcon.pdf</string>
+			</dict>
+			<!-- The standard key for a roman (alphanumeric) input mode. In
+			     this mode every key goes to the application.
+			     TISIntendedLanguage is "ja" so System Settings groups it with
+			     the hiragana mode under Japanese; Latn in the repertoire keeps
+			     kTISPropertyInputSourceIsASCIICapable true, and smRoman keeps
+			     TISCopyInputSourceForLanguage("ja") on the hiragana mode. -->
+			<key>com.apple.inputmethod.Roman</key>
+			<dict>
+				<key>TISInputSourceID</key>
+				<string>com.elsoullabo.inputmethod.SohDev.Roman</string>
+				<key>TISIntendedLanguage</key>
+				<string>ja</string>
+				<key>TISIconLabels</key>
+				<dict>
+					<key>Primary</key>
+					<string>A</string>
+				</dict>
+				<key>tsInputModeScriptKey</key>
+				<string>smRoman</string>
+				<key>tsInputModeDefaultStateKey</key>
+				<true/>
+				<key>tsInputModeIsVisibleKey</key>
+				<true/>
+				<key>tsInputModePrimaryInScriptKey</key>
+				<true/>
+				<!-- 3: the 英数 key of a JIS keyboard selects this mode. -->
+				<key>tsInputModeJISKeyboardShortcutKey</key>
+				<integer>3</integer>
+				<key>tsInputModeCharacterRepertoireKey</key>
+				<array>
+					<string>Latn</string>
+				</array>
+				<key>tsInputModeMenuIconFileKey</key>
+				<string>SohDevIconRoman.pdf</string>
+				<key>tsInputModeAlternateMenuIconFileKey</key>
+				<string>SohDevIconRoman.pdf</string>
+				<key>tsInputModePaletteIconFileKey</key>
+				<string>SohDevIconRoman.pdf</string>
+			</dict>
+		</dict>
+		<key>tsVisibleInputModeOrderedArrayKey</key>
+		<array>
+			<string>com.apple.inputmethod.Japanese</string>
+			<string>com.apple.inputmethod.Roman</string>
+		</array>
+	</dict>
+</dict>
+</plist>

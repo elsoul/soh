@@ -1,0 +1,1479 @@
+//! Session work context, ephemeral vocabulary, and short-term adaptation
+//! (M3-A; contract sections 4.9 and 4.10).
+//!
+//! Everything here is pure, deterministic, bounded, and kept strictly in
+//! session memory: no I/O, no threads, no global mutable state, and no text
+//! logging.
+//!
+//! Separation of concerns (contract section 4.2):
+//! - [`EphemeralVocabularyGenerator`] produces out-of-base-dictionary
+//!   candidates from the active work context (`CandidateSource::EphemeralVocabulary`).
+//! - [`ConversionBias`] scores whole-reading paths and segment candidates with
+//!   bounded work-context and explicit-selection adaptation bonuses; it never
+//!   adds, removes, or rewrites candidates.
+
+use std::collections::HashSet;
+use std::ops::BitOr;
+
+use crate::candidate::{
+    Candidate, CandidateSource, SegmentRequest, SentencePath, Word, UNRANKED_COST,
+};
+use crate::dict::{IndexKind, View};
+use crate::generate::MAX_READING_CHARS;
+use crate::lattice::{Lattice, NodeKind};
+use crate::learner::{
+    LearnerSnapshot, PersonalLearner, MAX_SEGMENT_BIAS, PERSONAL_PAIR_BONUS,
+    PERSONAL_PAIR_CROSS_BOUNDARY_BONUS,
+};
+use crate::text::{
+    has_hiragana, is_hiragana, is_japanese_symbol, is_katakana, to_hiragana, LONG_VOWEL_MARK,
+};
+
+/// Maximum UTF-8 byte length of a work-context snapshot kept for extraction.
+/// Longer snapshots are truncated to a trailing suffix on UTF-8 scalar
+/// boundaries. Provisional.
+pub const MAX_CONTEXT_BYTES: usize = 4_096;
+
+/// Maximum Unicode scalar values of a work-context snapshot kept for
+/// extraction. Provisional.
+pub const MAX_CONTEXT_CHARS: usize = 1_024;
+
+/// Maximum Unicode scalar values of immediate preceding-paragraph text kept
+/// for left-context-conditioned local LM reranking (B3-Ctx). Provisional.
+pub const MAX_LM_LEFT_CONTEXT_CHARS: usize = 48;
+
+/// Maximum number of deduplicated content terms (and verb/adjective stems)
+/// extracted from one work-context snapshot. Provisional.
+pub const MAX_CONTEXT_TERMS: usize = 128;
+
+/// Maximum number of ephemeral vocabulary entries extracted from one
+/// work-context snapshot. Provisional.
+pub const MAX_EPHEMERAL_ENTRIES: usize = 32;
+
+/// Maximum number of `(reading, surface)` entries retained in a session's
+/// in-memory LRU explicit-selection adaptation table. Provisional.
+pub const MAX_ADAPTATION_ENTRIES: usize = 64;
+
+/// Minimum number of top whole-reading paths explored when work context or
+/// session adaptation is active, so both `DictionaryFirstRanker` (built-in
+/// dictionary) and `PairRanker` (system dictionary) can promote context or
+/// adapted homophones consistently. Provisional.
+pub const CONTEXT_PLAN_PATHS: usize = 30;
+
+/// Bounded cost bonus for a word-level content-word or verb/adjective stem
+/// match from work context (also the cap for word-level matches within one
+/// segment). Provisional.
+pub const CONTEXT_WORD_BONUS: i64 = 1_400;
+
+/// Bounded cost bonus when a segment's full surface exactly matches a content
+/// word in work context and preserves the baseline segment boundaries (also
+/// the hard per-segment cap for work-context bonuses). Provisional.
+pub const CONTEXT_EXACT_SEGMENT_BONUS: i64 = 4_500;
+
+/// Bounded cost bonus for a segment whose `(reading, surface)` matches an
+/// explicit user choice recorded in the session's short-term adaptation table,
+/// when segment boundaries match the baseline. Exceeds
+/// [`CONTEXT_EXACT_SEGMENT_BONUS`] so an explicit user choice overrides
+/// passive work context. Provisional.
+pub const ADAPTATION_BONUS: i64 = 6_000;
+
+/// Bounded cost bonus for an adapted `(reading, surface)` on a sentence path
+/// whose segment boundaries differ from the baseline path. Keeps short
+/// adapted readings from splitting longer compound words. Provisional.
+pub const ADAPTATION_CROSS_BOUNDARY_BONUS: i64 = 1_400;
+
+/// Base lattice-scale cost assigned to an out-of-base-dictionary
+/// `EphemeralVocabulary` candidate before context/adaptation bonuses are
+/// applied. Provisional.
+pub const EPHEMERAL_CANDIDATE_COST: i64 = 4_500;
+
+/// Maximum increase in right-neighbor dictionary connection cost
+/// (`connection(cand_last.right, next.left) - connection(base_last.right, base_next.left)`)
+/// tolerated on a non-final segment before uncontextualized work-context (`B2`),
+/// session-adaptation (`M3`), or personal-unigram (`M4`) bonuses and overrides
+/// are suppressed as a cross-POS morphosyntactic clash (for example, a noun
+/// such as `下記` forced immediately before a bound compound verb such as
+/// `終えてる` where Mozc connection cost jumps by `+5,800..+11,200`, whereas
+/// compatible same-POS homophones stay well below `+2,500`). Provisional.
+pub const RIGHT_CONN_CLASH_THRESHOLD: i64 = 3_000;
+
+/// Longest context clause fed into a single surface-lattice pass.
+const MAX_CONTEXT_CHUNK_CHARS: usize = 64;
+
+/// Length bounds for katakana runs considered for ephemeral vocabulary.
+const MIN_KATAKANA_RUN_CHARS: usize = 2;
+const MAX_KATAKANA_RUN_CHARS: usize = 16;
+
+/// Length bounds for out-of-dictionary kanji compounds considered for
+/// ephemeral vocabulary.
+const MIN_KANJI_COMPOUND_CHARS: usize = 2;
+const MAX_KANJI_COMPOUND_CHARS: usize = 8;
+
+/// Optional per-session M3/M4 features (contract sections 4.9–4.12).
+/// Mirrors `SOH_FEATURE_*`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SessionFeatures(u32);
+
+impl SessionFeatures {
+    /// All optional features disabled: stateless M2 baseline.
+    pub const NONE: SessionFeatures = SessionFeatures(0);
+    /// Use work context supplied via `Session::set_context` for ephemeral
+    /// vocabulary generation and bounded ranking boosts.
+    pub const WORK_CONTEXT: SessionFeatures = SessionFeatures(1);
+    /// Remember explicit candidate choices in session memory only.
+    pub const SESSION_ADAPTATION: SessionFeatures = SessionFeatures(2);
+    /// Rerank top-K reading-constrained whole-sentence lattice paths with the
+    /// local small language model attached via `Session::set_lm`.
+    pub const LM_RERANK: SessionFeatures = SessionFeatures(4);
+    /// Use the shared `PersonalLearner` attached via `Session::set_learner`
+    /// to rank conversions and record explicit non-script-form choices (M4).
+    pub const PERSONAL_LEARNING: SessionFeatures = SessionFeatures(8);
+    /// All defined feature flags.
+    pub const ALL: SessionFeatures = SessionFeatures(
+        Self::WORK_CONTEXT.0
+            | Self::SESSION_ADAPTATION.0
+            | Self::LM_RERANK.0
+            | Self::PERSONAL_LEARNING.0,
+    );
+
+    /// Decodes a bitmask, rejecting unknown flag bits.
+    pub const fn from_bits(bits: u32) -> Option<SessionFeatures> {
+        if bits & !Self::ALL.0 != 0 {
+            None
+        } else {
+            Some(SessionFeatures(bits))
+        }
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub const fn work_context(self) -> bool {
+        self.0 & Self::WORK_CONTEXT.0 != 0
+    }
+
+    pub const fn session_adaptation(self) -> bool {
+        self.0 & Self::SESSION_ADAPTATION.0 != 0
+    }
+
+    pub const fn lm_rerank(self) -> bool {
+        self.0 & Self::LM_RERANK.0 != 0
+    }
+
+    pub const fn personal_learning(self) -> bool {
+        self.0 & Self::PERSONAL_LEARNING.0 != 0
+    }
+
+    pub const fn union(self, other: SessionFeatures) -> SessionFeatures {
+        SessionFeatures(self.0 | other.0)
+    }
+}
+
+impl BitOr for SessionFeatures {
+    type Output = SessionFeatures;
+
+    fn bitor(self, rhs: SessionFeatures) -> SessionFeatures {
+        self.union(rhs)
+    }
+}
+
+/// One out-of-base-dictionary `(reading, surface)` pair derived from the
+/// active work context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EphemeralEntry {
+    pub reading: String,
+    pub surface: String,
+}
+
+/// Extracted, deduplicated, bounded work context owned by one [`crate::Session`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WorkContext {
+    scope_id: Option<u64>,
+    /// Distinct content words (closest to the caret first), capped at
+    /// [`MAX_CONTEXT_TERMS`].
+    terms: Vec<String>,
+    /// Distinct leading-kanji verb/adjective stems from `[kanji+][hiragana+]`
+    /// content words (closest to the caret first), capped at
+    /// [`MAX_CONTEXT_TERMS`].
+    stems: Vec<String>,
+    /// Distinct out-of-base-dictionary terms with derivable readings (closest
+    /// to the caret first), capped at [`MAX_EPHEMERAL_ENTRIES`].
+    ephemeral: Vec<EphemeralEntry>,
+    /// Immediate preceding-paragraph text right up to the cursor (bounded to
+    /// [`MAX_LM_LEFT_CONTEXT_CHARS`], never crossing paragraph breaks) used to
+    /// condition local LM reranking (B3-Ctx).
+    lm_left_context: String,
+}
+
+impl WorkContext {
+    pub(crate) fn clear(&mut self) {
+        self.scope_id = None;
+        self.terms.clear();
+        self.stems.clear();
+        self.ephemeral.clear();
+        self.lm_left_context.clear();
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.terms.is_empty()
+            && self.stems.is_empty()
+            && self.ephemeral.is_empty()
+            && self.lm_left_context.is_empty()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn lm_left_context(&self) -> Option<&str> {
+        (!self.lm_left_context.is_empty()).then_some(self.lm_left_context.as_str())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scope_id(&self) -> Option<u64> {
+        self.scope_id
+    }
+
+    /// Extracts bounded content terms, verb/adjective stems, ephemeral
+    /// vocabulary entries, and immediate preceding-paragraph LM left context
+    /// from a UTF-8 work-context snapshot.
+    ///
+    /// Empty text yields an empty context. Overlong text is truncated to a
+    /// bounded trailing suffix (closest to the caret) on UTF-8 scalar
+    /// boundaries. Duplicate occurrences in the same snapshot count once.
+    pub(crate) fn extract(view: View<'_>, scope_id: u64, text: &str) -> WorkContext {
+        if text.is_empty() {
+            return WorkContext::default();
+        }
+        let suffix = trailing_suffix(text, MAX_CONTEXT_BYTES, MAX_CONTEXT_CHARS);
+        let lm_left_context = extract_lm_left_context(suffix);
+        let chunks = split_chunks(suffix);
+        if chunks.is_empty() && lm_left_context.is_empty() {
+            return WorkContext::default();
+        }
+
+        let mut terms: Vec<String> = Vec::new();
+        let mut term_set: HashSet<String> = HashSet::new();
+        let mut stems: Vec<String> = Vec::new();
+        let mut stem_set: HashSet<String> = HashSet::new();
+        let mut ephemeral: Vec<EphemeralEntry> = Vec::new();
+        let mut ephemeral_set: HashSet<(String, String)> = HashSet::new();
+
+        fn push_bounded(
+            list: &mut Vec<String>,
+            seen: &mut HashSet<String>,
+            cap: usize,
+            value: &str,
+        ) {
+            if list.len() < cap && !seen.contains(value) {
+                let owned = value.to_owned();
+                seen.insert(owned.clone());
+                list.push(owned);
+            }
+        }
+
+        // Process chunks from the end (closest to the caret) so any cap keeps
+        // the most local context terms and ephemeral words.
+        for chunk in chunks.into_iter().rev() {
+            let mut extracted_words: Vec<String> = Vec::new();
+            extract_known_words(view, chunk, &mut extracted_words);
+            for word in extracted_words.into_iter().rev() {
+                if is_content_term(&word) {
+                    push_bounded(&mut terms, &mut term_set, MAX_CONTEXT_TERMS, &word);
+                }
+                if let Some(stem) = extract_kanji_stem(&word) {
+                    push_bounded(&mut stems, &mut stem_set, MAX_CONTEXT_TERMS, stem);
+                }
+            }
+
+            // Extract katakana runs and short OOV kanji compounds (right to left).
+            let mut runs: Vec<(RunKind, &str)> = Vec::new();
+            collect_ephemeral_runs(chunk, &mut runs);
+            for (kind, run) in runs.into_iter().rev() {
+                match kind {
+                    RunKind::Katakana => {
+                        push_bounded(&mut terms, &mut term_set, MAX_CONTEXT_TERMS, run);
+                        let reading = to_hiragana(run);
+                        if has_hiragana(&reading)
+                            && reading.chars().count() <= MAX_READING_CHARS
+                            && !has_base_entry(view, &reading, run)
+                            && ephemeral.len() < MAX_EPHEMERAL_ENTRIES
+                            && ephemeral_set.insert((reading.clone(), run.to_owned()))
+                        {
+                            ephemeral.push(EphemeralEntry {
+                                reading,
+                                surface: run.to_owned(),
+                            });
+                        }
+                    }
+                    RunKind::Kanji => {
+                        if view.find(IndexKind::Surface, run).is_some() {
+                            continue;
+                        }
+                        if let Some(reading) = derive_reading(view, run) {
+                            if has_hiragana(&reading)
+                                && reading.chars().count() <= MAX_READING_CHARS
+                                && !has_base_entry(view, &reading, run)
+                            {
+                                push_bounded(&mut terms, &mut term_set, MAX_CONTEXT_TERMS, run);
+                                if ephemeral.len() < MAX_EPHEMERAL_ENTRIES
+                                    && ephemeral_set.insert((reading.clone(), run.to_owned()))
+                                {
+                                    ephemeral.push(EphemeralEntry {
+                                        reading,
+                                        surface: run.to_owned(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if terms.len() >= MAX_CONTEXT_TERMS
+                && stems.len() >= MAX_CONTEXT_TERMS
+                && ephemeral.len() >= MAX_EPHEMERAL_ENTRIES
+            {
+                break;
+            }
+        }
+
+        WorkContext {
+            scope_id: Some(scope_id),
+            terms,
+            stems,
+            ephemeral,
+            lm_left_context,
+        }
+    }
+}
+
+/// Bounded in-memory LRU table of explicit `(reading, surface)` choices owned
+/// by one [`crate::Session`]. Never persisted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AdaptationTable {
+    /// Oldest entry at index 0, most recently recorded entry at the back.
+    entries: Vec<(String, String)>,
+}
+
+impl AdaptationTable {
+    pub(crate) fn record(&mut self, reading: &str, surface: &str) {
+        if reading.is_empty() || surface.is_empty() {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(r, _)| r == reading) {
+            self.entries.remove(pos);
+        } else if self.entries.len() >= MAX_ADAPTATION_ENTRIES {
+            self.entries.remove(0);
+        }
+        self.entries.push((reading.to_owned(), surface.to_owned()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preferred(&self, reading: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(r, _)| r == reading)
+            .map(|(_, s)| s.as_str())
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// Immutable snapshot of active work-context, session-adaptation, and
+/// personal-learning signals captured at conversion start. Stored in
+/// [`crate::ConversionPlan`] so an open conversion stays frozen even if
+/// session context, adaptation, personal learning, or feature flags change
+/// while converting.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConversionBias {
+    terms: Vec<String>,
+    stems: Vec<String>,
+    ephemeral: Vec<EphemeralEntry>,
+    lm_left_context: String,
+    adaptations: Vec<(String, String)>,
+    learner: Option<LearnerSnapshot>,
+}
+
+impl ConversionBias {
+    /// Captures the active session signals for a new conversion over
+    /// `reading_text`. Returns `None` when all active bias sources have no
+    /// applicable data, allowing the engine to run the exact stateless M2
+    /// baseline path with zero overhead.
+    ///
+    /// When `WORK_CONTEXT` is enabled and the host supplied no surrounding
+    /// text (`context.is_empty()`), `recent_committed` is used strictly as a
+    /// fallback `lm_left_context` for left-context-conditioned LM reranking
+    /// (B3-Ctx) and is never exposed to `B2` term/stem/ephemeral extraction.
+    pub(crate) fn from_session(
+        features: SessionFeatures,
+        context: &WorkContext,
+        recent_committed: &str,
+        adaptation: &AdaptationTable,
+        learner: Option<&PersonalLearner>,
+        reading_text: &str,
+    ) -> Option<ConversionBias> {
+        let use_context = features.work_context() && !context.is_empty();
+        let lm_left_context = if features.work_context() {
+            if !context.is_empty() {
+                context.lm_left_context().unwrap_or("").to_owned()
+            } else {
+                recent_committed.to_owned()
+            }
+        } else {
+            String::new()
+        };
+        let use_adaptation = features.session_adaptation() && !adaptation.is_empty();
+        let learner_snap = if features.personal_learning() {
+            learner.and_then(|l| l.snapshot_for(reading_text))
+        } else {
+            None
+        };
+        if !use_context && lm_left_context.is_empty() && !use_adaptation && learner_snap.is_none() {
+            return None;
+        }
+        Some(ConversionBias {
+            terms: if use_context {
+                context.terms.clone()
+            } else {
+                Vec::new()
+            },
+            stems: if use_context {
+                context.stems.clone()
+            } else {
+                Vec::new()
+            },
+            ephemeral: if use_context {
+                context.ephemeral.clone()
+            } else {
+                Vec::new()
+            },
+            lm_left_context,
+            adaptations: if use_adaptation {
+                adaptation.entries.clone()
+            } else {
+                Vec::new()
+            },
+            learner: learner_snap,
+        })
+    }
+
+    pub(crate) fn has_context(&self) -> bool {
+        !self.terms.is_empty() || !self.stems.is_empty() || !self.ephemeral.is_empty()
+    }
+
+    /// True when this bias carries any lattice/candidate bonus or ephemeral
+    /// vocabulary signal beyond passive `lm_left_context`.
+    pub(crate) fn has_ranking_bias(&self) -> bool {
+        self.has_context()
+            || !self.adaptations.is_empty()
+            || self.learner.as_ref().is_some_and(|l| !l.is_empty())
+    }
+
+    pub(crate) fn lm_left_context(&self) -> Option<&str> {
+        (!self.lm_left_context.is_empty()).then_some(self.lm_left_context.as_str())
+    }
+
+    /// Returns a copy of this bias with `appended` glued onto the end of
+    /// `lm_left_context` (bounded to [`MAX_LM_LEFT_CONTEXT_CHARS`]) when
+    /// left-context LM conditioning is active.
+    pub(crate) fn with_appended_lm_left_context(&self, appended: &str) -> ConversionBias {
+        let mut cloned = self.clone();
+        if !cloned.lm_left_context.is_empty() && !appended.is_empty() {
+            cloned.lm_left_context.push_str(appended);
+            cloned.lm_left_context = extract_lm_left_context(&cloned.lm_left_context);
+        }
+        cloned
+    }
+
+    pub(crate) fn ephemeral_entries(&self) -> &[EphemeralEntry] {
+        &self.ephemeral
+    }
+
+    pub(crate) fn ephemeral_for(&self, reading: &str) -> Option<&EphemeralEntry> {
+        self.ephemeral.iter().find(|e| e.reading == reading)
+    }
+
+    pub(crate) fn is_ephemeral(&self, reading: &str, surface: &str) -> bool {
+        self.ephemeral
+            .iter()
+            .any(|e| e.reading == reading && e.surface == surface)
+    }
+
+    /// True when `cand_path` differs from `base_path` on at least one segment
+    /// promoted by an ephemeral OOV entry or an explicit `M4`
+    /// `(prev_surface, reading) -> surface` context pair. Such promotions carry
+    /// explicit out-of-vocabulary or pairwise context evidence and must not be
+    /// vetoed by the uncontextualized-bias LM sanity guard.
+    pub(crate) fn path_has_contextualized_override(
+        &self,
+        reading: &str,
+        base_path: &SentencePath,
+        cand_path: &SentencePath,
+    ) -> bool {
+        if self.ephemeral.is_empty() && self.learner.as_ref().is_none_or(|l| l.is_empty()) {
+            return false;
+        }
+        let mut base_segments: Vec<(usize, usize, String)> =
+            Vec::with_capacity(base_path.segments.len());
+        let mut byte_pos = 0usize;
+        for seg in &base_path.segments {
+            let start = byte_pos;
+            let mut surf = String::new();
+            if let Some(words) = base_path.words.get(seg.clone()) {
+                for w in words {
+                    byte_pos = byte_pos.saturating_add(w.reading.len());
+                    surf.push_str(&w.surface);
+                }
+            }
+            base_segments.push((start, byte_pos.min(reading.len()), surf));
+        }
+
+        let mut cand_pos = 0usize;
+        let mut prev_surface = String::new();
+        let mut surface = String::new();
+        for (seg_idx, seg) in cand_path.segments.iter().enumerate() {
+            let start = cand_pos;
+            surface.clear();
+            if let Some(words) = cand_path.words.get(seg.clone()) {
+                for w in words {
+                    cand_pos = cand_pos.saturating_add(w.reading.len());
+                    surface.push_str(&w.surface);
+                }
+            }
+            let end = cand_pos.min(reading.len());
+            let seg_reading = reading.get(start..end).unwrap_or("");
+            let matches_base = base_segments
+                .iter()
+                .any(|(bs, be, bsurf)| *bs == start && *be == end && bsurf == &surface);
+            if !matches_base {
+                if self.is_ephemeral(seg_reading, &surface) {
+                    return true;
+                }
+                if seg_idx > 0 && !prev_surface.is_empty() {
+                    if let Some(learner) = &self.learner {
+                        if learner
+                            .pair_entry(&prev_surface, seg_reading)
+                            .is_some_and(|pair| pair.surface == surface)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            prev_surface.clear();
+            prev_surface.push_str(&surface);
+        }
+        false
+    }
+
+    pub(crate) fn adapted_surface(&self, reading: &str) -> Option<&str> {
+        self.adaptations
+            .iter()
+            .rev()
+            .find(|(r, _)| r == reading)
+            .map(|(_, s)| s.as_str())
+    }
+
+    /// Returns `(surface, max_bonus, is_pair)` for personal learning, where
+    /// `is_pair` is true when matched from an explicit `(prev_surface, reading)`
+    /// pair rather than a standalone unigram.
+    pub(crate) fn personal_preferred(
+        &self,
+        prev_surface: Option<&str>,
+        seg_reading: &str,
+    ) -> Option<(&str, i64, bool)> {
+        let snap = self.learner.as_ref()?;
+        let (surface, max_bonus) = snap.preferred_for(prev_surface, seg_reading)?;
+        let is_pair = prev_surface
+            .and_then(|prev| snap.pair_entry(prev, seg_reading))
+            .is_some();
+        Some((surface, max_bonus, is_pair))
+    }
+
+    fn has_exact_term(&self, surface: &str) -> bool {
+        self.terms.iter().any(|term| term == surface)
+    }
+
+    fn matches_stem(&self, surface: &str) -> bool {
+        if self.stems.is_empty() {
+            return false;
+        }
+        extract_kanji_stem(surface).is_some_and(|stem| self.stems.iter().any(|s| s == stem))
+    }
+
+    /// Bounded bonus for one segment (higher reduces effective cost), capped
+    /// at [`MAX_SEGMENT_BIAS`].
+    ///
+    /// Both whole-reading sentence selection and single-segment candidate
+    /// ranking use this exact formula so `plan` and `list` always agree.
+    pub(crate) fn segment_bonus(
+        &self,
+        prev_surface: Option<&str>,
+        seg_reading: &str,
+        seg_surface: &str,
+        words: &[Word],
+        same_boundaries: bool,
+    ) -> i64 {
+        self.segment_bonus_with_guard(
+            prev_surface,
+            seg_reading,
+            seg_surface,
+            words,
+            same_boundaries,
+            false,
+        )
+    }
+
+    /// Like [`ConversionBias::segment_bonus`], suppressing uncontextualized
+    /// `B2` exact/word/stem, `M3` session adaptation, and `M4` unigram bonuses
+    /// when `right_clash` flags a severe morphosyntactic transition clash with
+    /// the following segment while preserving `B2` ephemeral vocabulary and
+    /// `M4` explicit `(prev_surface, reading)` pair learning.
+    pub(crate) fn segment_bonus_with_guard(
+        &self,
+        prev_surface: Option<&str>,
+        seg_reading: &str,
+        seg_surface: &str,
+        words: &[Word],
+        same_boundaries: bool,
+        right_clash: bool,
+    ) -> i64 {
+        let mut total = 0i64;
+        let is_ephemeral = self
+            .ephemeral
+            .iter()
+            .any(|e| e.reading == seg_reading && e.surface == seg_surface);
+
+        if self.has_context() && (!right_clash || is_ephemeral) {
+            let ctx_bonus = if same_boundaries && self.has_exact_term(seg_surface) {
+                CONTEXT_EXACT_SEGMENT_BONUS
+            } else if words
+                .iter()
+                .any(|w| self.has_exact_term(&w.surface) || self.matches_stem(&w.surface))
+                || (words.is_empty()
+                    && (self.has_exact_term(seg_surface) || self.matches_stem(seg_surface)))
+            {
+                CONTEXT_WORD_BONUS
+            } else {
+                0
+            };
+            total = total.saturating_add(ctx_bonus);
+        }
+
+        let adapted = self.adapted_surface(seg_reading);
+        if !right_clash {
+            if let Some(preferred) = adapted {
+                if preferred == seg_surface {
+                    let adapt_bonus = if same_boundaries {
+                        ADAPTATION_BONUS
+                    } else {
+                        ADAPTATION_CROSS_BOUNDARY_BONUS
+                    };
+                    total = total.saturating_add(adapt_bonus);
+                }
+            }
+        }
+
+        if let Some(learner) = &self.learner {
+            if !learner.is_empty() {
+                let personal_bonus = if right_clash {
+                    prev_surface
+                        .and_then(|prev| learner.pair_entry(prev, seg_reading))
+                        .filter(|pair| pair.surface == seg_surface)
+                        .map_or(0, |_| {
+                            if same_boundaries {
+                                PERSONAL_PAIR_BONUS
+                            } else {
+                                PERSONAL_PAIR_CROSS_BOUNDARY_BONUS
+                            }
+                        })
+                } else {
+                    learner.segment_bonus(
+                        prev_surface,
+                        seg_reading,
+                        seg_surface,
+                        same_boundaries,
+                        adapted.is_some(),
+                    )
+                };
+                total = total.saturating_add(personal_bonus);
+            }
+        }
+
+        total.min(MAX_SEGMENT_BIAS)
+    }
+
+    /// Total bounded bonus across all segments of `path`, compared against the
+    /// baseline path's segment reading spans (`base_spans`) and inter-word
+    /// right-neighbor transitions (`base_transitions`).
+    pub(crate) fn sentence_bonus(
+        &self,
+        view: View<'_>,
+        reading: &str,
+        path: &SentencePath,
+        base_spans: &[(usize, usize)],
+        base_transitions: &[BaseRightTransition],
+    ) -> i64 {
+        let mut total = 0i64;
+        let mut byte_pos = 0usize;
+        let mut prev_surface = String::new();
+        let mut surface = String::new();
+        for (seg_idx, seg) in path.segments.iter().enumerate() {
+            let seg_words = path.words.get(seg.clone()).unwrap_or(&[]);
+            let start = byte_pos;
+            surface.clear();
+            for word in seg_words {
+                byte_pos = byte_pos.saturating_add(word.reading.len());
+                surface.push_str(&word.surface);
+            }
+            let end = byte_pos.min(reading.len());
+            let seg_reading = reading.get(start..end).unwrap_or("");
+            let same_boundaries = base_spans.contains(&(start, end));
+            let prev = (seg_idx > 0 && !prev_surface.is_empty()).then_some(prev_surface.as_str());
+            let right_clash = if seg_idx + 1 < path.segments.len() {
+                let cand_last = seg_words.last();
+                let cand_next = path.words.get(path.segments[seg_idx + 1].start);
+                let base_tx = base_transitions.iter().find(|t| t.end_byte == end);
+                let particle_clash = is_single_char_particle(seg_reading)
+                    && surface != seg_reading
+                    && base_tx.is_some_and(|tx| tx.base_is_single_particle);
+                let conn_clash = match (cand_last, cand_next, base_tx) {
+                    (Some(last), Some(next), Some(tx)) => {
+                        let to_base_next = i64::from(view.connection(last.right, tx.next_left));
+                        let to_cand_next = i64::from(view.connection(last.right, next.left));
+                        to_base_next.saturating_sub(tx.base_conn) > RIGHT_CONN_CLASH_THRESHOLD
+                            || to_cand_next.saturating_sub(tx.base_conn)
+                                > RIGHT_CONN_CLASH_THRESHOLD
+                    }
+                    _ => false,
+                };
+                particle_clash || conn_clash
+            } else {
+                false
+            };
+            let bonus = self.segment_bonus_with_guard(
+                prev,
+                seg_reading,
+                &surface,
+                seg_words,
+                same_boundaries,
+                right_clash,
+            );
+            total = total.saturating_add(bonus);
+            prev_surface.clear();
+            prev_surface.push_str(&surface);
+        }
+        total
+    }
+
+    /// Per-candidate bounded bonuses for one segment's candidate list.
+    /// Script-form candidates always receive `0`.
+    pub(crate) fn candidate_bonuses(
+        &self,
+        view: View<'_>,
+        request: &SegmentRequest<'_>,
+        prev_surface: Option<&str>,
+        candidates: &[Candidate],
+    ) -> Vec<i64> {
+        let min_boundaries = candidates
+            .iter()
+            .filter(|c| !c.source.is_script_form() && c.cost != UNRANKED_COST)
+            .map(|c| c.inner_boundaries)
+            .min()
+            .unwrap_or(0);
+
+        let eos_left = view.specials().eos_left;
+        let base_right_guard = request
+            .right_context
+            .filter(|&right_id| right_id != eos_left)
+            .and_then(|right_id| {
+                let sentence = request.sentence?;
+                let path = sentence.paths.get(sentence.chosen)?;
+                let seg = path.segments.get(sentence.segment)?;
+                let base_last = path.words.get(seg.end.checked_sub(1)?)?;
+                let base_is_single_particle = is_single_char_particle(request.reading)
+                    && seg.len() == 1
+                    && base_last.reading == request.reading
+                    && base_last.surface == request.reading;
+                Some((
+                    right_id,
+                    i64::from(view.connection(base_last.right, right_id)),
+                    base_is_single_particle,
+                ))
+            });
+
+        candidates
+            .iter()
+            .map(|c| {
+                if c.source.is_script_form() || c.cost == UNRANKED_COST {
+                    0
+                } else {
+                    let same_boundaries = c.inner_boundaries <= min_boundaries;
+                    let right_clash = base_right_guard.is_some_and(
+                        |(right_id, base_rc, base_is_single_particle)| {
+                            let particle_clash =
+                                base_is_single_particle && c.surface != request.reading;
+                            let conn_clash = c.words.last().is_some_and(|cand_last| {
+                                let cand_rc = i64::from(view.connection(cand_last.right, right_id));
+                                cand_rc.saturating_sub(base_rc) > RIGHT_CONN_CLASH_THRESHOLD
+                            });
+                            particle_clash || conn_clash
+                        },
+                    );
+                    self.segment_bonus_with_guard(
+                        prev_surface,
+                        request.reading,
+                        &c.surface,
+                        &c.words,
+                        same_boundaries,
+                        right_clash,
+                    )
+                }
+            })
+            .collect()
+    }
+}
+
+/// True when `reading` is a single-character Japanese case/binding particle
+/// whose non-final hiragana occurrence should not be overridden by
+/// uncontextualized `B2`, `M3`, or `M4`-unigram content-noun bonuses (e.g.
+/// `と -> 都` turning `とおもってるの？` into `都思ってるの？`).
+pub(crate) fn is_single_char_particle(reading: &str) -> bool {
+    matches!(
+        reading,
+        "は" | "が" | "を" | "に" | "へ" | "で" | "と" | "も" | "の"
+    )
+}
+
+/// Right-neighbor dictionary transition at a non-final word end on the
+/// baseline path (`paths[base_chosen]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BaseRightTransition {
+    end_byte: usize,
+    next_left: u16,
+    base_conn: i64,
+    base_is_single_particle: bool,
+}
+
+/// Collects every inter-word right-neighbor transition along `base_path`
+/// keyed by the reading byte offset at the end of the left word.
+pub(crate) fn base_right_transitions(
+    view: View<'_>,
+    reading: &str,
+    base_path: &SentencePath,
+) -> Vec<BaseRightTransition> {
+    let mut transitions = Vec::with_capacity(base_path.words.len().saturating_sub(1));
+    let mut byte_pos = 0usize;
+    for pair in base_path.words.windows(2) {
+        let [before, after] = pair else {
+            continue;
+        };
+        byte_pos = byte_pos
+            .saturating_add(before.reading.len())
+            .min(reading.len());
+        transitions.push(BaseRightTransition {
+            end_byte: byte_pos,
+            next_left: after.left,
+            base_conn: i64::from(view.connection(before.right, after.left)),
+            base_is_single_particle: before.surface == before.reading
+                && is_single_char_particle(&before.reading),
+        });
+    }
+    transitions
+}
+
+/// Computes the byte-offset reading spans of every segment in `path`.
+pub(crate) fn segment_reading_spans(reading: &str, path: &SentencePath) -> Vec<(usize, usize)> {
+    let mut spans = Vec::with_capacity(path.segments.len());
+    let mut byte_pos = 0usize;
+    for seg in &path.segments {
+        let start = byte_pos;
+        if let Some(words) = path.words.get(seg.clone()) {
+            for word in words {
+                byte_pos = byte_pos.saturating_add(word.reading.len());
+            }
+        }
+        spans.push((start, byte_pos.min(reading.len())));
+    }
+    spans
+}
+
+/// Generates `CandidateSource::EphemeralVocabulary` candidates for a segment
+/// from the active work context. Separate from ranking (contract section 4.2).
+pub(crate) struct EphemeralVocabularyGenerator<'a> {
+    entries: &'a [EphemeralEntry],
+}
+
+impl<'a> EphemeralVocabularyGenerator<'a> {
+    pub(crate) fn new(entries: &'a [EphemeralEntry]) -> EphemeralVocabularyGenerator<'a> {
+        EphemeralVocabularyGenerator { entries }
+    }
+
+    /// Appends ephemeral candidates matching `request.reading` when no
+    /// `BaseVocabulary` candidate with the identical surface is already
+    /// present in `out`.
+    pub(crate) fn generate(&self, request: &SegmentRequest<'_>, out: &mut Vec<Candidate>) {
+        if self.entries.is_empty() || request.reading.is_empty() {
+            return;
+        }
+        for entry in self.entries {
+            if entry.reading != request.reading {
+                continue;
+            }
+            let already_base = out
+                .iter()
+                .any(|c| c.source == CandidateSource::BaseVocabulary && c.surface == entry.surface);
+            if already_base {
+                continue;
+            }
+            out.push(Candidate {
+                surface: entry.surface.clone(),
+                source: CandidateSource::EphemeralVocabulary,
+                cost: EPHEMERAL_CANDIDATE_COST,
+                inner_boundaries: 0,
+                words: Vec::new(),
+            });
+        }
+    }
+}
+
+/// Extracts immediate preceding-paragraph text for local LM conditioning
+/// (B3-Ctx): takes only the trailing paragraph after the last line/paragraph
+/// break, removes control characters and leading whitespace (preserving
+/// trailing particles/clauses right up to the cursor), and keeps at most the
+/// trailing [`MAX_LM_LEFT_CONTEXT_CHARS`] Unicode scalar values.
+pub(crate) fn extract_lm_left_context(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let paragraph = match text.rfind(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        Some(pos) => {
+            let sep_len = text[pos..].chars().next().map_or(1, char::len_utf8);
+            &text[pos + sep_len..]
+        }
+        None => text,
+    };
+    if paragraph.is_empty() {
+        return String::new();
+    }
+    let cleaned: String = paragraph.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = cleaned.trim_start();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut start = trimmed.len();
+    for (count, (offset, _)) in trimmed.char_indices().rev().enumerate() {
+        if count >= MAX_LM_LEFT_CONTEXT_CHARS {
+            break;
+        }
+        start = offset;
+    }
+    trimmed[start..].trim_start().to_owned()
+}
+
+/// Returns a trailing suffix of `text` bounded by both `max_bytes` and
+/// `max_chars` on valid UTF-8 scalar boundaries.
+pub(crate) fn trailing_suffix(text: &str, max_bytes: usize, max_chars: usize) -> &str {
+    if text.len() <= max_bytes && text.chars().count() <= max_chars {
+        return text;
+    }
+    let mut start = text.len();
+    for (chars, (offset, _)) in text.char_indices().rev().enumerate() {
+        let candidate_bytes = text.len() - offset;
+        if candidate_bytes > max_bytes || chars >= max_chars {
+            break;
+        }
+        start = offset;
+    }
+    &text[start..]
+}
+
+/// True for CJK ideographs (BMP, Compatibility, Extensions A–F) and the
+/// ideographic iteration mark 々 (U+3005).
+pub(crate) fn is_cjk_ideograph(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FFFF
+    ) || c == '\u{3005}'
+}
+
+/// True when `surface` is a content word suitable for work-context boosting:
+/// contains at least one kanji, or at least two katakana-word characters
+/// starting with a katakana letter. Pure hiragana function words/particles,
+/// single-character katakana, ASCII/digits, punctuation, and emoji are
+/// excluded.
+pub(crate) fn is_content_term(surface: &str) -> bool {
+    if surface.is_empty() {
+        return false;
+    }
+    if surface.chars().any(is_cjk_ideograph) {
+        return true;
+    }
+    let mut chars = surface.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    is_katakana(first)
+        && surface.chars().count() >= MIN_KATAKANA_RUN_CHARS
+        && surface.chars().any(is_katakana)
+}
+
+/// Extracts the leading kanji stem of a conjugated `[kanji+][hiragana+]` word
+/// (e.g. `"打つ"` -> `Some("打")`, `"打っ"` -> `Some("打")`,
+/// `"損ね"` -> `Some("損")`, `"刷る"` -> `Some("刷")`).
+///
+/// Returns `None` for pure-kanji nouns (no trailing okurigana), pure hiragana,
+/// katakana, or mixed words with non-hiragana after the leading kanji.
+pub(crate) fn extract_kanji_stem(surface: &str) -> Option<&str> {
+    let mut split_at = 0usize;
+    for (offset, c) in surface.char_indices() {
+        if is_cjk_ideograph(c) {
+            split_at = offset + c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if split_at == 0 || split_at == surface.len() {
+        return None;
+    }
+    let rest = &surface[split_at..];
+    if rest.chars().all(is_hiragana) {
+        Some(&surface[..split_at])
+    } else {
+        None
+    }
+}
+
+fn is_chunk_separator(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '『'
+                | '』'
+                | '【'
+                | '】'
+                | '〔'
+                | '〕'
+                | '〈'
+                | '〉'
+                | '《'
+                | '》'
+                | '…'
+                | '—'
+                | '―'
+                | '　'
+        )
+        || (c.is_ascii_punctuation())
+        || (is_japanese_symbol(c) && c != LONG_VOWEL_MARK)
+}
+
+/// Splits `text` into bounded natural clauses of at most
+/// [`MAX_CONTEXT_CHUNK_CHARS`] scalar values each.
+fn split_chunks(text: &str) -> Vec<&str> {
+    let mut chunks = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut char_count = 0usize;
+
+    for (offset, c) in text.char_indices() {
+        if is_chunk_separator(c) {
+            if let Some(s) = start.take() {
+                if s < offset {
+                    chunks.push(&text[s..offset]);
+                }
+            }
+            char_count = 0;
+            continue;
+        }
+        if start.is_none() {
+            start = Some(offset);
+            char_count = 1;
+        } else if char_count >= MAX_CONTEXT_CHUNK_CHARS {
+            if let Some(s) = start {
+                chunks.push(&text[s..offset]);
+            }
+            start = Some(offset);
+            char_count = 1;
+        } else {
+            char_count += 1;
+        }
+    }
+    if let Some(s) = start {
+        if s < text.len() {
+            chunks.push(&text[s..]);
+        }
+    }
+    chunks
+}
+
+/// Segments `chunk` into known dictionary surfaces using the surface lattice,
+/// falling back to greedy longest-prefix surface matching if the chunk
+/// contains an out-of-dictionary ideograph that prevents a full lattice path.
+fn extract_known_words(view: View<'_>, chunk: &str, out: &mut Vec<String>) {
+    let specials = *view.specials();
+    let lattice = Lattice::build(view, chunk, IndexKind::Surface);
+    let forward = lattice.forward(Some(specials.bos_right));
+    if let Some(path) = lattice.best_path(&forward, Some(specials.eos_left)) {
+        for &index in &path {
+            if let Some(node) = lattice.node(index) {
+                if matches!(node.kind, NodeKind::Entry(_)) {
+                    let surf = lattice.covered(node);
+                    if !surf.is_empty() {
+                        out.push(surf.to_owned());
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    // Fallback when an OOV kanji broke the full-clause Viterbi path: walk
+    // greedily left-to-right taking the longest dictionary surface at each
+    // position so all surrounding known words are still captured.
+    let mut offset = 0usize;
+    while offset < chunk.len() {
+        let tail = &chunk[offset..];
+        let mut best_bytes = 0usize;
+        view.walk_prefixes(IndexKind::Surface, tail, &mut |_chars, key| {
+            let key_len = view.key(IndexKind::Surface, key).len();
+            if key_len > best_bytes {
+                best_bytes = key_len;
+            }
+        });
+        if best_bytes > 0 {
+            if let Some(matched) = tail.get(..best_bytes) {
+                out.push(matched.to_owned());
+                offset += best_bytes;
+                continue;
+            }
+        }
+        let step = tail.chars().next().map_or(1, char::len_utf8);
+        offset += step;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunKind {
+    Katakana,
+    Kanji,
+}
+
+fn is_katakana_continuation(c: char) -> bool {
+    is_katakana(c) || c == LONG_VOWEL_MARK || matches!(c, '\u{30FD}' | '\u{30FE}')
+}
+
+/// Collects maximal katakana runs (`2..=16` chars starting with a katakana
+/// letter) and short kanji runs (`2..=8` chars) in `chunk`.
+fn collect_ephemeral_runs<'a>(chunk: &'a str, out: &mut Vec<(RunKind, &'a str)>) {
+    let mut iter = chunk.char_indices().peekable();
+    while let Some((start, c)) = iter.next() {
+        if is_katakana(c) {
+            let mut end = start + c.len_utf8();
+            let mut len = 1usize;
+            while let Some(&(next_off, next_c)) = iter.peek() {
+                if is_katakana_continuation(next_c) {
+                    end = next_off + next_c.len_utf8();
+                    len += 1;
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            if (MIN_KATAKANA_RUN_CHARS..=MAX_KATAKANA_RUN_CHARS).contains(&len) {
+                out.push((RunKind::Katakana, &chunk[start..end]));
+            }
+        } else if is_cjk_ideograph(c) {
+            let mut end = start + c.len_utf8();
+            let mut len = 1usize;
+            while let Some(&(next_off, next_c)) = iter.peek() {
+                if is_cjk_ideograph(next_c) {
+                    end = next_off + next_c.len_utf8();
+                    len += 1;
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            if (MIN_KANJI_COMPOUND_CHARS..=MAX_KANJI_COMPOUND_CHARS).contains(&len) {
+                out.push((RunKind::Kanji, &chunk[start..end]));
+            }
+        }
+    }
+}
+
+fn has_base_entry(view: View<'_>, reading: &str, surface: &str) -> bool {
+    let Some(key) = view.find(IndexKind::Reading, reading) else {
+        return false;
+    };
+    let mut found = false;
+    view.for_each_entry(IndexKind::Reading, key, &mut |entry| {
+        if !found && view.entry_surface(entry) == surface {
+            found = true;
+        }
+    });
+    found
+}
+
+fn derive_reading(view: View<'_>, text: &str) -> Option<String> {
+    let specials = *view.specials();
+    let lattice = Lattice::build(view, text, IndexKind::Surface);
+    let forward = lattice.forward(Some(specials.bos_right));
+    let path = lattice.best_path(&forward, Some(specials.eos_left))?;
+    let mut reading = String::new();
+    for node in path.iter().filter_map(|&index| lattice.node(index)) {
+        lattice.write_output(node, &mut reading);
+    }
+    (!reading.is_empty()).then_some(reading)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dict::Dictionary;
+
+    #[test]
+    fn session_features_validates_bits() {
+        assert_eq!(SessionFeatures::from_bits(0), Some(SessionFeatures::NONE));
+        assert_eq!(
+            SessionFeatures::from_bits(1),
+            Some(SessionFeatures::WORK_CONTEXT)
+        );
+        assert_eq!(
+            SessionFeatures::from_bits(2),
+            Some(SessionFeatures::SESSION_ADAPTATION)
+        );
+        assert_eq!(
+            SessionFeatures::from_bits(4),
+            Some(SessionFeatures::LM_RERANK)
+        );
+        assert_eq!(
+            SessionFeatures::from_bits(8),
+            Some(SessionFeatures::PERSONAL_LEARNING)
+        );
+        assert_eq!(
+            SessionFeatures::from_bits(3),
+            Some(SessionFeatures::WORK_CONTEXT | SessionFeatures::SESSION_ADAPTATION)
+        );
+        assert_eq!(SessionFeatures::from_bits(15), Some(SessionFeatures::ALL));
+        for unknown in [16, 17, 32, 0x8000_0000, u32::MAX] {
+            assert_eq!(SessionFeatures::from_bits(unknown), None, "{unknown:#x}");
+        }
+        assert!(!SessionFeatures::NONE.work_context());
+        assert!(!SessionFeatures::NONE.session_adaptation());
+        assert!(!SessionFeatures::NONE.lm_rerank());
+        assert!(!SessionFeatures::NONE.personal_learning());
+        assert!(SessionFeatures::WORK_CONTEXT.work_context());
+        assert!(!SessionFeatures::WORK_CONTEXT.session_adaptation());
+        assert!(!SessionFeatures::WORK_CONTEXT.lm_rerank());
+        assert!(!SessionFeatures::WORK_CONTEXT.personal_learning());
+        assert!(SessionFeatures::SESSION_ADAPTATION.session_adaptation());
+        assert!(!SessionFeatures::SESSION_ADAPTATION.work_context());
+        assert!(!SessionFeatures::SESSION_ADAPTATION.lm_rerank());
+        assert!(!SessionFeatures::SESSION_ADAPTATION.personal_learning());
+        assert!(SessionFeatures::LM_RERANK.lm_rerank());
+        assert!(!SessionFeatures::LM_RERANK.work_context());
+        assert!(!SessionFeatures::LM_RERANK.session_adaptation());
+        assert!(!SessionFeatures::LM_RERANK.personal_learning());
+        assert!(SessionFeatures::PERSONAL_LEARNING.personal_learning());
+        assert!(!SessionFeatures::PERSONAL_LEARNING.work_context());
+        assert!(!SessionFeatures::PERSONAL_LEARNING.session_adaptation());
+        assert!(!SessionFeatures::PERSONAL_LEARNING.lm_rerank());
+        assert!(SessionFeatures::ALL.work_context());
+        assert!(SessionFeatures::ALL.session_adaptation());
+        assert!(SessionFeatures::ALL.lm_rerank());
+        assert!(SessionFeatures::ALL.personal_learning());
+    }
+
+    #[test]
+    fn trailing_suffix_truncates_on_utf8_boundaries() {
+        assert_eq!(trailing_suffix("", 10, 10), "");
+        assert_eq!(trailing_suffix("あいう", 9, 3), "あいう");
+        // Byte bound tighter than char bound: 3 bytes per char -> keep last 1 char.
+        assert_eq!(trailing_suffix("あいう", 5, 10), "う");
+        assert_eq!(trailing_suffix("あいう", 6, 10), "いう");
+        // Char bound tighter than byte bound.
+        assert_eq!(trailing_suffix("abcdef", 100, 3), "def");
+        // 4-byte emoji: 1024 emojis = 4096 bytes.
+        let emojis = "🍣".repeat(1500);
+        let cut = trailing_suffix(&emojis, MAX_CONTEXT_BYTES, MAX_CONTEXT_CHARS);
+        assert_eq!(cut.len(), MAX_CONTEXT_BYTES);
+        assert_eq!(cut.chars().count(), MAX_CONTEXT_CHARS);
+        // 4-byte emoji with tight byte limit never splits a scalar.
+        assert_eq!(trailing_suffix("🍣🔥🎉", 7, 10), "🎉");
+        assert_eq!(trailing_suffix("🍣🔥🎉", 8, 10), "🔥🎉");
+    }
+
+    #[test]
+    fn content_term_and_kanji_stem_filters_exclude_function_words() {
+        for excluded in [
+            "", "は", "が", "を", "に", "の", "て", "で", "する", "いる", "ソ", "ー", "Mac", "123",
+            "🍣",
+        ] {
+            assert!(!is_content_term(excluded), "{excluded:?} must be excluded");
+        }
+        for included in [
+            "漢字",
+            "打つ",
+            "刷る",
+            "損ね",
+            "ソウ",
+            "ポスター",
+            "キー",
+            "ソフラボ",
+        ] {
+            assert!(is_content_term(included), "{included:?} should be included");
+        }
+
+        assert_eq!(extract_kanji_stem("打つ"), Some("打"));
+        assert_eq!(extract_kanji_stem("打っ"), Some("打"));
+        assert_eq!(extract_kanji_stem("損ね"), Some("損"));
+        assert_eq!(extract_kanji_stem("刷る"), Some("刷"));
+        assert_eq!(extract_kanji_stem("新しい"), Some("新"));
+        assert_eq!(extract_kanji_stem("気持ち"), Some("気持"));
+        assert_eq!(extract_kanji_stem("日本語"), None);
+        assert_eq!(extract_kanji_stem("する"), None);
+        assert_eq!(extract_kanji_stem("ポスター"), None);
+        assert_eq!(extract_kanji_stem("打ち込む"), None);
+    }
+
+    #[test]
+    fn work_context_deduplicates_and_respects_caps() {
+        let dict = Dictionary::builtin();
+        let view = dict.view();
+        let repeated = "ポスターを刷る。".repeat(20);
+        let ctx = WorkContext::extract(view, 7, &repeated);
+        assert_eq!(ctx.scope_id(), Some(7));
+        assert_eq!(ctx.terms.iter().filter(|t| *t == "刷る").count(), 1);
+        assert_eq!(ctx.terms.iter().filter(|t| *t == "ポスター").count(), 1);
+        assert!(!ctx.terms.iter().any(|t| t == "を"));
+        assert_eq!(ctx.stems.iter().filter(|s| *s == "刷").count(), 1);
+
+        // Distinct katakana OOV terms exceed MAX_EPHEMERAL_ENTRIES; closest
+        // to the caret are retained and bounded by the cap.
+        let mut many = String::new();
+        for i in 0..50u32 {
+            let a = char::from_u32('ア' as u32 + (i % 20)).unwrap();
+            let b = char::from_u32('カ' as u32 + (i / 20)).unwrap();
+            many.push(a);
+            many.push(b);
+            many.push('ン');
+            many.push(' ');
+        }
+        let capped = WorkContext::extract(view, 9, &many);
+        assert_eq!(capped.ephemeral.len(), MAX_EPHEMERAL_ENTRIES);
+        assert!(capped.terms.len() <= MAX_CONTEXT_TERMS);
+        // The very last term (closest to the caret) must be kept first.
+        let last_a = char::from_u32('ア' as u32 + (49 % 20)).unwrap();
+        let last_b = char::from_u32('カ' as u32 + (49 / 20)).unwrap();
+        let last_surf = format!("{last_a}{last_b}ン");
+        assert_eq!(capped.ephemeral[0].surface, last_surf);
+    }
+
+    #[test]
+    fn work_context_extracts_oov_katakana_and_kanji_compounds_on_builtin() {
+        let dict = Dictionary::builtin();
+        let view = dict.view();
+        // On built-in dictionary, ソウ and ソフラボ are OOV katakana;
+        // 漢字屋 is NOT in builtin while 漢字/家 or 医者漢字 -> test with built-in kanji:
+        // Builtin has 漢字(かんじ) and 日本(にほん) -> 漢字日本 is an OOV compound!
+        let ctx = WorkContext::extract(view, 1, "新しいIMEのソウとソフラボと漢字日本を開発");
+        assert!(
+            ctx.ephemeral
+                .iter()
+                .any(|e| e.reading == "そう" && e.surface == "ソウ"),
+            "ephemeral={:?}",
+            ctx.ephemeral
+        );
+        assert!(
+            ctx.ephemeral
+                .iter()
+                .any(|e| e.reading == "そふらぼ" && e.surface == "ソフラボ"),
+            "ephemeral={:?}",
+            ctx.ephemeral
+        );
+        assert!(
+            ctx.ephemeral
+                .iter()
+                .any(|e| e.reading == "かんじにほん" && e.surface == "漢字日本"),
+            "ephemeral={:?}",
+            ctx.ephemeral
+        );
+    }
+
+    #[test]
+    fn adaptation_table_overwrites_and_evicts_lru() {
+        let mut table = AdaptationTable::default();
+        assert!(table.is_empty());
+        table.record("そこね", "損ね");
+        assert_eq!(table.preferred("そこね"), Some("損ね"));
+        table.record("そこね", "底値");
+        assert_eq!(table.preferred("そこね"), Some("底値"));
+        assert_eq!(table.len(), 1);
+
+        // Fill beyond MAX_ADAPTATION_ENTRIES and verify LRU eviction.
+        for i in 0..MAX_ADAPTATION_ENTRIES {
+            table.record(&format!("よみ{i}"), &format!("語{i}"));
+        }
+        assert_eq!(table.len(), MAX_ADAPTATION_ENTRIES);
+        assert_eq!(table.preferred("そこね"), None);
+        assert_eq!(table.preferred("よみ0"), Some("語0"));
+
+        // Touching よみ0 moves it to MRU so よみ1 is evicted next.
+        table.record("よみ0", "語0改");
+        table.record("あたらしい", "新しい");
+        assert_eq!(table.len(), MAX_ADAPTATION_ENTRIES);
+        assert_eq!(table.preferred("よみ0"), Some("語0改"));
+        assert_eq!(table.preferred("よみ1"), None);
+        assert_eq!(table.preferred("あたらしい"), Some("新しい"));
+
+        table.clear();
+        assert!(table.is_empty());
+    }
+
+    #[test]
+    fn lm_left_context_stays_within_trailing_paragraph_and_bounds_utf8_chars() {
+        let dict = Dictionary::builtin();
+        let view = dict.view();
+
+        assert_eq!(extract_lm_left_context(""), "");
+        assert_eq!(extract_lm_left_context("前の段落の話。\n"), "");
+        assert_eq!(
+            extract_lm_left_context("前の段落。\r\n\t  詳細は"),
+            "詳細は"
+        );
+        assert_eq!(extract_lm_left_context("前の段落。\n論文\x00を"), "論文を");
+        // Preserves trailing particle/clause right up to the cursor.
+        assert_eq!(
+            extract_lm_left_context("私たちの発想と実装によるものであるという論文を"),
+            "私たちの発想と実装によるものであるという論文を"
+        );
+
+        // Overlong paragraph keeps trailing MAX_LM_LEFT_CONTEXT_CHARS Unicode scalars.
+        let long = format!("{}宇宙開発の採掘ミッションで珍しい", "あ".repeat(100));
+        let bounded = extract_lm_left_context(&long);
+        assert_eq!(bounded.chars().count(), MAX_LM_LEFT_CONTEXT_CHARS);
+        assert!(bounded.ends_with("宇宙開発の採掘ミッションで珍しい"));
+
+        // Pure-hiragana context still populates WorkContext::lm_left_context.
+        let kana_only = WorkContext::extract(view, 7, "それでは");
+        assert!(!kana_only.is_empty());
+        assert_eq!(kana_only.lm_left_context(), Some("それでは"));
+
+        // Trailing newline leaves lm_left_context as None (no cross-paragraph leak).
+        let after_break = WorkContext::extract(view, 8, "ポスターを刷る\n");
+        assert_eq!(after_break.lm_left_context(), None);
+    }
+}
