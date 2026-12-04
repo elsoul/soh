@@ -919,6 +919,7 @@ mod tests {
                 "zuttonokottetarishitetanonandattandaro",
                 "ずっと残ってたりしてたのなんだったんだろ",
             ),
+            ("ninatteta", "になってた"),
             ("tanohito", "他の人"),
         ] {
             type_keys(&mut s_col, romaji);

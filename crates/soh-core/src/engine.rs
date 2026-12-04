@@ -38,9 +38,12 @@ pub const LM_RERANK_BUDGET_MS: u32 = 80;
 
 /// Interpolation weight converting LM log-likelihood delta (natural log) into
 /// lattice cost units (`delta_logp * LM_RERANK_ALPHA`) when no left context is
-/// active (M3-B). Kept conservative (`0.4x` of Mozc's `-500 * ln(p)` scale)
-/// because both the lattice and stateless LM observe the same `BOS` boundary.
-pub const LM_RERANK_ALPHA: f64 = 200.0;
+/// active (M3-B). Calibrated at `0.56x` of Mozc's `-500 * ln(p)` scale for
+/// `Soh-LM v2` (strictly below [`LM_CTX_RERANK_ALPHA`]), letting strong
+/// grammatical and homophone preferences overcome noisy unigram/BOS-particle
+/// lattice priors (e.g. `になってた` vs `担ってた`, `画像を盗用し`, `表面板`)
+/// while preserving lattice reading priors and `100%` adversarial non-pollution.
+pub const LM_RERANK_ALPHA: f64 = 280.0;
 
 /// Interpolation weight converting left-context-conditioned LM log-likelihood
 /// delta (natural log) into lattice cost units (B3-Ctx). Because the lattice
@@ -334,6 +337,7 @@ impl Engine {
         let mut chosen_effective_cost = i64::MAX;
         let lm_left_context = bias.as_deref().and_then(ConversionBias::lm_left_context);
         let mut lm_outcome = LmRerankOutcome::Skipped;
+        let mut factorized_override: Option<FactorizedOverride> = None;
         let mut lm_veto_checks = 0usize;
         let mut lm_veto_timed_out = false;
         let chosen = if paths.is_empty() {
@@ -349,8 +353,16 @@ impl Engine {
                 base_costs = paths.iter().map(|path| path.cost).collect();
             }
             if let Some(reranker) = lm {
-                lm_outcome =
-                    apply_lm_rerank(view, &mut base_costs, &paths, reranker, lm_left_context);
+                let (outcome, fact) = apply_lm_rerank_factorized(
+                    view,
+                    &mut base_costs,
+                    &paths,
+                    reranker,
+                    lm_left_context,
+                    true,
+                );
+                lm_outcome = outcome;
+                factorized_override = fact;
                 if matches!(lm_outcome, LmRerankOutcome::TimedOut) {
                     lm_veto_timed_out = true;
                 }
@@ -479,6 +491,10 @@ impl Engine {
                     chosen_effective_cost = effective;
                     best_index = idx;
                 }
+                if best_index != base_chosen {
+                    // Preserve explicit B2/M3/M4 whole-sentence bias override.
+                    factorized_override = None;
+                }
                 best_index
             } else {
                 base_chosen
@@ -520,8 +536,11 @@ impl Engine {
             }
         }
 
+        let effective_path_idx = factorized_override
+            .as_ref()
+            .map_or(chosen, |ov| ov.base_path_idx);
         let best;
-        let path: &[u32] = match path_nodes.get(chosen) {
+        let path: &[u32] = match path_nodes.get(effective_path_idx) {
             Some(path) => path,
             None => match lattice.best_path(&forward, sentence_end) {
                 Some(path) => {
@@ -576,12 +595,25 @@ impl Engine {
             return unconverted(true, bias);
         }
 
+        let used_factorized = if let Some(ref ov) = factorized_override {
+            let mut applied = false;
+            for (seg_idx, alt_surface) in &ov.replacements {
+                if let Some(seg) = segments.get_mut(*seg_idx) {
+                    seg.shown = alt_surface.clone();
+                    applied = true;
+                }
+            }
+            applied
+        } else {
+            false
+        };
+
         // Per-segment promotion for an ephemeral entry, a long-tail adapted
         // entry, or a long-tail personal-learning entry whose reading equals a
         // planned segment's reading even when it fell outside the top-N lattice
         // paths.
         if let Some(active_bias) = bias.as_deref().filter(|b| b.has_ranking_bias()) {
-            let chosen_path = paths.get(chosen);
+            let chosen_path = paths.get(effective_path_idx);
             let veto_reranker = lm.filter(|_| segments.len() >= 2);
             let mut prev_shown: Option<String> = None;
             for seg_idx in 0..segments.len() {
@@ -707,8 +739,8 @@ impl Engine {
 
         ConversionPlan {
             segments,
-            paths,
-            chosen,
+            paths: if used_factorized { Vec::new() } else { paths },
+            chosen: if used_factorized { 0 } else { chosen },
             bias,
         }
     }
@@ -1148,12 +1180,41 @@ fn segment_override_vetoed_by_lm(
     }
 }
 
-/// Applies local LM log-likelihood penalties (with Bayesian same-POS heteronym
-/// reading-prior correction) to the top [`LM_RERANK_TOP_K`] base-ranked
-/// whole-sentence paths and floors unscored paths outside the top-K above the
-/// best scored top-K path so unscored paths cannot overtake top-K solely
-/// because of LM penalties (while preserving downstream session
-/// context/adaptation bonuses).
+struct FactorizedOverride {
+    base_path_idx: usize,
+    replacements: Vec<(usize, String)>,
+}
+
+/// Checks whether `cand` shares exact segment count and per-segment reading
+/// boundaries with `base` and differs on strictly one segment, returning
+/// `(seg_idx, cand_segment_surface)`.
+fn single_segment_diff(base: &SentencePath, cand: &SentencePath) -> Option<(usize, String)> {
+    if base.segments.len() != cand.segments.len() || base.segments.len() < 2 {
+        return None;
+    }
+    let mut diff: Option<(usize, String)> = None;
+    for (seg_idx, (b_range, c_range)) in base.segments.iter().zip(cand.segments.iter()).enumerate()
+    {
+        let b_words = base.words.get(b_range.clone())?;
+        let c_words = cand.words.get(c_range.clone())?;
+        let b_read: String = b_words.iter().map(|w| w.reading.as_str()).collect();
+        let c_read: String = c_words.iter().map(|w| w.reading.as_str()).collect();
+        if b_read != c_read {
+            return None;
+        }
+        let b_surf: String = b_words.iter().map(|w| w.surface.as_str()).collect();
+        let c_surf: String = c_words.iter().map(|w| w.surface.as_str()).collect();
+        if b_surf != c_surf {
+            if diff.is_some() {
+                return None;
+            }
+            diff = Some((seg_idx, c_surf));
+        }
+    }
+    diff
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn apply_lm_rerank(
     view: View<'_>,
     base_costs: &mut [i64],
@@ -1161,13 +1222,35 @@ fn apply_lm_rerank(
     reranker: &dyn SentenceReranker,
     left_context: Option<&str>,
 ) -> LmRerankOutcome {
+    apply_lm_rerank_factorized(view, base_costs, paths, reranker, left_context, false).0
+}
+
+/// Applies local LM log-likelihood penalties (with Bayesian same-POS heteronym
+/// reading-prior correction) to the top [`LM_RERANK_TOP_K`] base-ranked
+/// whole-sentence paths, floors unscored paths outside top-K above the best
+/// scored top-K path, and performs zero-extra-latency first-order
+/// recombination over non-overlapping improving single-segment neighbors
+/// already present inside top-K when their combined gain beats every flat
+/// top-K whole-sentence path.
+fn apply_lm_rerank_factorized(
+    view: View<'_>,
+    base_costs: &mut [i64],
+    paths: &[SentencePath],
+    reranker: &dyn SentenceReranker,
+    left_context: Option<&str>,
+    enable_recombination: bool,
+) -> (LmRerankOutcome, Option<FactorizedOverride>) {
     if paths.len() <= 1 || base_costs.len() != paths.len() {
-        return LmRerankOutcome::Skipped;
+        return (LmRerankOutcome::Skipped, None);
     }
     let mut order: Vec<usize> = (0..paths.len()).collect();
     order.sort_by_key(|&idx| (base_costs[idx], idx));
     let k = order.len().min(LM_RERANK_TOP_K);
     let top_k = &order[..k];
+    let base_idx = top_k[0];
+    let base_path = &paths[base_idx];
+
+    let orig_base_costs: Vec<i64> = top_k.iter().map(|&idx| base_costs[idx]).collect();
     let owned_surfaces: Vec<String> = top_k.iter().map(|&idx| paths[idx].surface()).collect();
     let surface_refs: Vec<&str> = owned_surfaces.iter().map(String::as_str).collect();
     let (scores, alpha) = match left_context {
@@ -1181,11 +1264,12 @@ fn apply_lm_rerank(
         ),
     };
     let Some(scores) = scores else {
-        return LmRerankOutcome::TimedOut;
+        return (LmRerankOutcome::TimedOut, None);
     };
     if scores.len() != k || !scores.iter().all(|s| s.is_finite()) {
-        return LmRerankOutcome::TimedOut;
+        return (LmRerankOutcome::TimedOut, None);
     }
+
     let mut adjusted_scores: Vec<f64> = top_k
         .iter()
         .zip(scores.iter())
@@ -1194,7 +1278,6 @@ fn apply_lm_rerank(
                 + LM_HETERONYM_PRIOR_GAMMA * heteronym_log_reading_prior(view, &paths[idx])
         })
         .collect();
-    let base_path = &paths[top_k[0]];
     let base_adjusted = adjusted_scores[0];
     for (rank, &idx) in top_k.iter().enumerate().skip(1) {
         if splits_kana_word_into_secondary_heteronym(view, base_path, &paths[idx]) {
@@ -1207,7 +1290,8 @@ fn apply_lm_rerank(
         .fold(f64::NEG_INFINITY, f64::max);
     let mut scored_by_path: Vec<Option<f64>> = vec![None; paths.len()];
     let mut best_topk = i64::MAX;
-    for (&idx, &score) in top_k.iter().zip(adjusted_scores.iter()) {
+    let mut best_normal_rank = 0usize;
+    for (rank, (&idx, &score)) in top_k.iter().zip(adjusted_scores.iter()).enumerate() {
         scored_by_path[idx] = Some(score);
         let diff = (max_score - score).max(0.0);
         let scaled = (diff * alpha).round();
@@ -1219,6 +1303,7 @@ fn apply_lm_rerank(
         base_costs[idx] = base_costs[idx].saturating_add(lm_penalty);
         if base_costs[idx] < best_topk {
             best_topk = base_costs[idx];
+            best_normal_rank = rank;
         }
     }
     let floor = best_topk.saturating_add(1);
@@ -1227,7 +1312,76 @@ fn apply_lm_rerank(
             *cost = (*cost).max(floor);
         }
     }
-    LmRerankOutcome::Scored(scored_by_path)
+
+    if !enable_recombination {
+        return (LmRerankOutcome::Scored(scored_by_path), None);
+    }
+
+    // Zero-cost first-order factorized recombination across non-overlapping
+    // single-segment neighbors already present inside `top_k`.
+    let mut best_edit_by_seg: HashMap<usize, (i64, String)> = HashMap::new();
+    let p0_orig_cost = orig_base_costs[0];
+
+    for rank in 1..k {
+        if let Some((seg_idx, alt_surf)) = single_segment_diff(base_path, &paths[top_k[rank]]) {
+            let delta_cost = orig_base_costs[rank].saturating_sub(p0_orig_cost);
+            let delta_lm = adjusted_scores[rank] - base_adjusted;
+            let net_delta = delta_cost.saturating_sub((delta_lm * alpha).round() as i64);
+            if net_delta < 0 {
+                let replace = best_edit_by_seg
+                    .get(&seg_idx)
+                    .is_none_or(|&(prev, _)| net_delta < prev);
+                if replace {
+                    best_edit_by_seg.insert(seg_idx, (net_delta, alt_surf));
+                }
+            }
+        }
+    }
+
+    let factorized = if best_edit_by_seg.len() >= 2 {
+        let best_normal_gain = orig_base_costs[best_normal_rank]
+            .saturating_sub(p0_orig_cost)
+            .saturating_sub(
+                ((adjusted_scores[best_normal_rank] - base_adjusted) * alpha).round() as i64,
+            );
+        let recomb_gain: i64 = best_edit_by_seg
+            .values()
+            .fold(0i64, |acc, &(d, _)| acc.saturating_add(d));
+        if recomb_gain < best_normal_gain {
+            // Reconstruct the combined sentence surface and never override an
+            // exact joint LM evaluation when the combined candidate was already
+            // present inside `top_k`.
+            let mut recombined_surface = String::new();
+            for (seg_idx, range) in base_path.segments.iter().enumerate() {
+                if let Some((_, alt_surf)) = best_edit_by_seg.get(&seg_idx) {
+                    recombined_surface.push_str(alt_surf);
+                } else if let Some(words) = base_path.words.get(range.clone()) {
+                    for w in words {
+                        recombined_surface.push_str(&w.surface);
+                    }
+                }
+            }
+            if owned_surfaces.iter().any(|s| s == &recombined_surface) {
+                None
+            } else {
+                let mut replacements: Vec<(usize, String)> = best_edit_by_seg
+                    .into_iter()
+                    .map(|(seg_idx, (_, surf))| (seg_idx, surf))
+                    .collect();
+                replacements.sort_by_key(|&(seg_idx, _)| seg_idx);
+                Some(FactorizedOverride {
+                    base_path_idx: base_idx,
+                    replacements,
+                })
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    (LmRerankOutcome::Scored(scored_by_path), factorized)
 }
 
 /// True when `preferred` is a plausible non-emoji exact-reading candidate for
@@ -2437,6 +2591,101 @@ mod tests {
             mock.ctx_free_calls.load(Ordering::Relaxed),
             0,
             "normal -3.0 nat homophone must not trigger a second LM pass"
+        );
+    }
+
+    #[test]
+    fn top_k_single_segment_recombination_combines_non_overlapping_lm_winners() {
+        use crate::candidate::Word;
+
+        let dict = Dictionary::builtin();
+
+        let make_path = |a: &str, b: &str, cost: i64| SentencePath {
+            words: vec![
+                Word {
+                    reading: "じき".into(),
+                    surface: a.into(),
+                    left: 1,
+                    right: 1,
+                    cost: 1000,
+                    from_dictionary: true,
+                },
+                Word {
+                    reading: "こうてい".into(),
+                    surface: b.into(),
+                    left: 1,
+                    right: 1,
+                    cost: 1000,
+                    from_dictionary: true,
+                },
+            ],
+            segments: vec![0..1, 1..2],
+            cost,
+        };
+
+        // Suppose Top-K contains baseline (時期+工程) plus two single-segment
+        // neighbors (次期+工程) and (時期+皇帝), while the combined (次期+皇帝)
+        // fell outside Top-K.
+        let paths = vec![
+            make_path("時期", "工程", 2000),
+            make_path("次期", "工程", 2300),
+            make_path("時期", "皇帝", 2400),
+        ];
+        let mut costs = vec![2000, 2300, 2400];
+
+        struct RecombMock;
+        impl SentenceReranker for RecombMock {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                Some(
+                    surfaces
+                        .iter()
+                        .map(|&s| match s {
+                            "時期工程" => -20.0,
+                            // +4.0 nats -> net_delta = +300 - 280*4 = -820 < 0
+                            "次期工程" => -16.0,
+                            // +5.0 nats -> net_delta = +400 - 280*5 = -1000 < 0
+                            "時期皇帝" => -15.0,
+                            // Joint candidate present with conflicting low score
+                            "次期皇帝" => -25.0,
+                            _ => -30.0,
+                        })
+                        .collect(),
+                )
+            }
+            fn label(&self) -> &str {
+                "recomb-mock"
+            }
+        }
+
+        let (_outcome, override_plan) =
+            apply_lm_rerank_factorized(dict.view(), &mut costs, &paths, &RecombMock, None, true);
+        let ov = override_plan.expect("two non-overlapping single-segment winners must recombine");
+        assert_eq!(ov.base_path_idx, 0);
+        assert_eq!(
+            ov.replacements,
+            vec![(0, "次期".to_owned()), (1, "皇帝".to_owned())]
+        );
+
+        // When the combined sentence is ALREADY inside top_k and directly
+        // scored worse by the LM, never override the exact joint evaluation.
+        let paths_with_joint = vec![
+            make_path("時期", "工程", 2000),
+            make_path("次期", "工程", 2300),
+            make_path("時期", "皇帝", 2400),
+            make_path("次期", "皇帝", 2700),
+        ];
+        let mut costs_with_joint = vec![2000, 2300, 2400, 2700];
+        let (_outcome2, override_plan2) = apply_lm_rerank_factorized(
+            dict.view(),
+            &mut costs_with_joint,
+            &paths_with_joint,
+            &RecombMock,
+            None,
+            true,
+        );
+        assert!(
+            override_plan2.is_none(),
+            "must not synthesize a combination already directly evaluated inside top_k"
         );
     }
 }

@@ -17,7 +17,9 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use crate::dict::{IndexKind, View};
-use crate::text::{classify_reading, classify_surface, to_hiragana, CharClass};
+use crate::text::{
+    classify_reading, classify_surface, to_hiragana, to_katakana, CharClass, LONG_VOWEL_MARK,
+};
 
 /// Limit 16 characters: the longest run of kana offered as one unknown word. A longer run is still covered, by several unknown words in a row; the limit keeps the number of nodes per position, and so the work per position, fixed. A dictionary may set a shorter limit for its own costs (`Specials::unknown_kana_max_chars`), never a longer one. Provisional, not measured.
 pub const MAX_UNKNOWN_KANA_CHARS: usize = 16;
@@ -40,9 +42,42 @@ pub(crate) enum NodeKind {
     /// A dictionary entry, by its number.
     Entry(u32),
     UnknownKana,
+    /// Katakana rendering of an unknown loanword-like kana run (containing
+    /// `ー` or foreign-loanword kana digraphs such as `ふぁ`/`てぃ`/`でぃ`).
+    UnknownKatakana,
     Number,
     Literal,
     Symbol,
+}
+
+/// True when a hiragana run looks like an out-of-vocabulary loanword or
+/// foreign name (contains the long-vowel mark `ー` or a foreign-loanword small
+/// kana combination such as `ふぁ`/`てぃ`/`でぃ`/`とぅ`/`うぃ`/`しぇ`/`ゔ`).
+fn is_loanword_like_kana(text: &str) -> bool {
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        if c == LONG_VOWEL_MARK || c == 'ゔ' {
+            return true;
+        }
+        if matches!(c, 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ') {
+            if let Some(p) = prev {
+                if matches!(
+                    (p, c),
+                    ('ふ', 'ぁ' | 'ぃ' | 'ぇ' | 'ぉ')
+                        | ('う', 'ぃ' | 'ぇ' | 'ぉ')
+                        | ('て' | 'で', 'ぃ' | 'ゅ')
+                        | ('と' | 'ど', 'ぅ')
+                        | ('し' | 'じ' | 'ち', 'ぇ')
+                        | ('つ', 'ぁ' | 'ぃ' | 'ぇ' | 'ぉ')
+                        | ('ヴ' | 'ゔ', _)
+                ) {
+                    return true;
+                }
+            }
+        }
+        prev = Some(c);
+    }
+    false
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -163,6 +198,24 @@ impl<'a> Lattice<'a> {
                             .saturating_mul(i32::try_from(len).unwrap_or(i32::MAX));
                         node.cost = node.cost.saturating_add(per_char);
                         lattice.push(node);
+
+                        if direction == IndexKind::Reading && len >= 2 {
+                            let slice = lattice
+                                .offsets
+                                .get(start)
+                                .zip(lattice.offsets.get(start + len))
+                                .and_then(|(&from, &to)| text.get(from..to))
+                                .unwrap_or("");
+                            if is_loanword_like_kana(slice) {
+                                let mut kata =
+                                    made_up(len, specials.unknown_kana, NodeKind::UnknownKatakana);
+                                // Mild preference over raw hiragana for OOV loanwords
+                                // (`はーぞぐ` -> `ハーゾグ`) while keeping hiragana
+                                // immediately adjacent for LM disambiguation.
+                                kata.cost = kata.cost.saturating_add(per_char).saturating_sub(100);
+                                lattice.push(kata);
+                            }
+                        }
                     }
                 }
                 Some(CharClass::Digit) => {
@@ -230,8 +283,12 @@ impl<'a> Lattice<'a> {
             (NodeKind::Entry(entry), IndexKind::Surface) => {
                 out.push_str(self.dictionary.entry_reading(entry));
             }
-            (NodeKind::UnknownKana, IndexKind::Surface) => {
+            (NodeKind::UnknownKana, IndexKind::Surface)
+            | (NodeKind::UnknownKatakana, IndexKind::Surface) => {
                 out.push_str(&to_hiragana(self.covered(node)));
+            }
+            (NodeKind::UnknownKatakana, IndexKind::Reading) => {
+                out.push_str(&to_katakana(self.covered(node)));
             }
             _ => out.push_str(self.covered(node)),
         }
@@ -716,5 +773,48 @@ mod tests {
         assert!(path.iter().all(|&i| lattice.node(i).unwrap().end
             - lattice.node(i).unwrap().start
             <= MAX_UNKNOWN_KANA_CHARS));
+    }
+
+    #[test]
+    fn unknown_loanword_kana_emits_katakana_node_for_long_vowel_and_foreign_digraphs() {
+        let compiled = compile(&Source {
+            meta: META,
+            entries: &[ENTRIES],
+            connection: CONNECTION,
+            boundary: BOUNDARY,
+        })
+        .unwrap();
+        let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+
+        // Loanword with ー (`はーぞぐ`) produces Katakana as best unknown path
+        // while keeping raw hiragana adjacent for LM disambiguation.
+        let lat_long = Lattice::build(dict.view(), "はーぞぐ", IndexKind::Reading);
+        let fwd_long = lat_long.forward(Some(0));
+        let best_long = lat_long.best_path(&fwd_long, Some(0)).unwrap();
+        let mut out_long = String::new();
+        for &idx in &best_long {
+            lat_long.write_output(lat_long.node(idx).unwrap(), &mut out_long);
+        }
+        assert_eq!(out_long, "ハーゾグ");
+
+        // Foreign kana digraph (`ふぁぼ`) also emits Katakana unknown node.
+        let lat_dig = Lattice::build(dict.view(), "ふぁぼ", IndexKind::Reading);
+        let fwd_dig = lat_dig.forward(Some(0));
+        let best_dig = lat_dig.best_path(&fwd_dig, Some(0)).unwrap();
+        let mut out_dig = String::new();
+        for &idx in &best_dig {
+            lat_dig.write_output(lat_dig.node(idx).unwrap(), &mut out_dig);
+        }
+        assert_eq!(out_dig, "ファボ");
+
+        // Plain unknown hiragana without loanword markers stays hiragana.
+        let lat_plain = Lattice::build(dict.view(), "ぬぬぬ", IndexKind::Reading);
+        let fwd_plain = lat_plain.forward(Some(0));
+        let best_plain = lat_plain.best_path(&fwd_plain, Some(0)).unwrap();
+        let mut out_plain = String::new();
+        for &idx in &best_plain {
+            lat_plain.write_output(lat_plain.node(idx).unwrap(), &mut out_plain);
+        }
+        assert_eq!(out_plain, "ぬぬぬ");
     }
 }

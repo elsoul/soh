@@ -14,8 +14,8 @@
 #   macos/scripts/package-pkg.sh [options]
 #
 # Options:
-#   --version <ver>        Release version string (default: 0.2.0)
-#   --build-number <num>   Numeric CFBundleVersion (default: 20)
+#   --version <ver>        Release version string (default: 0.2.1)
+#   --build-number <num>   Numeric CFBundleVersion (default: 21)
 #   --skip-core            Reuse target/release/libsoh_ffi.a
 #   --allow-minimal        Allow building without target/dict or target/lm (testing only)
 #   --sign-app <identity>  Developer ID Application signing identity (default: ad-hoc `-`)
@@ -26,7 +26,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 version="$SOH_VERSION"
-build_number="20"
+build_number="21"
 build_core=1
 allow_minimal=0
 sign_app="-"

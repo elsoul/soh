@@ -11,7 +11,7 @@
 #   macos/scripts/package-dmg.sh [options]
 #
 # Options:
-#   --version <ver>        Release version string (default: 0.2.0)
+#   --version <ver>        Release version string (default: 0.2.1)
 #   --pkg <path>           Input .pkg path (default: target/packages/Soh-<ver>-arm64.pkg)
 #   --sign-app <identity>  Developer ID Application signing identity for .dmg (default: unsigned)
 #   -h, --help             Show this help
