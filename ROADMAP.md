@@ -1,6 +1,6 @@
 # Soh Roadmap & Vision
 
-> **Japanese input that reads intent — local-first Japanese IME in Rust with a 39 MB on-device LM for macOS & Linux.**
+> **Japanese input that reads intent — local-first Japanese IME in Rust with an on-device contextual LM for macOS & Linux.**
 
 We build strictly in **priority order of highest user value and engineering leverage**, shipping each verified milestone before expanding scope. Items marked **Planned** are architectural goals, not yet implemented or benchmarked.
 
@@ -27,8 +27,8 @@ Soh addresses this by keeping **candidate generation, contextual ranking, and po
 
 | Priority | Milestone | Scope | Status |
 | --- | --- | --- | --- |
-| **P0** | **v0.1.0 — Local Japanese IME (macOS & Linux)** | Single memory-safe Rust core (`#![forbid(unsafe_code)]`), compiled Japanese lattice + morphosyntactic filtering, 39.2 MB Q8_0 prefix-tree local LM, pair-separated personal learning, native macOS IMKit (`.pkg`) & Ubuntu 26.04 IBus (`.deb`) hosts, Apache-2.0 OSS release, and `soh.elsoul.nl`. | **Active (Core hardened: heteronym prior, LM sanity veto, Direct left-context, Linux OpenBLAS thread cap)** |
-| **P1** | **v0.2 — `Soh-LM v1` (Distilled 39 MB Ranker)** | Two-teacher Apache-2.0 8B (`llm-jp-4-8b-base` + `Qwen3-Swallow-8B-CPT-v0.2`) `centered_logprob` distillation + lattice-aligned KD & soft teacher-gated ranking into the exact same **39.2 MB / 10 ms `.sohlm` v1** binary (`AJIMEE` `73.0% / 146/200`, `MinCER 0.0339` [`-50.0%` vs Mozc, `p = 0.0391`], `Δp50 = +0.025 ms`, `0` blind-holdout regressions). | **Shipping as default LM (`soh-lm-v1` on GitHub Releases; optional `v1.1` 160k–200k scale-up)** |
+| **P0** | **v0.1.0 — Local Japanese IME (`Soh-LM v1`, macOS & Linux)** | Single memory-safe Rust core (`#![forbid(unsafe_code)]`), compiled Japanese lattice + morphosyntactic filtering, 2-teacher distilled 39.2 MB Q8\_0 **`Soh-LM v1`** (`AJIMEE` `73.0%`, `MinCER 0.0339` [`-50.0%` vs Mozc, `p = 0.0391`]), pair-separated personal learning, macOS `.pkg` (unsigned OSS preview) & Ubuntu 26.04 IBus `.deb`, `soh.elsoul.nl`. | **Shipped (`v0.1.0` + `soh-lm-v1` on GitHub Releases)** |
+| **P1** | **v0.2.0 — `Soh-LM v2` (102.4 MB, 100% Apache-2.0 Llama), Apple-Notarized `.dmg` & SIMD Hardening** | `.sohlm` v2 Llama runtime (RoPE+SwiGLU+GQA+RMSNorm), 49,152 Japanese frequency-pruned `llm-jp-3-150m` (`100.7M`, `102.4 MB Q8_0`, 100% Apache-2.0), HCI-grounded 80 ms core budget, cross-POS heteronym guard, context-free LM bias veto, Apple Developer ID signed & notarized `.dmg` / `.pkg`, Apple M2 Max L2-tiled AMX (`20.9 ms` p50), Linux zero-dep L1-tiled `3×4` AVX2+FMA Q8 `.deb` (`35.0 ms` p50 under heavy load), `AJIMEE` **`75.0%` (150/200, `MinCER 0.0330`)**, blind `work-context` **`95.0%` (38/40, `p = 0.0313`)** & `100%` adversarial non-pollution. | **Shipped (`v0.2.0` + `soh-lm-v2` on GitHub Releases)** |
 | **P2** | **v0.3 — `Soh Voice` & Embedded App SDK** | Local ASR second-pass **N-best contextual rescoring** sharing ephemeral vocabulary and personal learning across keyboard and voice. Exposes `libsoh_ffi` (C ABI) as an embeddable in-process SDK for desktop and mobile apps. | **Planned** |
 | **P3** | **v0.4+ — Standalone `Soh for iOS` Keyboard** | Native iOS Keyboard Extension (`UIInputViewController`) with **Q4_0 (~20 MB)** quantization and **`mmap` memory optimization** tailored to iOS's strict Keyboard Extension memory ceiling. | **Planned (Later)** |
 

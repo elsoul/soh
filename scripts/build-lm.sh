@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
 # Builds or stages the local small Japanese LM used by Soh's contextual reranker:
-#   target/lm/system.sohlm                  verified Q8_0 model (39.2 MB, .sohlm v1)
-#   target/lm/notices/rinna-LICENSE         upstream MIT base license notice
-#   target/lm/notices/soh-lm-v1-NOTICE.txt  Soh-LM v1 Apache-2.0 provenance notice
-#   target/lm/info.txt                      verified model metadata from bench_lm
+#   target/lm/system.sohlm                           verified Q8_0 model (102.4 MB, .sohlm v2)
+#   target/lm/notices/llm-jp-3-Apache-2.0-LICENSE    upstream Apache-2.0 base license notice
+#   target/lm/notices/soh-lm-v2-NOTICE.txt           Soh-LM v2 Apache-2.0 provenance notice
+#   target/lm/info.txt                               verified model metadata from bench_lm
 #
-# By default, installs the primary public model (`Soh-LM v1`, 39.2 MB Q8_0)
-# pinned in `scripts/lm/manifest.tsv` directly from its SHA-256 verified prebuilt
-# `.sohlm` release asset (no Python/NumPy required).
+# By default, installs the primary public model (`Soh-LM v2`, 102.4 MB Q8_0,
+# 100% Apache-2.0) pinned in `scripts/lm/manifest.tsv` directly from its SHA-256
+# verified prebuilt `.sohlm` release asset (no Python/NumPy required).
 #
-# Pass `--from-fp32` to download the full FP32 safetensors checkpoint (~150 MB),
-# compile `system.sohlm` locally via `scripts/lm/compile_sohlm.py`, and verify
-# exact bit-for-bit SHA-256 parity against the published `.sohlm` image.
+# Pass `--from-fp32` to download the full FP32 safetensors checkpoint (~384 MB
+# for v2 / ~150 MB for v1), compile `system.sohlm` locally via
+# `scripts/lm/compile_sohlm.py`, and verify exact bit-for-bit SHA-256 parity
+# against the published `.sohlm` image.
 #
-# Pass `--baseline-rinna` to build the original `v0.1.0` `rinna/japanese-gpt2-xsmall`
-# baseline pinned in `scripts/lm/manifest-rinna-v0.1.0.tsv`.
+# Pass `--v1` to install the compact 39.2 MB `Soh-LM v1` model pinned in
+# `scripts/lm/manifest-soh-lm-v1.tsv`.
+#
+# Pass `--baseline-rinna` to build the original `v0.1.0-rinna`
+# `rinna/japanese-gpt2-xsmall` baseline pinned in `scripts/lm/manifest-rinna-v0.1.0.tsv`.
 #
 # Usage:
-#   scripts/build-lm.sh [--fetch] [--prebuilt | --from-fp32] [--baseline-rinna]
+#   scripts/build-lm.sh [--fetch] [--prebuilt | --from-fp32] [--v1 | --baseline-rinna]
 #                       [--verify-pytorch | --skip-pytorch-verify]
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 cd "$SOH_ROOT"
@@ -25,7 +29,7 @@ cd "$SOH_ROOT"
 OUT="$SOH_ROOT/target/lm"
 fetch=0
 mode="prebuilt"
-baseline_rinna=0
+model_variant="v2"
 verify_pytorch=auto
 
 for arg in "$@"; do
@@ -33,28 +37,42 @@ for arg in "$@"; do
     --fetch) fetch=1 ;;
     --prebuilt) mode="prebuilt" ;;
     --from-fp32) mode="from-fp32" ;;
-    --baseline-rinna) baseline_rinna=1; mode="from-fp32" ;;
+    --v1) model_variant="v1" ;;
+    --baseline-rinna) model_variant="rinna"; mode="from-fp32" ;;
     --verify-pytorch) verify_pytorch=1 ;;
     --skip-pytorch-verify) verify_pytorch=0 ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "error: unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 
-if [ "$baseline_rinna" = 1 ]; then
-  MANIFEST="$SOH_ROOT/scripts/lm/manifest-rinna-v0.1.0.tsv"
-  SOURCE="${SOH_LM_SOURCE_DIR:-$SOH_ROOT/downloads/models/rinna-japanese-gpt2-xsmall}"
-else
-  MANIFEST="$SOH_ROOT/scripts/lm/manifest.tsv"
-  SOURCE="${SOH_LM_SOURCE_DIR:-$SOH_ROOT/downloads/models/soh-lm-v1}"
-fi
+case "$model_variant" in
+  rinna)
+    MANIFEST="$SOH_ROOT/scripts/lm/manifest-rinna-v0.1.0.tsv"
+    SOURCE="${SOH_LM_SOURCE_DIR:-$SOH_ROOT/downloads/models/rinna-japanese-gpt2-xsmall}"
+    ;;
+  v1)
+    MANIFEST="$SOH_ROOT/scripts/lm/manifest-soh-lm-v1.tsv"
+    SOURCE="${SOH_LM_SOURCE_DIR:-$SOH_ROOT/downloads/models/soh-lm-v1}"
+    ;;
+  v2)
+    MANIFEST="$SOH_ROOT/scripts/lm/manifest.tsv"
+    SOURCE="${SOH_LM_SOURCE_DIR:-$SOH_ROOT/downloads/models/soh-lm-v2}"
+    ;;
+esac
 
 base="$(awk -F'\t' '$1=="@source" {print $2}' "$MANIFEST")"
 rev="$(awk -F'\t' '$1=="@source" {print $3}' "$MANIFEST")"
+manifest_arch="$(awk -F'\t' '$1=="@arch" {print $2}' "$MANIFEST")"
+manifest_quant="$(awk -F'\t' '$1=="@quant" {print $2}' "$MANIFEST")"
+manifest_score_scale="$(awk -F'\t' '$1=="@score_scale" {print $2}' "$MANIFEST")"
 manifest_label="$(awk -F'\t' '$1=="@label" {print $2}' "$MANIFEST")"
 prebuilt_path="$(awk -F'\t' '$1=="@prebuilt" {print $2}' "$MANIFEST")"
 prebuilt_bytes="$(awk -F'\t' '$1=="@prebuilt" {print $3}' "$MANIFEST")"
 prebuilt_sha="$(awk -F'\t' '$1=="@prebuilt" {print $4}' "$MANIFEST")"
+manifest_arch="${manifest_arch:-gpt2}"
+manifest_quant="${manifest_quant:-q8_0}"
+manifest_score_scale="${manifest_score_scale:-1.0}"
 
 if [ -z "$base" ] || [ -z "$rev" ]; then
   echo "error: no @source line in $MANIFEST" >&2
@@ -144,7 +162,9 @@ else
   fi
 
   verify_args=()
-  if [ "$verify_pytorch" = auto ]; then
+  if [ "$manifest_arch" != "gpt2" ]; then
+    verify_pytorch=0
+  elif [ "$verify_pytorch" = auto ]; then
     if [ -d "$SOH_ROOT/tools/convlab/b3-reranker" ] && python3 -c "import torch" >/dev/null 2>&1; then
       verify_pytorch=1
     else
@@ -157,6 +177,9 @@ else
   fi
 
   python3 "$SOH_ROOT/scripts/lm/compile_sohlm.py" \
+    --arch "$manifest_arch" \
+    --quant "$manifest_quant" \
+    --score-scale "$manifest_score_scale" \
     --source "$SOURCE" \
     --output "$OUT/system.sohlm.part" \
     --label "$label" \
@@ -178,7 +201,7 @@ else
 fi
 
 # Stage verbatim model notices traveling with the compiled weights.
-if [ "$baseline_rinna" = 1 ]; then
+if [ "$model_variant" = "rinna" ]; then
   {
     echo "rinna/japanese-gpt2-xsmall (revision $rev)"
     echo "Source: https://huggingface.co/rinna/japanese-gpt2-xsmall"

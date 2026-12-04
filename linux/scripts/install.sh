@@ -12,7 +12,7 @@ BIN_SRC="$STAGE/libexec/ibus-engine-soh"
 DATA_SRC="$STAGE/share/soh"
 XML_TMPL="$ROOT/linux/ibus/soh.xml.in"
 ICON_SRC="$ROOT/assets/brand/logos/soh-symbol-ruby.svg"
-VERSION="0.1.0"
+VERSION="0.2.0"
 
 mode="system"
 for arg in "$@"; do
@@ -63,6 +63,7 @@ if [ -f "$DATA_SRC/system.sohlm" ]; then
   install -m 0644 "$DATA_SRC/system.sohlm" "$DATA_DIR/system.sohlm"
 fi
 if [ -d "$DATA_SRC/notices" ]; then
+  rm -rf "$DATA_DIR/notices"
   install -d -m 0755 "$DATA_DIR/notices"
   install -m 0644 "$DATA_SRC/notices/"* "$DATA_DIR/notices/"
 fi

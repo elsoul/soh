@@ -6,7 +6,7 @@
 //! whitespace, and unknown characters.
 
 use crate::format::{
-    u32_at, Header, LmError, RawPiece, PIECE_TYPE_NORMAL, PIECE_TYPE_USER_DEFINED,
+    u32_at, Header, LmError, RawPiece, PIECE_TYPE_BYTE, PIECE_TYPE_NORMAL, PIECE_TYPE_USER_DEFINED,
 };
 
 const UNK_PENALTY: f32 = 10.0;
@@ -111,12 +111,13 @@ struct TrieNode {
     score: f32,
 }
 
-/// Compact read-only prefix trie + normalizer for SentencePiece Unigram.
+/// Compact read-only prefix trie + normalizer for SentencePiece / Unigram.
 #[derive(Clone, Debug)]
 pub(crate) struct Tokenizer {
     nodes: Vec<TrieNode>,
     edges: Vec<(char, u32)>,
     charsmap: Option<CharsMap>,
+    byte_tokens: Option<[u32; 256]>,
     bos_id: u32,
     unk_id: u32,
     unk_score: f32,
@@ -149,19 +150,38 @@ impl Tokenizer {
         charsmap_raw: &[u8],
     ) -> Result<Self, LmError> {
         let charsmap = CharsMap::parse(charsmap_raw)?;
+        let byte_fallback = header.byte_fallback();
+        let mut byte_table = [0u32; 256];
+        let mut byte_seen = [false; 256];
+
         let mut build_nodes = vec![BuildNode::new()];
-        let mut min_score = 0.0f32;
+        let mut min_normal_score = 0.0f32;
         let mut saw_normal = false;
+        let mut min_all_score = 0.0f32;
+        let mut saw_any = false;
 
         for p in pieces {
+            if !saw_any || p.score < min_all_score {
+                min_all_score = p.score;
+                saw_any = true;
+            }
+            if byte_fallback && p.piece_type == PIECE_TYPE_BYTE {
+                let b = parse_byte_piece(p.text).ok_or(LmError::BadTokenizer)?;
+                if byte_seen[usize::from(b)] {
+                    return Err(LmError::BadTokenizer);
+                }
+                byte_seen[usize::from(b)] = true;
+                byte_table[usize::from(b)] = p.id;
+                continue;
+            }
             let is_normal = p.piece_type == PIECE_TYPE_NORMAL;
             let is_user = p.piece_type == PIECE_TYPE_USER_DEFINED;
             if (!is_normal && !is_user) || p.text.is_empty() {
                 continue;
             }
             let score = if is_user { 0.0 } else { p.score };
-            if is_normal && (!saw_normal || score < min_score) {
-                min_score = score;
+            if is_normal && (!saw_normal || score < min_normal_score) {
+                min_normal_score = score;
                 saw_normal = true;
             }
             let mut cur = 0usize;
@@ -186,6 +206,15 @@ impl Tokenizer {
             }
         }
 
+        let byte_tokens = if byte_fallback {
+            if byte_seen.iter().any(|&seen| !seen) {
+                return Err(LmError::BadTokenizer);
+            }
+            Some(byte_table)
+        } else {
+            None
+        };
+
         let total_edges: usize = build_nodes.iter().map(|n| n.children.len()).sum();
         let mut nodes = Vec::with_capacity(build_nodes.len());
         let mut edges = Vec::with_capacity(total_edges);
@@ -204,10 +233,17 @@ impl Tokenizer {
             });
         }
 
+        let min_score = if byte_fallback {
+            min_all_score
+        } else {
+            min_normal_score
+        };
+
         Ok(Tokenizer {
             nodes,
             edges,
             charsmap,
+            byte_tokens,
             bos_id: header.bos_id,
             unk_id: header.unk_id,
             unk_score: min_score - UNK_PENALTY,
@@ -308,8 +344,9 @@ impl Tokenizer {
             .map(|pos| slice[pos].1 as usize)
     }
 
-    /// Encodes `text` into token IDs via exact SentencePiece Unigram Viterbi
-    /// decoding. Prepends `bos_id` when `add_bos` is true.
+    /// Encodes `text` into token IDs via exact SentencePiece / Unigram Viterbi
+    /// decoding (with optional UTF-8 byte fallback for `.sohlm` v2). Prepends
+    /// `bos_id` when `add_bos` is true.
     pub(crate) fn encode(&self, text: &str, add_bos: bool) -> Vec<u32> {
         let norm = self.normalize(text);
         if norm.is_empty() {
@@ -322,6 +359,77 @@ impl Tokenizer {
 
         let chars: Vec<char> = norm.chars().collect();
         let n = chars.len();
+
+        if let Some(ref byte_table) = self.byte_tokens {
+            let unk_score = f64::from(self.unk_score);
+            let mut best_score = vec![f64::NEG_INFINITY; n + 1];
+            let mut best_prev = vec![0usize; n + 1];
+            let mut best_id = vec![NO_PIECE; n + 1];
+            best_score[0] = 0.0;
+
+            for i in 0..n {
+                let sc_i = best_score[i];
+                if !sc_i.is_finite() {
+                    continue;
+                }
+                let mut has_single = false;
+                let mut cur = 0usize;
+                for (offset, &ch) in chars[i..].iter().enumerate() {
+                    let Some(next) = self.step(cur, ch) else {
+                        break;
+                    };
+                    cur = next;
+                    let node = self.nodes[cur];
+                    if node.piece_id != NO_PIECE {
+                        if offset == 0 {
+                            has_single = true;
+                        }
+                        let end = i + offset + 1;
+                        let cand = sc_i + f64::from(node.score);
+                        if cand > best_score[end] {
+                            best_score[end] = cand;
+                            best_prev[end] = i;
+                            best_id[end] = node.piece_id;
+                        }
+                    }
+                }
+                if !has_single {
+                    let cand = sc_i + unk_score;
+                    if cand > best_score[i + 1] {
+                        best_score[i + 1] = cand;
+                        best_prev[i + 1] = i;
+                        best_id[i + 1] = NO_PIECE;
+                    }
+                }
+            }
+
+            let mut steps: Vec<(usize, u32)> = Vec::with_capacity(n);
+            let mut cur = n;
+            while cur > 0 {
+                let prev = best_prev[cur];
+                steps.push((prev, best_id[cur]));
+                cur = prev;
+            }
+            steps.reverse();
+
+            let mut out = Vec::with_capacity(steps.len() + usize::from(add_bos));
+            if add_bos {
+                out.push(self.bos_id);
+            }
+            let mut utf8_buf = [0u8; 4];
+            for (prev, pid) in steps {
+                if pid == NO_PIECE {
+                    let encoded = chars[prev].encode_utf8(&mut utf8_buf);
+                    for &b in encoded.as_bytes() {
+                        out.push(byte_table[usize::from(b)]);
+                    }
+                } else {
+                    out.push(pid);
+                }
+            }
+            return out;
+        }
+
         let mut best_score = vec![f32::NEG_INFINITY; n + 1];
         let mut best_prev = vec![0usize; n + 1];
         let mut best_id = vec![self.unk_id; n + 1];
@@ -386,12 +494,23 @@ impl Tokenizer {
     }
 }
 
+/// Parses a `<0xHH>` byte-fallback piece name into its byte value `0x00..=0xFF`.
+fn parse_byte_piece(text: &str) -> Option<u8> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 6 || &bytes[0..3] != b"<0x" || bytes[5] != b'>' {
+        return None;
+    }
+    let hex = core::str::from_utf8(&bytes[3..5]).ok()?;
+    u8::from_str_radix(hex, 16).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::format::{
-        FLAG_ADD_DUMMY_PREFIX, FLAG_DO_LOWER_CASE, FLAG_ESCAPE_WHITESPACES,
-        FLAG_REMOVE_EXTRA_WHITESPACES, PIECE_TYPE_CONTROL, PIECE_TYPE_UNKNOWN, QUANT_Q8_0,
+        ARCH_GPT2, ARCH_LLAMA, FLAG_ADD_DUMMY_PREFIX, FLAG_BYTE_FALLBACK, FLAG_DO_LOWER_CASE,
+        FLAG_ESCAPE_WHITESPACES, FLAG_REMOVE_EXTRA_WHITESPACES, FORMAT_VERSION_V2,
+        PIECE_TYPE_CONTROL, PIECE_TYPE_UNKNOWN, QUANT_Q8_0,
     };
 
     fn test_header(flags: u16) -> Header {
@@ -409,6 +528,11 @@ mod tests {
             flags,
             bos_id: 1,
             unk_id: 0,
+            n_kv_head: 2,
+            arch_kind: ARCH_GPT2,
+            rope_theta: 10_000.0,
+            rms_norm_eps: 1e-5,
+            score_scale: 1.0,
         }
     }
 
@@ -562,5 +686,105 @@ mod tests {
         // Mid-UTF-8 prefix match must be ignored safely without panicking.
         assert_eq!(tok.normalize("漢字"), "▁漢字");
         assert_eq!(tok.encode("漢字", false), vec![3, 6]);
+    }
+
+    #[test]
+    fn byte_fallback_expands_unknown_utf8_and_rejects_missing_byte_piece() {
+        let mut owned_names: Vec<String> = Vec::with_capacity(265);
+        owned_names.push("<unk>".to_owned());
+        owned_names.push("<s>".to_owned());
+        owned_names.push("</s>".to_owned());
+        for b in 0u16..256 {
+            owned_names.push(format!("<0x{b:02X}>"));
+        }
+        owned_names.push("▁".to_owned()); // 259
+        owned_names.push("a".to_owned()); // 260
+        owned_names.push("A".to_owned()); // 261
+        owned_names.push("傲慢".to_owned()); // 262 (multi-char whose 1st char has no single piece)
+        owned_names.push("慢".to_owned()); // 263
+
+        let mut pieces: Vec<RawPiece<'_>> = Vec::with_capacity(owned_names.len());
+        pieces.push(RawPiece {
+            id: 0,
+            text: &owned_names[0],
+            piece_type: PIECE_TYPE_UNKNOWN,
+            score: -127.5,
+        });
+        pieces.push(RawPiece {
+            id: 1,
+            text: &owned_names[1],
+            piece_type: PIECE_TYPE_CONTROL,
+            score: -127.5,
+        });
+        pieces.push(RawPiece {
+            id: 2,
+            text: &owned_names[2],
+            piece_type: PIECE_TYPE_CONTROL,
+            score: -127.5,
+        });
+        for b in 0usize..256 {
+            pieces.push(RawPiece {
+                id: (3 + b) as u32,
+                text: &owned_names[3 + b],
+                piece_type: PIECE_TYPE_BYTE,
+                score: -127.5,
+            });
+        }
+        for (idx, sc) in [
+            (259usize, -15.0f32),
+            (260, -12.0),
+            (261, -11.5),
+            (262, -20.0),
+            (263, -16.0),
+        ] {
+            pieces.push(RawPiece {
+                id: idx as u32,
+                text: &owned_names[idx],
+                piece_type: PIECE_TYPE_NORMAL,
+                score: sc,
+            });
+        }
+
+        let mut header =
+            test_header(FLAG_ADD_DUMMY_PREFIX | FLAG_ESCAPE_WHITESPACES | FLAG_BYTE_FALLBACK);
+        header.version = FORMAT_VERSION_V2;
+        header.arch_kind = ARCH_LLAMA;
+        header.vocab_size = pieces.len() as u32;
+
+        let tok = Tokenizer::build(&header, &pieces, &[]).expect("valid byte-fallback tokenizer");
+
+        // Empty string -> [] (or [bos_id] with add_bos)
+        assert_eq!(tok.encode("", false), Vec::<u32>::new());
+        assert_eq!(tok.encode("", true), vec![1]);
+
+        // Preserves case and spaces without collapsing
+        assert_eq!(tok.normalize("A  a"), "▁A▁▁a");
+        assert_eq!(tok.encode("A  a", false), vec![259, 261, 259, 259, 260]);
+
+        // Leading newline still gets ▁ prefix (matching HF `(?<!\n)^`) and byte-falls-back 0x0A
+        assert_eq!(tok.normalize("\na"), "▁\na");
+        assert_eq!(tok.encode("\na", false), vec![259, 3 + 0x0A, 260]);
+
+        // Emoji expands to all 4 UTF-8 bytes without fusing consecutive unknowns
+        // '🍣' = [0xF0, 0x9F, 0x8D, 0xA3]
+        assert_eq!(
+            tok.encode("🍣", false),
+            vec![259, 3 + 0xF0, 3 + 0x9F, 3 + 0x8D, 3 + 0xA3]
+        );
+
+        // Multi-char piece '傲慢' wins over byte-fallback, while lone '傲' expands to UTF-8 bytes
+        assert_eq!(tok.encode("傲慢", false), vec![259, 262]);
+        let mut expected_ao = vec![259u32];
+        for &b in "傲".as_bytes() {
+            expected_ao.push(3 + u32::from(b));
+        }
+        assert_eq!(tok.encode("傲", false), expected_ao);
+
+        // Missing any one of the 256 byte tokens must fail with BadTokenizer
+        let missing = [&pieces[..3], &pieces[4..]].concat();
+        assert_eq!(
+            Tokenizer::build(&header, &missing, &[]).err(),
+            Some(LmError::BadTokenizer)
+        );
     }
 }

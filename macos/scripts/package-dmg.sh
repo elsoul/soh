@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Wraps a built macOS installer package (`Soh-<version>-arm64.pkg`) into a
+# branded macOS disk image (`target/packages/Soh-<version>-arm64.dmg`) with:
+#   - Custom Soh volume icon (`.VolumeIcon.icns` generated from assets/brand/soh-icon-1024.png)
+#   - Custom Soh Finder icon applied to `Install Soh.pkg` inside the DMG
+#     (preserving the exact .pkg data-fork bytes, signature, and stapled ticket)
+#   - Optional Developer ID codesigning of the `.dmg` (`--sign-app <identity>`)
+#   - Verification via `hdiutil verify` + read-only mount SHA-256 parity check
+#
+# Usage:
+#   macos/scripts/package-dmg.sh [options]
+#
+# Options:
+#   --version <ver>        Release version string (default: 0.2.0)
+#   --pkg <path>           Input .pkg path (default: target/packages/Soh-<ver>-arm64.pkg)
+#   --sign-app <identity>  Developer ID Application signing identity for .dmg (default: unsigned)
+#   -h, --help             Show this help
+#
+# Writes only under target/. Does not install onto the local machine.
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+version="$SOH_VERSION"
+input_pkg=""
+sign_app=""
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ "$#" -ge 2 ] || die "--version requires a value"
+      version="$2"
+      shift 2
+      ;;
+    --pkg)
+      [ "$#" -ge 2 ] || die "--pkg requires a value"
+      input_pkg="$2"
+      shift 2
+      ;;
+    --sign-app)
+      [ "$#" -ge 2 ] || die "--sign-app requires an identity"
+      sign_app="$2"
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '2,19p' "$0"
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1"
+      ;;
+  esac
+done
+
+require_arm64
+
+PKG_DIR="$SOH_ROOT/target/packages"
+if [ -z "$input_pkg" ]; then
+  input_pkg="$PKG_DIR/Soh-${version}-arm64.pkg"
+fi
+[ -f "$input_pkg" ] || die "missing input package: $input_pkg (run macos/scripts/package-pkg.sh first)"
+
+REL_OUT="$SOH_ROOT/target/macos-release"
+DMG_WORK="$REL_OUT/dmg-work"
+FINAL_DMG="$PKG_DIR/Soh-${version}-arm64.dmg"
+RW_DMG="$DMG_WORK/Soh-${version}-rw.dmg"
+VOL_NAME="Soh ${version}"
+MOUNT_DIR=""
+
+cleanup() {
+  if [ -n "$MOUNT_DIR" ] && [ -d "$MOUNT_DIR" ]; then
+    hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+rm -rf "$DMG_WORK"
+mkdir -p "$DMG_WORK/stage" "$DMG_WORK/mount" "$REL_OUT/tools" "$PKG_DIR"
+
+echo "== compile icon helper & build Soh volume icon"
+sdk="$(xcrun --sdk macosx --show-sdk-path)"
+swift_flags=(-sdk "$sdk" -target "$SOH_SWIFT_TARGET" -swift-version 6)
+ICON_TOOL="$REL_OUT/tools/set-file-icon"
+xcrun swiftc "${swift_flags[@]}" -O "$SOH_MACOS_DIR/tools/set-file-icon.swift" -o "$ICON_TOOL"
+
+VOL_ICNS="$DMG_WORK/Soh.icns"
+build_app_icns "$VOL_ICNS"
+
+ORIG_SHA="$(shasum -a 256 "$input_pkg" | awk '{ print $1 }')"
+
+echo "== stage DMG contents"
+cp "$input_pkg" "$DMG_WORK/stage/Install Soh.pkg"
+cat >"$DMG_WORK/stage/README.txt" <<EOF
+Soh ${version} — 意図を読む、日本語入力。 / Japanese input that reads intent.
+https://soh.elsoul.nl
+
+インストール手順 / Installation
+================================
+1. 「Install Soh.pkg」をダブルクリックしてインストールします。
+   Double-click "Install Soh.pkg" to install Soh to /Library/Input Methods/Soh.app.
+
+2. システム設定 → キーボード → テキスト入力 → 入力ソース「編集…」→「＋」から
+   「日本語」→「Soh」および「Soh 英数」を追加します。
+   Open System Settings -> Keyboard -> Text Input -> Input Sources -> Edit... -> +,
+   select Japanese, and add "Soh" and "Soh 英数".
+
+3. すぐ表示されない場合は macOS を一度ログアウトして再ログインしてください。
+   If Soh does not appear immediately, log out and log back in once.
+
+100% On-Device: Zero network calls, zero telemetry, zero screen capture.
+Apache-2.0 License — ELSOUL LABO B.V.
+EOF
+
+# Compute safe read-write HFS+ image size (payload + 32 MiB headroom for icons & metadata).
+STAGE_KB="$(du -sk "$DMG_WORK/stage" | awk '{ print $1 }')"
+DMG_MB=$(( (STAGE_KB / 1024) + 32 ))
+
+echo "== create writable DMG (${DMG_MB} MiB) and apply custom Soh icons"
+hdiutil create \
+  -size "${DMG_MB}m" \
+  -fs HFS+ \
+  -volname "$VOL_NAME" \
+  -srcfolder "$DMG_WORK/stage" \
+  -format UDRW \
+  "$RW_DMG" >/dev/null
+
+MOUNT_DIR="$DMG_WORK/mount"
+hdiutil attach "$RW_DMG" -mountpoint "$MOUNT_DIR" -nobrowse -noverify >/dev/null
+
+# Apply custom Soh icon to Install Soh.pkg (resource fork/FinderInfo only; preserves .pkg bytes)
+# and to the mounted volume root itself (writes .VolumeIcon.icns + custom icon flag).
+"$ICON_TOOL" "$VOL_ICNS" "$MOUNT_DIR/Install Soh.pkg"
+"$ICON_TOOL" "$VOL_ICNS" "$MOUNT_DIR"
+# Ensure .VolumeIcon.icns is explicitly present alongside NSWorkspace metadata.
+if [ ! -f "$MOUNT_DIR/.VolumeIcon.icns" ]; then
+  cp "$VOL_ICNS" "$MOUNT_DIR/.VolumeIcon.icns"
+fi
+if command -v SetFile >/dev/null 2>&1; then
+  SetFile -a C "$MOUNT_DIR" || true
+  SetFile -a V "$MOUNT_DIR/.VolumeIcon.icns" || true
+fi
+
+# Verify Install Soh.pkg data fork SHA-256 is byte-for-byte identical after icon tagging.
+STAGED_SHA="$(shasum -a 256 "$MOUNT_DIR/Install Soh.pkg" | awk '{ print $1 }')"
+[ "$STAGED_SHA" = "$ORIG_SHA" ] || die "Install Soh.pkg SHA-256 changed after icon apply ($STAGED_SHA != $ORIG_SHA)"
+
+sync
+hdiutil detach "$MOUNT_DIR" >/dev/null
+MOUNT_DIR=""
+
+echo "== convert to compressed read-only UDZO DMG"
+rm -f "$FINAL_DMG" "${FINAL_DMG}.sha256"
+hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$FINAL_DMG" >/dev/null
+rm -f "$RW_DMG"
+
+if [ -n "$sign_app" ]; then
+  echo "== sign DMG ($sign_app)"
+  codesign --force --sign "$sign_app" --timestamp "$FINAL_DMG"
+  codesign --verify --verbose=2 "$FINAL_DMG"
+fi
+
+echo "== verify final DMG integrity & mounted payload"
+hdiutil verify "$FINAL_DMG" >/dev/null
+VERIFY_MOUNT="$DMG_WORK/verify-mount"
+mkdir -p "$VERIFY_MOUNT"
+MOUNT_DIR="$VERIFY_MOUNT"
+hdiutil attach "$FINAL_DMG" -mountpoint "$VERIFY_MOUNT" -readonly -nobrowse >/dev/null
+[ -f "$VERIFY_MOUNT/Install Soh.pkg" ] || die "missing Install Soh.pkg in final DMG"
+[ -s "$VERIFY_MOUNT/.VolumeIcon.icns" ] || die "missing .VolumeIcon.icns in final DMG"
+FINAL_PKG_SHA="$(shasum -a 256 "$VERIFY_MOUNT/Install Soh.pkg" | awk '{ print $1 }')"
+[ "$FINAL_PKG_SHA" = "$ORIG_SHA" ] || die "final DMG Install Soh.pkg SHA-256 mismatch"
+xattr -p com.apple.FinderInfo "$VERIFY_MOUNT/Install Soh.pkg" >/dev/null 2>&1 || die "missing custom icon FinderInfo on Install Soh.pkg"
+hdiutil detach "$VERIFY_MOUNT" >/dev/null
+MOUNT_DIR=""
+
+(cd "$PKG_DIR" && shasum -a 256 "$(basename "$FINAL_DMG")" >"$(basename "$FINAL_DMG").sha256")
+
+echo
+echo "built disk image: $FINAL_DMG"
+echo "size:             $(wc -c <"$FINAL_DMG" | tr -d ' ') bytes"
+echo "sha256:           $(cat "${FINAL_DMG}.sha256")"
+echo "inner pkg sha256: $ORIG_SHA (exact match verified)"
+if [ -z "$sign_app" ]; then
+  echo "signing:          unsigned dmg (pass --sign-app for Developer ID signing)"
+fi

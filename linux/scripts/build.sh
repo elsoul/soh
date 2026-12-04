@@ -5,7 +5,7 @@
 # Usage: linux/scripts/build.sh [--skip-core] [--cblas | --no-cblas]
 #
 # Prerequisites on Ubuntu 26.04:
-#   sudo apt install build-essential pkg-config libibus-1.0-dev libglib2.0-dev libopenblas-dev
+#   sudo apt install build-essential pkg-config libibus-1.0-dev libglib2.0-dev
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -15,11 +15,13 @@ DATA_DIR="$OUT/share/soh"
 COMP_DIR="$OUT/share/ibus/component"
 LIB="$ROOT/target/release/libsoh_ffi.a"
 HEADER_DIR="$ROOT/include"
-VERSION="0.1.0"
+VERSION="0.2.0"
 ICON_SVG="$ROOT/assets/brand/logos/soh-symbol-ruby.svg"
 
 skip_core=0
-cblas_mode="auto"
+# Default to zero-dependency built-in L1-tiled 3x4 AVX2+FMA GEMM on x86_64
+# (faster and lower contention than multi-threaded OpenBLAS; pass --cblas to opt in).
+cblas_mode="off"
 for arg in "$@"; do
   case "$arg" in
     --skip-core) skip_core=1 ;;
@@ -128,26 +130,32 @@ sed -e "s|@EXEC_PATH@|/usr/local/libexec/ibus-engine-soh|g" \
     "$ROOT/linux/ibus/soh.xml.in" > "$COMP_DIR/soh.xml"
 
 echo "== resources"
-if [ -f "$ROOT/target/dict/system.sohdict" ]; then
-  cp "$ROOT/target/dict/system.sohdict" "$DATA_DIR/system.sohdict"
+rm -rf "$DATA_DIR/notices"
+DICT_SRC="${SOH_DICT_SOURCE:-$ROOT/target/dict/system.sohdict}"
+DICT_NOTICES="${SOH_DICT_NOTICES:-$(dirname "$DICT_SRC")/notices}"
+LM_SRC="${SOH_LM_SOURCE:-$ROOT/target/lm/system.sohlm}"
+LM_NOTICES="${SOH_LM_NOTICES:-$(dirname "$LM_SRC")/notices}"
+
+if [ -f "$DICT_SRC" ]; then
+  cp "$DICT_SRC" "$DATA_DIR/system.sohdict"
   echo "staged: $DATA_DIR/system.sohdict ($(wc -c < "$DATA_DIR/system.sohdict" | tr -d ' ') bytes)"
-  if [ -d "$ROOT/target/dict/notices" ]; then
+  if [ -d "$DICT_NOTICES" ]; then
     mkdir -p "$DATA_DIR/notices"
-    cp "$ROOT/target/dict/notices/"* "$DATA_DIR/notices/"
+    cp "$DICT_NOTICES/"* "$DATA_DIR/notices/"
   fi
 else
-  echo "note: target/dict/system.sohdict absent (run scripts/build-dictionary.sh --fetch to bundle full dictionary)"
+  echo "note: $DICT_SRC absent (run scripts/build-dictionary.sh --fetch to bundle full dictionary)"
 fi
 
-if [ -f "$ROOT/target/lm/system.sohlm" ]; then
-  cp "$ROOT/target/lm/system.sohlm" "$DATA_DIR/system.sohlm"
+if [ -f "$LM_SRC" ]; then
+  cp "$LM_SRC" "$DATA_DIR/system.sohlm"
   echo "staged: $DATA_DIR/system.sohlm ($(wc -c < "$DATA_DIR/system.sohlm" | tr -d ' ') bytes)"
-  if [ -d "$ROOT/target/lm/notices" ]; then
+  if [ -d "$LM_NOTICES" ]; then
     mkdir -p "$DATA_DIR/notices"
-    cp "$ROOT/target/lm/notices/"* "$DATA_DIR/notices/"
+    cp "$LM_NOTICES/"* "$DATA_DIR/notices/"
   fi
 else
-  echo "note: target/lm/system.sohlm absent (run scripts/build-lm.sh --fetch to bundle local LM)"
+  echo "note: $LM_SRC absent (run scripts/build-lm.sh --fetch to bundle local LM)"
 fi
 
 echo "built: $BIN_DIR/ibus-engine-soh"

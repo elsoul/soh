@@ -10,7 +10,7 @@
 sudo apt update
 sudo apt install -y \
   build-essential pkg-config curl git python3 \
-  libibus-1.0-dev libglib2.0-dev libopenblas-dev
+  libibus-1.0-dev libglib2.0-dev
 ```
 
 Install Rust (`rustup`, matching `rust-toolchain.toml`):
@@ -20,7 +20,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source "$HOME/.cargo/env"
 ```
 
-*(Note: `libopenblas-dev` is optional. When present, `linux/scripts/build.sh` automatically enables `--features cblas` and sizes `OPENBLAS_NUM_THREADS` to `clamp(nproc/2, 1, 6)` unless overridden — measured at p50 `19.1 ms` / p95 `22.8 ms` on AMD Ryzen 9 5950X. Without `libopenblas-dev`, `soh-lm` automatically uses runtime-dispatched **AVX2+FMA** kernels on x86_64 CPUs.)*
+*(Note: Zero external BLAS library is required. By default `linux/scripts/build.sh` compiles Soh's built-in single-threaded L1-tiled `3×4` AVX2+FMA Q8 GEMM kernel on x86_64 — measured on AMD Ryzen 9 5950X at `35.0 ms` p50 / `49.2 ms` p95 with `0/51` timeouts on `Soh-LM v2` (`102.4 MB`) even under heavy host load. Pass `--cblas` if you want to link optional `libopenblas-dev`.)*
 
 ---
 
@@ -30,11 +30,11 @@ source "$HOME/.cargo/env"
 # 1. Fetch & compile pinned open-source system dictionary (~95 MB)
 ./scripts/build-dictionary.sh --fetch
 
-# 2. Fetch & compile pinned MIT local small LM (~39 MB Q8_0)
-#    (requires python3 + safetensors/numpy or pre-built target/lm/system.sohlm)
-./scripts/build-lm.sh --fetch --skip-pytorch-verify
+# 2. Fetch SHA-256 verified Soh-LM v2 (102.4 MB Q8_0, 100% Apache-2.0; no Python required)
+#    (or pass `--v1` for the compact 39.2 MB Soh-LM v1 model)
+./scripts/build-lm.sh --fetch
 
-# 3. Build libsoh_ffi.a + ibus-engine-soh + stage notices
+# 3. Build libsoh_ffi.a + ibus-engine-soh + stage notices (zero-dep AVX2+FMA default)
 ./linux/scripts/build.sh
 
 # 4. Run static security/privacy checks & headless host harness

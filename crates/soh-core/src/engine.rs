@@ -29,11 +29,12 @@ pub const LM_RERANK_TOP_K: usize = 8;
 /// Time budget in milliseconds passed to [`SentenceReranker::score_candidates`]
 /// on each conversion before falling back immediately to base ranking.
 ///
-/// Sized at 60 ms so fast Apple Silicon Macs still finish in 7–15 ms while
-/// x86_64 desktop CPUs (e.g. Ryzen 9 5950X ~23–35 ms on 20+ kana sentences)
-/// and battery/entry-level Macs do not abort mid-`lm_head` right past 25 ms
-/// and silently drop back to non-LM lattice output.
-pub const LM_RERANK_BUDGET_MS: u32 = 60;
+/// Sized at 80 ms so total key-to-glass latency (including ~15–20 ms of OS key
+/// event, InputMethodKit/IBus IPC, and 60/120 Hz display composition) stays
+/// within the 100 ms HCI instantaneous-response threshold, while giving
+/// comfortable headroom for longer sentences and busy laptops so conversions
+/// rarely abort mid-`lm_head` and drop back to non-LM lattice output.
+pub const LM_RERANK_BUDGET_MS: u32 = 80;
 
 /// Interpolation weight converting LM log-likelihood delta (natural log) into
 /// lattice cost units (`delta_logp * LM_RERANK_ALPHA`) when no left context is
@@ -69,6 +70,12 @@ const LM_HETERONYM_PRIOR_GAMMA: f64 = 0.5;
 /// at `-10.3..-11.4 nats`) while preserving legitimate same-POS homophones
 /// (`-0.9..-7.6 nats`), ephemeral OOV entries, and explicit `M4` pairs.
 const LM_BIAS_OVERRIDE_VETO_NATS: f64 = 9.0;
+
+/// Suspicious context-conditioned log-likelihood drop (`-4.0 nats`, ~55x less
+/// probable even with left context) above which an uncontextualized override
+/// is re-checked context-free to defeat induction-head repetition from bare
+/// context words without adding a second LM pass on normal homophone wins.
+const LM_CTX_VETO_SUSPECT_NATS: f64 = 4.0;
 
 /// Maximum number of out-of-top-K 2-candidate LM sanity checks run when
 /// verifying uncontextualized bias overrides per conversion.
@@ -400,13 +407,26 @@ impl Engine {
                                 best_index = idx;
                                 break;
                             }
-                            let vetoed = match (
+                            let left_ctx_active = lm_left_context.is_some_and(|c| !c.is_empty());
+                            let cached_delta = match (
                                 scores.get(base_chosen).copied().flatten(),
                                 scores.get(idx).copied().flatten(),
                             ) {
-                                (Some(s_base), Some(s_cand)) => {
-                                    s_cand - s_base < -LM_BIAS_OVERRIDE_VETO_NATS
+                                (Some(s_base), Some(s_cand)) => Some(s_cand - s_base),
+                                _ => None,
+                            };
+                            let vetoed = match cached_delta {
+                                Some(delta) if delta < -LM_BIAS_OVERRIDE_VETO_NATS => true,
+                                Some(delta)
+                                    if !left_ctx_active || delta >= -LM_CTX_VETO_SUSPECT_NATS =>
+                                {
+                                    false
                                 }
+                                // Either the candidate was outside top-K or a context-conditioned
+                                // score dropped below `-LM_CTX_VETO_SUSPECT_NATS`, where a
+                                // stronger LM's induction head can mask a catastrophic grammatical
+                                // break (`沿う感じましたか？` at -7.14 with ctx vs -16.84 without).
+                                // Re-check grammatical sanity context-free (`None`).
                                 _ => {
                                     if lm_veto_timed_out {
                                         false
@@ -429,7 +449,7 @@ impl Engine {
                                             heteronym_log_reading_prior(view, &paths[idx]);
                                         match lm_check_override(
                                             reranker,
-                                            lm_left_context,
+                                            None,
                                             base_surf,
                                             &cand_surf,
                                             *base_prior,
@@ -937,6 +957,42 @@ fn contains_kanji(s: &str) -> bool {
 }
 
 /// Computes the same-POS relative reading log-odds
+/// `log(P(w.reading | w.surface, l, r) / max_{r'} P(r' | w.surface, l, r)) <= 0`
+/// for a single kanji dictionary word `word`.
+fn word_heteronym_log_reading_prior(view: View<'_>, word: &crate::candidate::Word) -> f64 {
+    if !word.from_dictionary || word.surface == word.reading || !contains_kanji(&word.surface) {
+        return 0.0;
+    }
+    let Some(surface_key) = view.find(IndexKind::Surface, &word.surface) else {
+        return 0.0;
+    };
+    let mut min_cost: Option<i32> = None;
+    let mut target_cost: Option<i32> = None;
+    view.for_each_entry(IndexKind::Surface, surface_key, &mut |entry| {
+        let Some(class) = view.entry_class(entry) else {
+            return;
+        };
+        if class.left != word.left || class.right != word.right {
+            return;
+        }
+        min_cost = Some(min_cost.map_or(class.cost, |m| m.min(class.cost)));
+        if view.entry_reading(entry) == word.reading {
+            target_cost = Some(target_cost.map_or(class.cost, |t| t.min(class.cost)));
+        }
+    });
+    let Some(min_cost) = min_cost else {
+        return 0.0;
+    };
+    let target_cost = target_cost.unwrap_or(word.cost);
+    let delta = i64::from(target_cost) - i64::from(min_cost);
+    if delta > 0 {
+        -(delta as f64) / MOZC_COST_SCALE
+    } else {
+        0.0
+    }
+}
+
+/// Computes the same-POS relative reading log-odds
 /// `sum_w log(P(w.reading | w.surface, l, r) / max_{r'} P(r' | w.surface, l, r)) <= 0`
 /// over all kanji dictionary words in `path`.
 ///
@@ -949,38 +1005,58 @@ fn contains_kanji(s: &str) -> bool {
 /// monosemous words and primary readings of rendaku/heteronym surfaces (e.g.
 /// `書き (かき)`, `口 (くち)`).
 fn heteronym_log_reading_prior(view: View<'_>, path: &SentencePath) -> f64 {
-    let mut total = 0.0f64;
-    for word in &path.words {
-        if !word.from_dictionary || word.surface == word.reading || !contains_kanji(&word.surface) {
+    path.words
+        .iter()
+        .map(|word| word_heteronym_log_reading_prior(view, word))
+        .sum()
+}
+
+/// True when `cand` splits a multi-character lexicalized kana dictionary word
+/// from `base` (e.g. `こんにちは`) across multiple words containing a
+/// secondary-reading kanji heteronym (e.g. `今日(こんにち) + は`).
+///
+/// A surface-only LM reads `今日は` under its dominant primary reading
+/// (`きょうは`), assigning a huge spurious log-probability advantage over the
+/// lexicalized greeting `こんにちは`. Clamping `cand`'s LM advantage against
+/// `base` preserves `こんにちは` as #1 while keeping `今日は` reachable in the
+/// candidate list and leaving genuine `今日(こんにち)` phrases (where `base` is
+/// already `今日`) completely untouched.
+fn splits_kana_word_into_secondary_heteronym(
+    view: View<'_>,
+    base: &SentencePath,
+    cand: &SentencePath,
+) -> bool {
+    let mut b_pos = 0usize;
+    for bw in &base.words {
+        let b_start = b_pos;
+        let b_end = b_pos + bw.reading.len();
+        b_pos = b_end;
+        if !bw.from_dictionary || bw.surface != bw.reading || bw.reading.chars().count() < 2 {
             continue;
         }
-        let Some(surface_key) = view.find(IndexKind::Surface, &word.surface) else {
-            continue;
-        };
-        let mut min_cost: Option<i32> = None;
-        let mut target_cost: Option<i32> = None;
-        view.for_each_entry(IndexKind::Surface, surface_key, &mut |entry| {
-            let Some(class) = view.entry_class(entry) else {
-                return;
-            };
-            if class.left != word.left || class.right != word.right {
-                return;
+        let mut c_pos = 0usize;
+        let mut exact_single = false;
+        let mut has_secondary_heteronym = false;
+        for cw in &cand.words {
+            let c_start = c_pos;
+            let c_end = c_pos + cw.reading.len();
+            c_pos = c_end;
+            if c_start == b_start && c_end == b_end {
+                exact_single = true;
+                break;
             }
-            min_cost = Some(min_cost.map_or(class.cost, |m| m.min(class.cost)));
-            if view.entry_reading(entry) == word.reading {
-                target_cost = Some(target_cost.map_or(class.cost, |t| t.min(class.cost)));
+            if c_end > b_start
+                && c_start < b_end
+                && word_heteronym_log_reading_prior(view, cw) < 0.0
+            {
+                has_secondary_heteronym = true;
             }
-        });
-        let Some(min_cost) = min_cost else {
-            continue;
-        };
-        let target_cost = target_cost.unwrap_or(word.cost);
-        let delta = i64::from(target_cost) - i64::from(min_cost);
-        if delta > 0 {
-            total -= (delta as f64) / MOZC_COST_SCALE;
+        }
+        if !exact_single && has_secondary_heteronym {
+            return true;
         }
     }
-    total
+    false
 }
 
 enum LmRerankOutcome {
@@ -1061,14 +1137,8 @@ fn segment_override_vetoed_by_lm(
             cand_sentence.push_str(&seg.shown);
         }
     }
-    match lm_check_override(
-        reranker,
-        left_context,
-        &base_sentence,
-        &cand_sentence,
-        0.0,
-        0.0,
-    ) {
+    let _ = left_context;
+    match lm_check_override(reranker, None, &base_sentence, &cand_sentence, 0.0, 0.0) {
         LmVetoCheck::Veto => true,
         LmVetoCheck::Allow => false,
         LmVetoCheck::TimedOut => {
@@ -1116,7 +1186,7 @@ fn apply_lm_rerank(
     if scores.len() != k || !scores.iter().all(|s| s.is_finite()) {
         return LmRerankOutcome::TimedOut;
     }
-    let adjusted_scores: Vec<f64> = top_k
+    let mut adjusted_scores: Vec<f64> = top_k
         .iter()
         .zip(scores.iter())
         .map(|(&idx, &score)| {
@@ -1124,6 +1194,13 @@ fn apply_lm_rerank(
                 + LM_HETERONYM_PRIOR_GAMMA * heteronym_log_reading_prior(view, &paths[idx])
         })
         .collect();
+    let base_path = &paths[top_k[0]];
+    let base_adjusted = adjusted_scores[0];
+    for (rank, &idx) in top_k.iter().enumerate().skip(1) {
+        if splits_kana_word_into_secondary_heteronym(view, base_path, &paths[idx]) {
+            adjusted_scores[rank] = adjusted_scores[rank].min(base_adjusted);
+        }
+    }
     let max_score = adjusted_scores
         .iter()
         .copied()
@@ -1943,6 +2020,132 @@ mod tests {
     }
 
     #[test]
+    fn kana_word_split_into_secondary_heteronym_is_not_lm_promoted() {
+        use crate::dict::compile::{compile, Source};
+        use crate::dict::Image;
+
+        let meta = "label\tkana-split-test\nbos_right_id\t0\neos_left_id\t0\n\
+            unknown_kana\t1\t1\t5000\t1000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+        let connection = "3 3\n* * 100\n";
+        let boundary = "* * 1\n";
+        // "今日" has primary reading "きょう" (cost 121) and secondary reading
+        // "こんにち" (cost 785) at the same POS=(1,1).
+        // "こんにちは" is a lexicalized kana entry at POS=(2,2).
+        let entries = "きょう\t今日\t1\t1\t121\n\
+            こんにち\t今日\t1\t1\t785\n\
+            は\tは\t2\t2\t500\n\
+            こんにちは\tこんにちは\t2\t2\t1316\n\
+            の\tの\t2\t2\t500\n";
+        let bytes = compile(&Source {
+            meta,
+            entries: &[entries],
+            connection,
+            boundary,
+        })
+        .expect("compile kana-split test dict")
+        .image;
+        let dict = Dictionary::from_image(Image::new(bytes)).expect("open kana-split test dict");
+        let view = dict.view();
+
+        let make_word =
+            |reading: &str, surface: &str, pos: u16, cost: i32| crate::candidate::Word {
+                reading: reading.to_owned(),
+                surface: surface.to_owned(),
+                left: pos,
+                right: pos,
+                cost,
+                from_dictionary: true,
+            };
+
+        // 1. Standalone "こんにちは": splitting the base #1 lexicalized kana word
+        //    into secondary heteronym "今日(こんにち) + は" must not be promoted
+        //    by a surface-only LM scoring "きょうは", while keeping "今日は" in paths.
+        let p_greet = SentencePath {
+            cost: 1500,
+            words: vec![make_word("こんにちは", "こんにちは", 2, 1316)],
+            segments: std::iter::once(0..1).collect(),
+        };
+        let p_kyouwa = SentencePath {
+            cost: 2200,
+            words: vec![
+                make_word("こんにち", "今日", 1, 785),
+                make_word("は", "は", 2, 500),
+            ],
+            segments: std::iter::once(0..2).collect(),
+        };
+        assert!(splits_kana_word_into_secondary_heteronym(
+            view, &p_greet, &p_kyouwa
+        ));
+        struct FixedScores(Vec<f32>);
+        impl SentenceReranker for FixedScores {
+            fn score_candidates(&self, _surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                Some(self.0.clone())
+            }
+            fn label(&self) -> &str {
+                "fixed"
+            }
+        }
+        let mut costs = vec![1500i64, 2200i64];
+        apply_lm_rerank(
+            view,
+            &mut costs,
+            &[p_greet, p_kyouwa],
+            &FixedScores(vec![-19.25, -7.12]),
+            None,
+        );
+        assert!(
+            costs[0] < costs[1],
+            "surface-only LM must not replace base #1 こんにちは with split heteronym 今日は: {costs:?}"
+        );
+
+        // 2. Primary reading "きょうは" -> "今日(きょう) + は" has prior 0.0 -> never clamped.
+        let p_kyou_kana = SentencePath {
+            cost: 1800,
+            words: vec![
+                make_word("きょう", "きょう", 1, 1200),
+                make_word("は", "は", 2, 500),
+            ],
+            segments: std::iter::once(0..2).collect(),
+        };
+        let p_kyou_kanji = SentencePath {
+            cost: 1900,
+            words: vec![
+                make_word("きょう", "今日", 1, 121),
+                make_word("は", "は", 2, 500),
+            ],
+            segments: std::iter::once(0..2).collect(),
+        };
+        assert!(!splits_kana_word_into_secondary_heteronym(
+            view,
+            &p_kyou_kana,
+            &p_kyou_kanji
+        ));
+
+        // 3. Genuine "こんにちの" where base is already "今日(こんにち) + の" is untouched.
+        let p_konnichi_kanji = SentencePath {
+            cost: 1400,
+            words: vec![
+                make_word("こんにち", "今日", 1, 785),
+                make_word("の", "の", 2, 500),
+            ],
+            segments: std::iter::once(0..2).collect(),
+        };
+        let p_konnichi_kana = SentencePath {
+            cost: 1900,
+            words: vec![
+                make_word("こんにち", "こんにち", 1, 1400),
+                make_word("の", "の", 2, 500),
+            ],
+            segments: std::iter::once(0..2).collect(),
+        };
+        assert!(!splits_kana_word_into_secondary_heteronym(
+            view,
+            &p_konnichi_kanji,
+            &p_konnichi_kana
+        ));
+    }
+
+    #[test]
     fn lm_sanity_veto_blocks_catastrophic_uncontextualized_bias_only() {
         use crate::dict::compile::{compile, Source};
         use crate::dict::Image;
@@ -2116,6 +2319,124 @@ mod tests {
         assert_eq!(
             s_pair.handle_key(KeyEvent::plain(Key::Space)).preedit,
             "感じ沿う"
+        );
+    }
+
+    #[test]
+    fn context_free_veto_fast_path_catches_induction_head_and_skips_normal_homophones() {
+        use crate::dict::compile::{compile, Source};
+        use crate::{Image, Key, KeyEvent, Session, SessionFeatures};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let meta = "label\tveto-ctx-test\nbos_right_id\t0\neos_left_id\t0\n\
+            unknown_kana\t1\t1\t5000\t1000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+        let connection = "3 3\n* * 100\n";
+        let boundary = "* * 1\n";
+        let entries = "そう\tそう\t1\t1\t1000\n\
+            そう\t沿う\t2\t2\t2000\n\
+            かんじ\t感じ\t1\t1\t1000\n\
+            しよう\t仕様\t1\t1\t1000\n\
+            しよう\t使用\t1\t1\t1500\n\
+            を\tを\t1\t1\t500\n";
+        let bytes = compile(&Source {
+            meta,
+            entries: &[entries],
+            connection,
+            boundary,
+        })
+        .expect("compile veto ctx test dict")
+        .image;
+        let dict = Dictionary::from_image(Image::new(bytes)).expect("open veto ctx test dict");
+        let engine = Arc::new(Engine::with_dictionary(dict));
+
+        struct InductionHeadMockLm {
+            ctx_free_calls: AtomicUsize,
+        }
+        impl SentenceReranker for InductionHeadMockLm {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                self.ctx_free_calls.fetch_add(1, Ordering::Relaxed);
+                Some(
+                    surfaces
+                        .iter()
+                        .map(|&s| match s {
+                            "そう感じ" => -10.0,
+                            "沿う感じ" => -26.0, // -16.0 nats context-free -> vetoed!
+                            "仕様を" => -10.0,
+                            "使用を" => -13.0,
+                            _ => -15.0,
+                        })
+                        .collect(),
+                )
+            }
+            fn score_candidates_with_context(
+                &self,
+                _left_context: &str,
+                surfaces: &[&str],
+                _budget_ms: u32,
+            ) -> Option<Vec<f32>> {
+                Some(
+                    surfaces
+                        .iter()
+                        .map(|&s| match s {
+                            "そう感じ" => -10.0,
+                            // Induction head compresses -16.0 nats to -7.0 nats (< -4.0 suspect, >= -9.0 veto).
+                            "沿う感じ" => -17.0,
+                            "仕様を" => -10.0,
+                            // Normal same-POS homophone at -3.0 nats (>= -4.0) skips extra pass.
+                            "使用を" => -13.0,
+                            _ => -15.0,
+                        })
+                        .collect(),
+                )
+            }
+            fn label(&self) -> &str {
+                "induction-mock"
+            }
+        }
+
+        let mock = Arc::new(InductionHeadMockLm {
+            ctx_free_calls: AtomicUsize::new(0),
+        });
+        let lm: Arc<dyn SentenceReranker> = Arc::clone(&mock) as Arc<dyn SentenceReranker>;
+        let type_str = |s: &mut Session, text: &str| {
+            for ch in text.chars() {
+                s.handle_key(KeyEvent::plain(Key::Char(ch)));
+            }
+        };
+
+        // (a) Context-conditioned -7.0 nats (< -LM_CTX_VETO_SUSPECT_NATS) triggers one
+        // context-free check (-16.0 < -9.0) and vetoes the ungrammatical override.
+        let mut s_veto = Session::new(Arc::clone(&engine));
+        s_veto.set_lm(Some(Arc::clone(&lm)));
+        s_veto.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+        s_veto.set_context(1, "沿う");
+        type_str(&mut s_veto, "soukanji");
+        assert_eq!(
+            s_veto.handle_key(KeyEvent::plain(Key::Space)).preedit,
+            "そう感じ"
+        );
+        assert_eq!(
+            mock.ctx_free_calls.load(Ordering::Relaxed),
+            1,
+            "suspicious -7.0 nat drop under left context must run one context-free check"
+        );
+
+        // (b) Context-conditioned -3.0 nats (>= -LM_CTX_VETO_SUSPECT_NATS) skips the
+        // extra context-free pass completely and allows the legitimate homophone.
+        mock.ctx_free_calls.store(0, Ordering::Relaxed);
+        let mut s_ok = Session::new(Arc::clone(&engine));
+        s_ok.set_lm(Some(Arc::clone(&lm)));
+        s_ok.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+        s_ok.set_context(1, "使用");
+        type_str(&mut s_ok, "shiyouwo");
+        assert_eq!(
+            s_ok.handle_key(KeyEvent::plain(Key::Space)).preedit,
+            "使用を"
+        );
+        assert_eq!(
+            mock.ctx_free_calls.load(Ordering::Relaxed),
+            0,
+            "normal -3.0 nat homophone must not trigger a second LM pass"
         );
     }
 }

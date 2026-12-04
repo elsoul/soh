@@ -2887,7 +2887,7 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
 
     let sess_a = make_session(learner_a, all_features);
 
-    // Baseline check: うちゅうこうせき starts at 宇宙｜功績 (or similar non-鉱石),
+    // Baseline check: みらいこうせき starts at 未来｜功績 (or similar non-鉱石),
     // and こうせきをのこす starts at 功績を残す.
     type_text(sess_a, "kousekiwonokosu");
     let (_, base_nokosu) = send(sess_a, SOH_KEY_SPACE, 0, 0);
@@ -2900,19 +2900,19 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
     );
 
     // 1. Non-learning signals with ALL features enabled: forced commit, Escape, Ctrl+K, flag OFF.
-    type_text(sess_a, "uchuu");
+    type_text(sess_a, "mirai");
     send(sess_a, SOH_KEY_SPACE, 0, 0);
-    send(sess_a, SOH_KEY_CHAR, 'k' as u32, SOH_MOD_CONTROL); // ウチュウ
+    send(sess_a, SOH_KEY_CHAR, 'k' as u32, SOH_MOD_CONTROL); // ミライ
     send(sess_a, SOH_KEY_ENTER, 0, 0);
     assert_eq!(learner_stats(learner_a).1.unigram_count, 0);
     // Start a fresh paragraph before the stateless baseline check so the
-    // recent-committed B3-Ctx fallback does not condition on "ウチュウ".
+    // recent-committed B3-Ctx fallback does not condition on "ミライ".
     send(sess_a, SOH_KEY_ENTER, 0, 0);
 
-    type_text(sess_a, "uchuukouseki");
+    type_text(sess_a, "miraikouseki");
     let (_, conv0) = send(sess_a, SOH_KEY_SPACE, 0, 0);
-    let baseline_uchuu = text(conv0.preedit);
-    assert_eq!(baseline_uchuu, "宇宙功績");
+    let baseline_mirai = text(conv0.preedit);
+    assert_eq!(baseline_mirai, "未来功績");
     assert_eq!(conv0.segment_count, 2);
     // Focus segment 1 (こうせき) and pick 鉱石, then Escape -> must NOT learn.
     send(sess_a, SOH_KEY_RIGHT, 0, 0);
@@ -2930,7 +2930,7 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
         },
         SOH_STATUS_OK
     );
-    assert_eq!(text(out.preedit), "宇宙鉱石");
+    assert_eq!(text(out.preedit), "未来鉱石");
     send(sess_a, SOH_KEY_ESCAPE, 0, 0);
     assert_eq!(
         unsafe { soh_session_cancel(sess_a, &mut out) },
@@ -2940,7 +2940,7 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
     assert_eq!((st_esc.unigram_count, st_esc.pair_count), (0, 0));
 
     // Forced commit after selecting 鉱石 -> must NOT learn.
-    type_text(sess_a, "uchuukouseki");
+    type_text(sess_a, "miraikouseki");
     send(sess_a, SOH_KEY_SPACE, 0, 0);
     send(sess_a, SOH_KEY_RIGHT, 0, 0);
     let seg1_snap = snapshot(sess_a).1;
@@ -2961,7 +2961,7 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
         unsafe { soh_session_commit(sess_a, &mut out) },
         SOH_STATUS_OK
     );
-    assert_eq!(text(out.commit), "宇宙鉱石");
+    assert_eq!(text(out.commit), "未来鉱石");
     let (_, st_forced) = learner_stats(learner_a);
     assert_eq!((st_forced.unigram_count, st_forced.pair_count), (0, 0));
 
@@ -2971,7 +2971,7 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
         unsafe { soh_session_set_features(sess_a, all_features & !SOH_FEATURE_PERSONAL_LEARNING) },
         SOH_STATUS_OK
     );
-    type_text(sess_a, "uchuukouseki");
+    type_text(sess_a, "miraikouseki");
     send(sess_a, SOH_KEY_SPACE, 0, 0);
     send(sess_a, SOH_KEY_RIGHT, 0, 0);
     let seg1_snap = snapshot(sess_a).1;
@@ -2989,17 +2989,17 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
         SOH_STATUS_OK
     );
     let (_, committed) = send(sess_a, SOH_KEY_ENTER, 0, 0);
-    assert_eq!(text(committed.commit), "宇宙鉱石");
+    assert_eq!(text(committed.commit), "未来鉱石");
     let (_, st_off) = learner_stats(learner_a);
     assert_eq!((st_off.unigram_count, st_off.pair_count), (0, 0));
 
-    // 2. Re-enable PERSONAL_LEARNING, explicitly choose 宇宙｜鉱石 and commit normally.
+    // 2. Re-enable PERSONAL_LEARNING, explicitly choose 未来｜鉱石 and commit normally.
     // SAFETY: live session.
     assert_eq!(
         unsafe { soh_session_set_features(sess_a, all_features) },
         SOH_STATUS_OK
     );
-    type_text(sess_a, "uchuukouseki");
+    type_text(sess_a, "miraikouseki");
     send(sess_a, SOH_KEY_SPACE, 0, 0);
     send(sess_a, SOH_KEY_RIGHT, 0, 0);
     let seg1_snap = snapshot(sess_a).1;
@@ -3016,7 +3016,7 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
         },
         SOH_STATUS_OK
     );
-    assert_eq!(text(out.commit), "宇宙鉱石");
+    assert_eq!(text(out.commit), "未来鉱石");
     let (_, st) = learner_stats(learner_a);
     // 2nd-segment selection writes ONLY a pair (zero unigram pollution!).
     assert_eq!(st.unigram_count, 0);
@@ -3057,12 +3057,12 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
     // Brand-new Session B (no session adaptation, fresh LM + loaded learner_b):
     let sess_b = make_session(learner_b, all_features);
 
-    // (a) うちゅうこうせき -> 宇宙｜鉱石 is #1!
-    type_text(sess_b, "uchuukouseki");
+    // (a) みらいこうせき -> 未来｜鉱石 is #1!
+    type_text(sess_b, "miraikouseki");
     let (_, conv_b) = send(sess_b, SOH_KEY_SPACE, 0, 0);
-    assert_eq!(text(conv_b.preedit), "宇宙鉱石");
+    assert_eq!(text(conv_b.preedit), "未来鉱石");
     assert_eq!(conv_b.segment_count, 2);
-    assert_eq!(text(segment(sess_b, 0).1.text), "宇宙");
+    assert_eq!(text(segment(sess_b, 0).1.text), "未来");
     assert_eq!(text(segment(sess_b, 1).1.text), "鉱石");
     // SAFETY: live session, writable out.
     assert_eq!(
@@ -3082,9 +3082,9 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
     );
 
     let sess_b_no_lm = make_session(learner_b, SOH_FEATURE_PERSONAL_LEARNING);
-    type_text(sess_b_no_lm, "uchuukouseki");
-    let (_, conv_no_lm_uchuu) = send(sess_b_no_lm, SOH_KEY_SPACE, 0, 0);
-    assert_eq!(text(conv_no_lm_uchuu.preedit), "宇宙鉱石");
+    type_text(sess_b_no_lm, "miraikouseki");
+    let (_, conv_no_lm_mirai) = send(sess_b_no_lm, SOH_KEY_SPACE, 0, 0);
+    assert_eq!(text(conv_no_lm_mirai.preedit), "未来鉱石");
     // SAFETY: live session, writable out.
     assert_eq!(
         unsafe { soh_session_cancel(sess_b_no_lm, &mut out) },
@@ -3126,7 +3126,7 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
     // SAFETY: live session freed once.
     unsafe { soh_session_free(sess_b_no_lm) };
 
-    // (c) forget_last immediately reverts Session B back to baseline 宇宙｜功績!
+    // (c) forget_last immediately reverts Session B back to baseline 未来｜功績!
     let mut removed = 0u32;
     // SAFETY: live learner, writable out.
     assert_eq!(
@@ -3134,9 +3134,9 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
         SOH_STATUS_OK
     );
     assert_eq!(removed, 1);
-    type_text(sess_b, "uchuukouseki");
+    type_text(sess_b, "miraikouseki");
     let (_, conv_reverted) = send(sess_b, SOH_KEY_SPACE, 0, 0);
-    assert_eq!(text(conv_reverted.preedit), baseline_uchuu);
+    assert_eq!(text(conv_reverted.preedit), baseline_mirai);
     // SAFETY: live session, writable out.
     assert_eq!(
         unsafe { soh_session_cancel(sess_b, &mut out) },
@@ -3174,9 +3174,9 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
         SOH_STATUS_OK
     );
     assert_eq!(removed, 1); // 1 pair, 0 unigrams
-    type_text(sess_c, "uchuukouseki");
+    type_text(sess_c, "miraikouseki");
     let (_, conv_c) = send(sess_c, SOH_KEY_SPACE, 0, 0);
-    assert_eq!(text(conv_c.preedit), baseline_uchuu);
+    assert_eq!(text(conv_c.preedit), baseline_mirai);
     // SAFETY: live session, writable out.
     assert_eq!(
         unsafe { soh_session_cancel(sess_c, &mut out) },
@@ -3199,7 +3199,7 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
         SOH_STATUS_OK
     );
     let sess_d = make_session(learner_d, all_features);
-    type_text(sess_d, "uchuukouseki");
+    type_text(sess_d, "miraikouseki");
     send(sess_d, SOH_KEY_SPACE, 0, 0);
     send(sess_d, SOH_KEY_RIGHT, 0, 0);
     let seg1_d = snapshot(sess_d).1;
@@ -3216,10 +3216,10 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
         },
         SOH_STATUS_OK
     );
-    assert_eq!(text(out.commit), baseline_uchuu);
-    type_text(sess_d, "uchuukouseki");
+    assert_eq!(text(out.commit), baseline_mirai);
+    type_text(sess_d, "miraikouseki");
     let (_, conv_recovered) = send(sess_d, SOH_KEY_SPACE, 0, 0);
-    assert_eq!(text(conv_recovered.preedit), baseline_uchuu);
+    assert_eq!(text(conv_recovered.preedit), baseline_mirai);
     // SAFETY: live session, writable out.
     assert_eq!(
         unsafe { soh_session_cancel(sess_d, &mut out) },
@@ -3230,9 +3230,9 @@ fn v6_learner_end_to_end_with_system_dictionary_and_lm() {
     assert_eq!(unsafe { soh_learner_clear(learner_d) }, SOH_STATUS_OK);
     assert_eq!(learner_stats(learner_d).1.unigram_count, 0);
     assert_eq!(learner_stats(learner_d).1.pair_count, 0);
-    type_text(sess_d, "uchuukouseki");
+    type_text(sess_d, "miraikouseki");
     let (_, conv_d) = send(sess_d, SOH_KEY_SPACE, 0, 0);
-    assert_eq!(text(conv_d.preedit), baseline_uchuu);
+    assert_eq!(text(conv_d.preedit), baseline_mirai);
     // SAFETY: live session, writable out.
     assert_eq!(
         unsafe { soh_session_cancel(sess_d, &mut out) },

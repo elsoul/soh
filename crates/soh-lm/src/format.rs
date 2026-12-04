@@ -1,12 +1,12 @@
-//! Binary `.sohlm` v1 format parser, validator, and encoder.
+//! Binary `.sohlm` v1 / v2 format parser, validator, and encoder.
 //!
 //! Layout (all little-endian):
 //!
 //! ```text
-//! header (64 bytes)
+//! header v1 (64 bytes) / header v2 (80 bytes)
 //!   0   8  magic "SOHLM\0\0\0"
-//!   8   4  version (1)
-//!  12   4  header_size (64)
+//!   8   4  version (1 or 2)
+//!  12   4  header_size (64 for v1, 80 for v2)
 //!  16   8  file_size (exact total bytes)
 //!  24   8  checksum of bytes [32..file_size)
 //!  32   4  vocab_size
@@ -15,51 +15,74 @@
 //!  44   2  n_layer
 //!  46   2  n_head
 //!  48   4  n_inner
-//!  52   2  quant_kind (1 = Q8_0 row-wise i8 + f32 scale)
+//!  52   2  quant_kind (1 = Q8_0 row-wise i8 + f32 scale,
+//!                      2 = Q6_0 block-32 symmetric 6-bit + f16 scale [v2])
 //!  54   2  flags:
 //!            bit0 = do_lower_case
 //!            bit1 = add_dummy_prefix
 //!            bit2 = remove_extra_whitespaces
 //!            bit3 = escape_whitespaces
 //!            bit4 = wpe_f16 (0 = F32, 1 = IEEE-754 F16)
+//!            bit5 = byte_fallback (v2: Unigram 256-byte fallback pieces)
+//!            bit6 = untied_lm_head (v2: separate lm_head matrix after final norm)
 //!  56   4  bos_id
 //!  60   4  unk_id
+//!  --- v2 extension (bytes 64..80) ---
+//!  64   2  n_kv_head (1 <= n_kv_head <= n_head, n_head % n_kv_head == 0)
+//!  66   2  arch_kind (0 = GPT-2, 1 = Llama)
+//!  68   4  rope_theta (f32, finite > 0)
+//!  72   4  rms_norm_eps (f32, finite > 0)
+//!  76   4  score_scale (f32, finite > 0)
 //!
-//! section table (48 bytes at offset 64..112): 3 x (offset u64, length u64)
+//! section table (48 bytes at offset header_size..header_size+48): 3 x (offset u64, length u64)
 //!   0  label      ASCII printable text (1..=128 bytes)
-//!   1  tokenizer  SentencePiece Unigram pieces + scores + optional Darts charsmap
-//!   2  weights    wte (Q8_0), wpe (F16 or F32), n_layer x GPT-2 block, ln_f (F32)
+//!   1  tokenizer  SentencePiece/Unigram pieces + scores + optional Darts charsmap
+//!   2  weights    v1 GPT-2 weights (4-byte padded) or v2 GPT-2/Llama weights (8-byte aligned)
 //! ```
 //!
-//! Every section starts at an 8-byte aligned offset >= 112 and does not overlap
-//! another section. All Q8_0 weight matrices remain in-place inside the single
+//! Every section starts at an 8-byte aligned offset >= `header_size + 48` and does not overlap
+//! another section. All quantized weight matrices remain in-place inside the single
 //! file buffer (`Vec<u8>`) so loading never duplicates the weight bytes.
 
 use std::fmt;
 
 pub const MAGIC: [u8; 8] = *b"SOHLM\0\0\0";
 pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION_V2: u32 = 2;
 pub const HEADER_SIZE: usize = 64;
+pub const HEADER_SIZE_V2: usize = 80;
 pub const SECTION_TABLE_OFFSET: usize = 64;
+pub const SECTION_TABLE_OFFSET_V2: usize = 80;
 pub const SECTION_COUNT: usize = 3;
 pub const SECTION_TABLE_BYTES: usize = SECTION_COUNT * 16;
 pub const FIRST_SECTION_MIN_OFFSET: usize = HEADER_SIZE + SECTION_TABLE_BYTES;
+pub const FIRST_SECTION_MIN_OFFSET_V2: usize = HEADER_SIZE_V2 + SECTION_TABLE_BYTES;
 pub const SECTION_ALIGNMENT: usize = 8;
 pub const MAX_LABEL_BYTES: usize = 128;
 pub const MAX_MODEL_BYTES: u64 = 512 * 1024 * 1024;
 
 pub const QUANT_Q8_0: u16 = 1;
+pub const QUANT_Q6_0: u16 = 2;
+
+pub const Q6_BLOCK_ELEMS: usize = 32;
+pub const Q6_BLOCK_BYTES: usize = 26;
+
+pub const ARCH_GPT2: u16 = 0;
+pub const ARCH_LLAMA: u16 = 1;
 
 pub const FLAG_DO_LOWER_CASE: u16 = 1 << 0;
 pub const FLAG_ADD_DUMMY_PREFIX: u16 = 1 << 1;
 pub const FLAG_REMOVE_EXTRA_WHITESPACES: u16 = 1 << 2;
 pub const FLAG_ESCAPE_WHITESPACES: u16 = 1 << 3;
 pub const FLAG_WPE_F16: u16 = 1 << 4;
-pub const KNOWN_FLAGS: u16 = FLAG_DO_LOWER_CASE
+pub const FLAG_BYTE_FALLBACK: u16 = 1 << 5;
+pub const FLAG_UNTIED_LM_HEAD: u16 = 1 << 6;
+pub const KNOWN_FLAGS_V1: u16 = FLAG_DO_LOWER_CASE
     | FLAG_ADD_DUMMY_PREFIX
     | FLAG_REMOVE_EXTRA_WHITESPACES
     | FLAG_ESCAPE_WHITESPACES
     | FLAG_WPE_F16;
+pub const KNOWN_FLAGS: u16 = KNOWN_FLAGS_V1 | FLAG_BYTE_FALLBACK | FLAG_UNTIED_LM_HEAD;
 
 pub const MAX_VOCAB_SIZE: u32 = 262_144;
 pub const MAX_POSITIONS: u32 = 4_096;
@@ -92,6 +115,12 @@ mod at {
     pub const FLAGS: usize = 54;
     pub const BOS_ID: usize = 56;
     pub const UNK_ID: usize = 60;
+    // v2 extension (bytes 64..80)
+    pub const N_KV_HEAD: usize = 64;
+    pub const ARCH_KIND: usize = 66;
+    pub const ROPE_THETA: usize = 68;
+    pub const RMS_NORM_EPS: usize = 72;
+    pub const SCORE_SCALE: usize = 76;
 }
 
 /// Errors produced when opening or validating a `.sohlm` file.
@@ -133,8 +162,8 @@ impl fmt::Display for LmError {
 
 impl std::error::Error for LmError {}
 
-/// Metadata parsed from the 64-byte `.sohlm` v1 header.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Metadata parsed from the `.sohlm` v1 (64-byte) or v2 (80-byte) header.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Header {
     pub version: u32,
     pub file_size: u64,
@@ -149,6 +178,11 @@ pub struct Header {
     pub flags: u16,
     pub bos_id: u32,
     pub unk_id: u32,
+    pub n_kv_head: u16,
+    pub arch_kind: u16,
+    pub rope_theta: f32,
+    pub rms_norm_eps: f32,
+    pub score_scale: f32,
 }
 
 impl Header {
@@ -171,10 +205,34 @@ impl Header {
     pub const fn wpe_f16(&self) -> bool {
         self.flags & FLAG_WPE_F16 != 0
     }
+
+    pub const fn byte_fallback(&self) -> bool {
+        self.flags & FLAG_BYTE_FALLBACK != 0
+    }
+
+    pub const fn untied_lm_head(&self) -> bool {
+        self.flags & FLAG_UNTIED_LM_HEAD != 0
+    }
+
+    pub const fn header_size(&self) -> usize {
+        if self.version >= FORMAT_VERSION_V2 {
+            HEADER_SIZE_V2
+        } else {
+            HEADER_SIZE
+        }
+    }
+
+    pub const fn section_table_offset(&self) -> usize {
+        self.header_size()
+    }
+
+    pub const fn first_section_min_offset(&self) -> usize {
+        self.header_size() + SECTION_TABLE_BYTES
+    }
 }
 
 /// Public summary of a loaded `.sohlm` model.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LmInfo {
     pub version: u32,
     pub file_size: u64,
@@ -183,13 +241,20 @@ pub struct LmInfo {
     pub n_embd: u32,
     pub n_layer: u16,
     pub n_head: u16,
+    pub n_kv_head: u16,
     pub n_inner: u32,
     pub quant_kind: u16,
+    pub arch_kind: u16,
+    pub rope_theta: f32,
+    pub rms_norm_eps: f32,
+    pub score_scale: f32,
     pub bos_id: u32,
     pub unk_id: u32,
     pub do_lower_case: bool,
     pub add_dummy_prefix: bool,
     pub wpe_f16: bool,
+    pub byte_fallback: bool,
+    pub untied_lm_head: bool,
 }
 
 /// Zero-copy descriptor of a row-wise Q8_0 matrix `[rows, cols]` whose `i8`
@@ -217,30 +282,107 @@ impl Q8MatrixRef {
     }
 }
 
+/// Zero-copy descriptor of a block-32 symmetric Q6_0 matrix `[rows, cols]`
+/// (`cols % 32 == 0`, 26 bytes per 32-element block) inside the file buffer.
+#[derive(Clone, Debug)]
+pub(crate) struct Q6MatrixRef {
+    pub data_offset: usize,
+    pub rows: usize,
+    pub cols: usize,
+    pub row_bytes: usize,
+}
+
+impl Q6MatrixRef {
+    /// Returns the raw Q6_0 block bytes of rows `row_start..row_end`.
+    #[inline]
+    pub(crate) fn row_bytes<'a>(
+        &self,
+        buf: &'a [u8],
+        row_start: usize,
+        row_end: usize,
+    ) -> &'a [u8] {
+        let start = self.data_offset + row_start * self.row_bytes;
+        let end = self.data_offset + row_end * self.row_bytes;
+        &buf[start..end]
+    }
+}
+
+/// Zero-copy descriptor of a quantized weight matrix (either Q8_0 or Q6_0).
+#[derive(Clone, Debug)]
+pub(crate) enum QuantMatrixRef {
+    Q8(Q8MatrixRef),
+    Q6(Q6MatrixRef),
+}
+
+impl QuantMatrixRef {
+    #[inline]
+    pub(crate) fn rows(&self) -> usize {
+        match self {
+            QuantMatrixRef::Q8(m) => m.rows,
+            QuantMatrixRef::Q6(m) => m.rows,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn cols(&self) -> usize {
+        match self {
+            QuantMatrixRef::Q8(m) => m.cols,
+            QuantMatrixRef::Q6(m) => m.cols,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct LayerWeights {
     pub ln_1_weight: Vec<f32>,
     pub ln_1_bias: Vec<f32>,
-    pub c_attn_weight: Q8MatrixRef,
+    pub c_attn_weight: QuantMatrixRef,
     pub c_attn_bias: Vec<f32>,
-    pub c_proj_weight: Q8MatrixRef,
+    pub c_proj_weight: QuantMatrixRef,
     pub c_proj_bias: Vec<f32>,
     pub ln_2_weight: Vec<f32>,
     pub ln_2_bias: Vec<f32>,
-    pub c_fc_weight: Q8MatrixRef,
+    pub c_fc_weight: QuantMatrixRef,
     pub c_fc_bias: Vec<f32>,
-    pub mlp_proj_weight: Q8MatrixRef,
+    pub mlp_proj_weight: QuantMatrixRef,
     pub mlp_proj_bias: Vec<f32>,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ModelWeights {
-    pub wte: Q8MatrixRef,
+pub(crate) struct Gpt2Weights {
+    pub wte: QuantMatrixRef,
     pub wpe_offset: usize,
     pub wpe_f16: bool,
     pub layers: Vec<LayerWeights>,
     pub ln_f_weight: Vec<f32>,
     pub ln_f_bias: Vec<f32>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LlamaLayerWeights {
+    pub input_layernorm_weight: Vec<f32>,
+    pub q_proj: QuantMatrixRef,
+    pub k_proj: QuantMatrixRef,
+    pub v_proj: QuantMatrixRef,
+    pub o_proj: QuantMatrixRef,
+    pub post_attention_layernorm_weight: Vec<f32>,
+    pub gate_proj: QuantMatrixRef,
+    pub up_proj: QuantMatrixRef,
+    pub down_proj: QuantMatrixRef,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LlamaWeights {
+    pub embed_tokens: QuantMatrixRef,
+    pub layers: Vec<LlamaLayerWeights>,
+    pub norm_weight: Vec<f32>,
+    pub lm_head: Option<QuantMatrixRef>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ModelWeights {
+    Gpt2(Gpt2Weights),
+    Llama(LlamaWeights),
 }
 
 #[derive(Clone, Debug)]
@@ -382,8 +524,10 @@ pub fn f32_to_f16(value: f32) -> u16 {
     sign | ((biased as u16) << 10) | (h_mant as u16)
 }
 
-/// Validates the 64-byte header without reading the rest of the file.
-pub fn parse_header(bytes: &[u8]) -> Result<Header, LmError> {
+/// Inspects the first 64 bytes of a `.sohlm` image and returns the expected
+/// header size (`64` for v1, `80` for v2), validating magic, version, and
+/// `header_size`. Used by [`crate::SohLm::open`] before reading the v2 tail.
+pub(crate) fn inspect_header_prefix(bytes: &[u8]) -> Result<(u32, usize), LmError> {
     if bytes.len() < HEADER_SIZE {
         return Err(LmError::TooSmall);
     }
@@ -391,15 +535,28 @@ pub fn parse_header(bytes: &[u8]) -> Result<Header, LmError> {
         return Err(LmError::BadMagic);
     }
     let version = u32_at(bytes, at::VERSION).ok_or(LmError::BadHeader)?;
-    if version != FORMAT_VERSION {
-        return Err(LmError::UnsupportedVersion(version));
-    }
+    let expected_header_size = match version {
+        FORMAT_VERSION => HEADER_SIZE,
+        FORMAT_VERSION_V2 => HEADER_SIZE_V2,
+        other => return Err(LmError::UnsupportedVersion(other)),
+    };
     let header_size = u32_at(bytes, at::HEADER_SIZE).ok_or(LmError::BadHeader)?;
-    if header_size as usize != HEADER_SIZE {
+    if header_size as usize != expected_header_size {
         return Err(LmError::BadHeader);
     }
+    Ok((version, expected_header_size))
+}
+
+/// Validates the `.sohlm` v1 (64-byte) or v2 (80-byte) header without reading
+/// the rest of the file.
+pub fn parse_header(bytes: &[u8]) -> Result<Header, LmError> {
+    let (version, expected_header_size) = inspect_header_prefix(bytes)?;
+    if bytes.len() < expected_header_size {
+        return Err(LmError::TooSmall);
+    }
+    let min_first_section = expected_header_size + SECTION_TABLE_BYTES;
     let file_size = u64_at(bytes, at::FILE_SIZE).ok_or(LmError::BadHeader)?;
-    if file_size < FIRST_SECTION_MIN_OFFSET as u64 {
+    if file_size < min_first_section as u64 {
         return Err(LmError::BadHeader);
     }
     if file_size > MAX_MODEL_BYTES {
@@ -429,13 +586,57 @@ pub fn parse_header(bytes: &[u8]) -> Result<Header, LmError> {
         || !n_embd.is_multiple_of(u32::from(n_head))
         || n_inner == 0
         || n_inner > MAX_INNER
-        || quant_kind != QUANT_Q8_0
-        || (flags & !KNOWN_FLAGS) != 0
         || bos_id >= vocab_size
         || unk_id >= vocab_size
     {
         return Err(LmError::BadHeader);
     }
+
+    let (n_kv_head, arch_kind, rope_theta, rms_norm_eps, score_scale) = if version == FORMAT_VERSION
+    {
+        if quant_kind != QUANT_Q8_0 || (flags & !KNOWN_FLAGS_V1) != 0 {
+            return Err(LmError::BadHeader);
+        }
+        (n_head, ARCH_GPT2, 10_000.0f32, 1e-5f32, 1.0f32)
+    } else {
+        if (quant_kind != QUANT_Q8_0 && quant_kind != QUANT_Q6_0) || (flags & !KNOWN_FLAGS) != 0 {
+            return Err(LmError::BadHeader);
+        }
+        if quant_kind == QUANT_Q6_0
+            && (!n_embd.is_multiple_of(Q6_BLOCK_ELEMS as u32)
+                || !n_inner.is_multiple_of(Q6_BLOCK_ELEMS as u32))
+        {
+            return Err(LmError::BadHeader);
+        }
+        let n_kv_head = u16_at(bytes, at::N_KV_HEAD).ok_or(LmError::BadHeader)?;
+        let arch_kind = u16_at(bytes, at::ARCH_KIND).ok_or(LmError::BadHeader)?;
+        let rope_theta = f32_at(bytes, at::ROPE_THETA).ok_or(LmError::BadHeader)?;
+        let rms_norm_eps = f32_at(bytes, at::RMS_NORM_EPS).ok_or(LmError::BadHeader)?;
+        let score_scale = f32_at(bytes, at::SCORE_SCALE).ok_or(LmError::BadHeader)?;
+
+        if n_kv_head == 0
+            || n_kv_head > n_head
+            || !n_head.is_multiple_of(n_kv_head)
+            || (arch_kind != ARCH_GPT2 && arch_kind != ARCH_LLAMA)
+            || !rope_theta.is_finite()
+            || rope_theta <= 0.0
+            || !rms_norm_eps.is_finite()
+            || rms_norm_eps <= 0.0
+            || !score_scale.is_finite()
+            || score_scale <= 0.0
+        {
+            return Err(LmError::BadHeader);
+        }
+        if arch_kind == ARCH_LLAMA {
+            let head_dim = n_embd / u32::from(n_head);
+            if head_dim < 2 || !head_dim.is_multiple_of(2) {
+                return Err(LmError::BadHeader);
+            }
+        } else if n_kv_head != n_head || (flags & FLAG_UNTIED_LM_HEAD) != 0 {
+            return Err(LmError::BadHeader);
+        }
+        (n_kv_head, arch_kind, rope_theta, rms_norm_eps, score_scale)
+    };
 
     Ok(Header {
         version,
@@ -451,6 +652,11 @@ pub fn parse_header(bytes: &[u8]) -> Result<Header, LmError> {
         flags,
         bos_id,
         unk_id,
+        n_kv_head,
+        arch_kind,
+        rope_theta,
+        rms_norm_eps,
+        score_scale,
     })
 }
 
@@ -465,16 +671,19 @@ pub(crate) fn parse_file(bytes: &[u8]) -> Result<ParsedFile<'_>, LmError> {
         return Err(LmError::BadChecksum);
     }
 
+    let section_table_offset = header.section_table_offset();
+    let first_section_min_offset = header.first_section_min_offset();
+
     // Parse and validate 3 section descriptors: non-overlapping, 8-byte aligned, in bounds.
     let mut sections = [(0usize, 0usize); SECTION_COUNT];
     for (idx, slot) in sections.iter_mut().enumerate() {
-        let base = SECTION_TABLE_OFFSET + idx * 16;
+        let base = section_table_offset + idx * 16;
         let off = u64_at(bytes, base).ok_or(LmError::BadSection)?;
         let len = u64_at(bytes, base + 8).ok_or(LmError::BadSection)?;
         let off = usize::try_from(off).map_err(|_| LmError::BadSection)?;
         let len = usize::try_from(len).map_err(|_| LmError::BadSection)?;
         let end = off.checked_add(len).ok_or(LmError::BadSection)?;
-        if off < FIRST_SECTION_MIN_OFFSET
+        if off < first_section_min_offset
             || !off.is_multiple_of(SECTION_ALIGNMENT)
             || end > bytes.len()
         {
@@ -604,10 +813,11 @@ impl<'a> WeightCursor<'a> {
         }
     }
 
-    fn read_f32_vec(&mut self, count: usize) -> Result<Vec<f32>, LmError> {
+    fn read_f32_vec(&mut self, count: usize, pad_align: usize) -> Result<Vec<f32>, LmError> {
         let nbytes = count.checked_mul(4).ok_or(LmError::BadWeights)?;
         let next = self.pos.checked_add(nbytes).ok_or(LmError::BadWeights)?;
-        if next > self.end {
+        let padded_end = align_up(next, pad_align).ok_or(LmError::BadWeights)?;
+        if padded_end > self.end {
             return Err(LmError::BadWeights);
         }
         let slice = &self.buf[self.pos..next];
@@ -619,12 +829,20 @@ impl<'a> WeightCursor<'a> {
             }
             out.push(v);
         }
-        self.pos = next;
+        if self.buf[next..padded_end].iter().any(|&b| b != 0) {
+            return Err(LmError::BadWeights);
+        }
+        self.pos = padded_end;
         Ok(out)
     }
 
-    fn read_q8_matrix(&mut self, rows: usize, cols: usize) -> Result<Q8MatrixRef, LmError> {
-        let scales = self.read_f32_vec(rows)?;
+    fn read_q8_matrix(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        pad_align: usize,
+    ) -> Result<Q8MatrixRef, LmError> {
+        let scales = self.read_f32_vec(rows, 1)?;
         if scales.iter().any(|&s| s < 0.0) {
             return Err(LmError::BadWeights);
         }
@@ -633,7 +851,7 @@ impl<'a> WeightCursor<'a> {
         let data_end = data_offset
             .checked_add(elem_count)
             .ok_or(LmError::BadWeights)?;
-        let padded_end = align_up(data_end, 4).ok_or(LmError::BadWeights)?;
+        let padded_end = align_up(data_end, pad_align).ok_or(LmError::BadWeights)?;
         if padded_end > self.end {
             return Err(LmError::BadWeights);
         }
@@ -649,13 +867,83 @@ impl<'a> WeightCursor<'a> {
         })
     }
 
-    fn read_wpe(&mut self, rows: usize, cols: usize, is_f16: bool) -> Result<usize, LmError> {
+    fn read_q6_matrix(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        pad_align: usize,
+    ) -> Result<Q6MatrixRef, LmError> {
+        if cols == 0 || !cols.is_multiple_of(Q6_BLOCK_ELEMS) {
+            return Err(LmError::BadWeights);
+        }
+        let blocks_per_row = cols / Q6_BLOCK_ELEMS;
+        let row_bytes = blocks_per_row
+            .checked_mul(Q6_BLOCK_BYTES)
+            .ok_or(LmError::BadWeights)?;
+        let total_bytes = rows.checked_mul(row_bytes).ok_or(LmError::BadWeights)?;
+        let data_offset = self.pos;
+        let data_end = data_offset
+            .checked_add(total_bytes)
+            .ok_or(LmError::BadWeights)?;
+        let padded_end = align_up(data_end, pad_align).ok_or(LmError::BadWeights)?;
+        if padded_end > self.end {
+            return Err(LmError::BadWeights);
+        }
+        // Validate every block's f16 scale is finite and non-negative.
+        let raw = &self.buf[data_offset..data_end];
+        let (blocks, rem) = raw.as_chunks::<Q6_BLOCK_BYTES>();
+        if !rem.is_empty() {
+            return Err(LmError::BadWeights);
+        }
+        for blk in blocks {
+            let scale = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+            if !scale.is_finite() || scale < 0.0 {
+                return Err(LmError::BadWeights);
+            }
+        }
+        if self.buf[data_end..padded_end].iter().any(|&b| b != 0) {
+            return Err(LmError::BadWeights);
+        }
+        self.pos = padded_end;
+        Ok(Q6MatrixRef {
+            data_offset,
+            rows,
+            cols,
+            row_bytes,
+        })
+    }
+
+    fn read_quant_matrix(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        quant_kind: u16,
+        pad_align: usize,
+    ) -> Result<QuantMatrixRef, LmError> {
+        match quant_kind {
+            QUANT_Q8_0 => self
+                .read_q8_matrix(rows, cols, pad_align)
+                .map(QuantMatrixRef::Q8),
+            QUANT_Q6_0 => self
+                .read_q6_matrix(rows, cols, pad_align)
+                .map(QuantMatrixRef::Q6),
+            _ => Err(LmError::BadWeights),
+        }
+    }
+
+    fn read_wpe(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        is_f16: bool,
+        pad_align: usize,
+    ) -> Result<usize, LmError> {
         let count = rows.checked_mul(cols).ok_or(LmError::BadWeights)?;
         let offset = self.pos;
         if is_f16 {
             let nbytes = count.checked_mul(2).ok_or(LmError::BadWeights)?;
             let data_end = offset.checked_add(nbytes).ok_or(LmError::BadWeights)?;
-            let padded_end = align_up(data_end, 4).ok_or(LmError::BadWeights)?;
+            let padded_end = align_up(data_end, pad_align).ok_or(LmError::BadWeights)?;
             if padded_end > self.end {
                 return Err(LmError::BadWeights);
             }
@@ -672,7 +960,8 @@ impl<'a> WeightCursor<'a> {
         } else {
             let nbytes = count.checked_mul(4).ok_or(LmError::BadWeights)?;
             let data_end = offset.checked_add(nbytes).ok_or(LmError::BadWeights)?;
-            if data_end > self.end {
+            let padded_end = align_up(data_end, pad_align).ok_or(LmError::BadWeights)?;
+            if padded_end > self.end {
                 return Err(LmError::BadWeights);
             }
             for &chunk in self.buf[offset..data_end].as_chunks::<4>().0 {
@@ -681,7 +970,10 @@ impl<'a> WeightCursor<'a> {
                     return Err(LmError::BadWeights);
                 }
             }
-            self.pos = data_end;
+            if self.buf[data_end..padded_end].iter().any(|&b| b != 0) {
+                return Err(LmError::BadWeights);
+            }
+            self.pos = padded_end;
         }
         Ok(offset)
     }
@@ -694,30 +986,90 @@ fn parse_weights_section(
     header: &Header,
 ) -> Result<ModelWeights, LmError> {
     let v = header.vocab_size as usize;
-    let p = header.n_positions as usize;
     let c = header.n_embd as usize;
     let i_dim = header.n_inner as usize;
-    let c3 = c.checked_mul(3).ok_or(LmError::BadWeights)?;
-
+    let qk = header.quant_kind;
     let mut cur = WeightCursor::new(buf, start, end);
-    let wte = cur.read_q8_matrix(v, c)?;
+
+    if header.arch_kind == ARCH_LLAMA {
+        let head_dim = c / usize::from(header.n_head);
+        let kv_dim = usize::from(header.n_kv_head) * head_dim;
+        let align = 8usize;
+
+        let embed_tokens = cur.read_quant_matrix(v, c, qk, align)?;
+        let mut layers = Vec::with_capacity(header.n_layer as usize);
+        for _ in 0..header.n_layer {
+            let input_layernorm_weight = cur.read_f32_vec(c, align)?;
+            let q_proj = cur.read_quant_matrix(c, c, qk, align)?;
+            let k_proj = cur.read_quant_matrix(kv_dim, c, qk, align)?;
+            let v_proj = cur.read_quant_matrix(kv_dim, c, qk, align)?;
+            let o_proj = cur.read_quant_matrix(c, c, qk, align)?;
+            let post_attention_layernorm_weight = cur.read_f32_vec(c, align)?;
+            let gate_proj = cur.read_quant_matrix(i_dim, c, qk, align)?;
+            let up_proj = cur.read_quant_matrix(i_dim, c, qk, align)?;
+            let down_proj = cur.read_quant_matrix(c, i_dim, qk, align)?;
+            layers.push(LlamaLayerWeights {
+                input_layernorm_weight,
+                q_proj,
+                k_proj,
+                v_proj,
+                o_proj,
+                post_attention_layernorm_weight,
+                gate_proj,
+                up_proj,
+                down_proj,
+            });
+        }
+        let norm_weight = cur.read_f32_vec(c, align)?;
+        let lm_head = if header.untied_lm_head() {
+            Some(cur.read_quant_matrix(v, c, qk, align)?)
+        } else {
+            None
+        };
+
+        if cur.pos != end {
+            return Err(LmError::BadWeights);
+        }
+
+        return Ok(ModelWeights::Llama(LlamaWeights {
+            embed_tokens,
+            layers,
+            norm_weight,
+            lm_head,
+        }));
+    }
+
+    let p = header.n_positions as usize;
+    let c3 = c.checked_mul(3).ok_or(LmError::BadWeights)?;
+    let mat_align = if header.version >= FORMAT_VERSION_V2 {
+        8usize
+    } else {
+        4usize
+    };
+    let vec_align = if header.version >= FORMAT_VERSION_V2 {
+        8usize
+    } else {
+        1usize
+    };
+
+    let wte = cur.read_quant_matrix(v, c, qk, mat_align)?;
     let wpe_f16 = header.wpe_f16();
-    let wpe_offset = cur.read_wpe(p, c, wpe_f16)?;
+    let wpe_offset = cur.read_wpe(p, c, wpe_f16, mat_align)?;
 
     let mut layers = Vec::with_capacity(header.n_layer as usize);
     for _ in 0..header.n_layer {
-        let ln_1_weight = cur.read_f32_vec(c)?;
-        let ln_1_bias = cur.read_f32_vec(c)?;
-        let c_attn_weight = cur.read_q8_matrix(c3, c)?;
-        let c_attn_bias = cur.read_f32_vec(c3)?;
-        let c_proj_weight = cur.read_q8_matrix(c, c)?;
-        let c_proj_bias = cur.read_f32_vec(c)?;
-        let ln_2_weight = cur.read_f32_vec(c)?;
-        let ln_2_bias = cur.read_f32_vec(c)?;
-        let c_fc_weight = cur.read_q8_matrix(i_dim, c)?;
-        let c_fc_bias = cur.read_f32_vec(i_dim)?;
-        let mlp_proj_weight = cur.read_q8_matrix(c, i_dim)?;
-        let mlp_proj_bias = cur.read_f32_vec(c)?;
+        let ln_1_weight = cur.read_f32_vec(c, vec_align)?;
+        let ln_1_bias = cur.read_f32_vec(c, vec_align)?;
+        let c_attn_weight = cur.read_quant_matrix(c3, c, qk, mat_align)?;
+        let c_attn_bias = cur.read_f32_vec(c3, vec_align)?;
+        let c_proj_weight = cur.read_quant_matrix(c, c, qk, mat_align)?;
+        let c_proj_bias = cur.read_f32_vec(c, vec_align)?;
+        let ln_2_weight = cur.read_f32_vec(c, vec_align)?;
+        let ln_2_bias = cur.read_f32_vec(c, vec_align)?;
+        let c_fc_weight = cur.read_quant_matrix(i_dim, c, qk, mat_align)?;
+        let c_fc_bias = cur.read_f32_vec(i_dim, vec_align)?;
+        let mlp_proj_weight = cur.read_quant_matrix(c, i_dim, qk, mat_align)?;
+        let mlp_proj_bias = cur.read_f32_vec(c, vec_align)?;
         layers.push(LayerWeights {
             ln_1_weight,
             ln_1_bias,
@@ -734,21 +1086,21 @@ fn parse_weights_section(
         });
     }
 
-    let ln_f_weight = cur.read_f32_vec(c)?;
-    let ln_f_bias = cur.read_f32_vec(c)?;
+    let ln_f_weight = cur.read_f32_vec(c, vec_align)?;
+    let ln_f_bias = cur.read_f32_vec(c, vec_align)?;
 
     if cur.pos != end {
         return Err(LmError::BadWeights);
     }
 
-    Ok(ModelWeights {
+    Ok(ModelWeights::Gpt2(Gpt2Weights {
         wte,
         wpe_offset,
         wpe_f16,
         layers,
         ln_f_weight,
         ln_f_bias,
-    })
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -808,7 +1160,7 @@ fn push_f32_slice(out: &mut Vec<u8>, vals: &[f32]) {
     }
 }
 
-fn push_q8_matrix(out: &mut Vec<u8>, mat: &[f32], rows: usize, cols: usize) {
+fn push_q8_matrix(out: &mut Vec<u8>, mat: &[f32], rows: usize, cols: usize, pad_align: usize) {
     assert_eq!(mat.len(), rows * cols);
     let mut scales = Vec::with_capacity(rows);
     let mut qdata = Vec::with_capacity(rows * cols);
@@ -829,7 +1181,116 @@ fn push_q8_matrix(out: &mut Vec<u8>, mat: &[f32], rows: usize, cols: usize) {
     }
     push_f32_slice(out, &scales);
     out.extend_from_slice(&qdata);
-    push_pad(out, 4);
+    push_pad(out, pad_align);
+}
+
+/// Encodes a row-major `f32` matrix `[rows, cols]` (`cols % 32 == 0`) into
+/// block-32 symmetric Q6_0 format (26 bytes per 32-element block) with trailing
+/// `pad_align`-byte zero padding.
+pub(crate) fn push_q6_matrix(
+    out: &mut Vec<u8>,
+    mat: &[f32],
+    rows: usize,
+    cols: usize,
+    pad_align: usize,
+) {
+    assert_eq!(mat.len(), rows * cols);
+    assert!(cols > 0 && cols.is_multiple_of(Q6_BLOCK_ELEMS));
+    let n_blocks = cols / Q6_BLOCK_ELEMS;
+    for r in 0..rows {
+        let row = &mat[r * cols..(r + 1) * cols];
+        for b in 0..n_blocks {
+            let blk = &row[b * Q6_BLOCK_ELEMS..(b + 1) * Q6_BLOCK_ELEMS];
+            let max_abs = blk.iter().fold(0.0f32, |a, &x| a.max(x.abs()));
+            let scale_raw = if max_abs == 0.0 { 0.0 } else { max_abs / 31.0 };
+            let scale_f16 = f32_to_f16(scale_raw);
+            let scale = f16_to_f32(scale_f16);
+            out.extend_from_slice(&scale_f16.to_le_bytes());
+
+            let mut uvals = [32u8; Q6_BLOCK_ELEMS];
+            if scale > 0.0 {
+                let inv = 1.0 / scale;
+                for (dst, &x) in uvals.iter_mut().zip(blk.iter()) {
+                    let q = (x * inv).round().clamp(-31.0, 31.0) as i32;
+                    *dst = (q + 32) as u8;
+                }
+            }
+            for q in 0..8 {
+                let u0 = uvals[q * 4];
+                let u1 = uvals[q * 4 + 1];
+                let u2 = uvals[q * 4 + 2];
+                let u3 = uvals[q * 4 + 3];
+                let b0 = (u0 & 0x3F) | ((u1 & 0x03) << 6);
+                let b1 = ((u1 >> 2) & 0x0F) | ((u2 & 0x0F) << 4);
+                let b2 = ((u2 >> 4) & 0x03) | ((u3 & 0x3F) << 2);
+                out.push(b0);
+                out.push(b1);
+                out.push(b2);
+            }
+        }
+    }
+    push_pad(out, pad_align);
+}
+
+fn push_quant_matrix(
+    out: &mut Vec<u8>,
+    mat: &[f32],
+    rows: usize,
+    cols: usize,
+    quant_kind: u16,
+    pad_align: usize,
+) -> Result<(), LmError> {
+    match quant_kind {
+        QUANT_Q8_0 => {
+            push_q8_matrix(out, mat, rows, cols, pad_align);
+            Ok(())
+        }
+        QUANT_Q6_0 => {
+            if cols == 0 || !cols.is_multiple_of(Q6_BLOCK_ELEMS) {
+                return Err(LmError::BadWeights);
+            }
+            push_q6_matrix(out, mat, rows, cols, pad_align);
+            Ok(())
+        }
+        _ => Err(LmError::BadHeader),
+    }
+}
+
+fn build_tokenizer_section_bytes(
+    vocab_size: u32,
+    pieces: &[(String, u8, f32)],
+    charsmap: &[u8],
+) -> Result<Vec<u8>, LmError> {
+    let mut piece_pool = Vec::new();
+    let mut records = Vec::with_capacity(vocab_size as usize * PIECE_RECORD_BYTES);
+    for (text, ptype, score) in pieces {
+        let off = u32::try_from(piece_pool.len()).map_err(|_| LmError::BadTokenizer)?;
+        let len = u16::try_from(text.len()).map_err(|_| LmError::BadTokenizer)?;
+        piece_pool.extend_from_slice(text.as_bytes());
+        records.extend_from_slice(&off.to_le_bytes());
+        records.extend_from_slice(&len.to_le_bytes());
+        records.push(*ptype);
+        records.push(0);
+        records.extend_from_slice(&score.to_le_bytes());
+    }
+    let mut tok_sec = Vec::new();
+    tok_sec.extend_from_slice(&vocab_size.to_le_bytes());
+    tok_sec.extend_from_slice(
+        &u32::try_from(charsmap.len())
+            .map_err(|_| LmError::BadTokenizer)?
+            .to_le_bytes(),
+    );
+    tok_sec.extend_from_slice(
+        &u32::try_from(piece_pool.len())
+            .map_err(|_| LmError::BadTokenizer)?
+            .to_le_bytes(),
+    );
+    tok_sec.extend_from_slice(&0u32.to_le_bytes());
+    tok_sec.extend_from_slice(&records);
+    tok_sec.extend_from_slice(&piece_pool);
+    push_pad(&mut tok_sec, 4);
+    tok_sec.extend_from_slice(charsmap);
+    Ok(tok_sec)
 }
 
 /// Encodes a [`ModelSpec`] into a valid `.sohlm` v1 byte vector.
@@ -843,39 +1304,11 @@ pub fn encode_sohlm(spec: &ModelSpec<'_>) -> Result<Vec<u8>, LmError> {
     }
 
     // Build tokenizer section.
-    let mut piece_pool = Vec::new();
-    let mut records = Vec::with_capacity(v * PIECE_RECORD_BYTES);
-    for (text, ptype, score) in &spec.pieces {
-        let off = u32::try_from(piece_pool.len()).map_err(|_| LmError::BadTokenizer)?;
-        let len = u16::try_from(text.len()).map_err(|_| LmError::BadTokenizer)?;
-        piece_pool.extend_from_slice(text.as_bytes());
-        records.extend_from_slice(&off.to_le_bytes());
-        records.extend_from_slice(&len.to_le_bytes());
-        records.push(*ptype);
-        records.push(0);
-        records.extend_from_slice(&score.to_le_bytes());
-    }
-    let mut tok_sec = Vec::new();
-    tok_sec.extend_from_slice(&spec.vocab_size.to_le_bytes());
-    tok_sec.extend_from_slice(
-        &u32::try_from(spec.charsmap.len())
-            .map_err(|_| LmError::BadTokenizer)?
-            .to_le_bytes(),
-    );
-    tok_sec.extend_from_slice(
-        &u32::try_from(piece_pool.len())
-            .map_err(|_| LmError::BadTokenizer)?
-            .to_le_bytes(),
-    );
-    tok_sec.extend_from_slice(&0u32.to_le_bytes());
-    tok_sec.extend_from_slice(&records);
-    tok_sec.extend_from_slice(&piece_pool);
-    push_pad(&mut tok_sec, 4);
-    tok_sec.extend_from_slice(&spec.charsmap);
+    let tok_sec = build_tokenizer_section_bytes(spec.vocab_size, &spec.pieces, &spec.charsmap)?;
 
     // Build weights section.
     let mut w_sec = Vec::new();
-    push_q8_matrix(&mut w_sec, &spec.wte, v, c);
+    push_q8_matrix(&mut w_sec, &spec.wte, v, c, 4);
     assert_eq!(spec.wpe.len(), p * c);
     if spec.flags & FLAG_WPE_F16 != 0 {
         for &val in &spec.wpe {
@@ -888,15 +1321,15 @@ pub fn encode_sohlm(spec: &ModelSpec<'_>) -> Result<Vec<u8>, LmError> {
     for layer in &spec.layers {
         push_f32_slice(&mut w_sec, &layer.ln_1_weight);
         push_f32_slice(&mut w_sec, &layer.ln_1_bias);
-        push_q8_matrix(&mut w_sec, &layer.c_attn_weight, 3 * c, c);
+        push_q8_matrix(&mut w_sec, &layer.c_attn_weight, 3 * c, c, 4);
         push_f32_slice(&mut w_sec, &layer.c_attn_bias);
-        push_q8_matrix(&mut w_sec, &layer.c_proj_weight, c, c);
+        push_q8_matrix(&mut w_sec, &layer.c_proj_weight, c, c, 4);
         push_f32_slice(&mut w_sec, &layer.c_proj_bias);
         push_f32_slice(&mut w_sec, &layer.ln_2_weight);
         push_f32_slice(&mut w_sec, &layer.ln_2_bias);
-        push_q8_matrix(&mut w_sec, &layer.c_fc_weight, i_dim, c);
+        push_q8_matrix(&mut w_sec, &layer.c_fc_weight, i_dim, c, 4);
         push_f32_slice(&mut w_sec, &layer.c_fc_bias);
-        push_q8_matrix(&mut w_sec, &layer.mlp_proj_weight, c, i_dim);
+        push_q8_matrix(&mut w_sec, &layer.mlp_proj_weight, c, i_dim, 4);
         push_f32_slice(&mut w_sec, &layer.mlp_proj_bias);
     }
     push_f32_slice(&mut w_sec, &spec.ln_f_weight);
@@ -955,6 +1388,242 @@ pub fn encode_sohlm(spec: &ModelSpec<'_>) -> Result<Vec<u8>, LmError> {
     // Verify self-consistency.
     parse_file(&out)?;
     Ok(out)
+}
+
+/// Layer weights specification for [`LlamaModelSpec`].
+pub struct LlamaLayerSpec {
+    pub input_layernorm_weight: Vec<f32>,
+    pub q_proj: Vec<f32>,
+    pub k_proj: Vec<f32>,
+    pub v_proj: Vec<f32>,
+    pub o_proj: Vec<f32>,
+    pub post_attention_layernorm_weight: Vec<f32>,
+    pub gate_proj: Vec<f32>,
+    pub up_proj: Vec<f32>,
+    pub down_proj: Vec<f32>,
+}
+
+/// Input specification for [`encode_sohlm_v2`] (Llama architecture).
+pub struct LlamaModelSpec<'a> {
+    pub label: &'a str,
+    pub vocab_size: u32,
+    pub n_positions: u32,
+    pub n_embd: u32,
+    pub n_layer: u16,
+    pub n_head: u16,
+    pub n_kv_head: u16,
+    pub n_inner: u32,
+    pub quant_kind: u16,
+    pub flags: u16,
+    pub bos_id: u32,
+    pub unk_id: u32,
+    pub rope_theta: f32,
+    pub rms_norm_eps: f32,
+    pub score_scale: f32,
+    pub pieces: Vec<(String, u8, f32)>,
+    pub charsmap: Vec<u8>,
+    pub embed_tokens: Vec<f32>,
+    pub layers: Vec<LlamaLayerSpec>,
+    pub norm_weight: Vec<f32>,
+    /// Present iff `flags & FLAG_UNTIED_LM_HEAD != 0`.
+    pub lm_head: Option<Vec<f32>>,
+}
+
+/// Encodes a [`LlamaModelSpec`] into a valid `.sohlm` v2 byte vector.
+pub fn encode_sohlm_v2(spec: &LlamaModelSpec<'_>) -> Result<Vec<u8>, LmError> {
+    let v = spec.vocab_size as usize;
+    let c = spec.n_embd as usize;
+    let i_dim = spec.n_inner as usize;
+    if spec.pieces.len() != v
+        || spec.layers.len() != spec.n_layer as usize
+        || spec.n_head == 0
+        || !c.is_multiple_of(usize::from(spec.n_head))
+    {
+        return Err(LmError::BadHeader);
+    }
+    let head_dim = c / usize::from(spec.n_head);
+    let kv_dim = usize::from(spec.n_kv_head) * head_dim;
+    let untied = (spec.flags & FLAG_UNTIED_LM_HEAD) != 0;
+    if untied != spec.lm_head.is_some() {
+        return Err(LmError::BadHeader);
+    }
+
+    let tok_sec = build_tokenizer_section_bytes(spec.vocab_size, &spec.pieces, &spec.charsmap)?;
+
+    let mut w_sec = Vec::new();
+    push_quant_matrix(&mut w_sec, &spec.embed_tokens, v, c, spec.quant_kind, 8)?;
+    for layer in &spec.layers {
+        push_f32_slice(&mut w_sec, &layer.input_layernorm_weight);
+        push_pad(&mut w_sec, 8);
+        push_quant_matrix(&mut w_sec, &layer.q_proj, c, c, spec.quant_kind, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.k_proj, kv_dim, c, spec.quant_kind, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.v_proj, kv_dim, c, spec.quant_kind, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.o_proj, c, c, spec.quant_kind, 8)?;
+        push_f32_slice(&mut w_sec, &layer.post_attention_layernorm_weight);
+        push_pad(&mut w_sec, 8);
+        push_quant_matrix(&mut w_sec, &layer.gate_proj, i_dim, c, spec.quant_kind, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.up_proj, i_dim, c, spec.quant_kind, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.down_proj, c, i_dim, spec.quant_kind, 8)?;
+    }
+    push_f32_slice(&mut w_sec, &spec.norm_weight);
+    push_pad(&mut w_sec, 8);
+    if let Some(lm_head) = &spec.lm_head {
+        push_quant_matrix(&mut w_sec, lm_head, v, c, spec.quant_kind, 8)?;
+    }
+
+    let mut out = vec![0u8; FIRST_SECTION_MIN_OFFSET_V2];
+
+    push_pad(&mut out, SECTION_ALIGNMENT);
+    let lbl_off = out.len() as u64;
+    let lbl_len = spec.label.len() as u64;
+    out.extend_from_slice(spec.label.as_bytes());
+
+    push_pad(&mut out, SECTION_ALIGNMENT);
+    let tok_off = out.len() as u64;
+    let tok_len = tok_sec.len() as u64;
+    out.extend_from_slice(&tok_sec);
+
+    push_pad(&mut out, SECTION_ALIGNMENT);
+    let w_off = out.len() as u64;
+    let w_len = w_sec.len() as u64;
+    out.extend_from_slice(&w_sec);
+
+    let file_size = out.len() as u64;
+
+    out[at::MAGIC..at::MAGIC + 8].copy_from_slice(&MAGIC);
+    out[at::VERSION..at::VERSION + 4].copy_from_slice(&FORMAT_VERSION_V2.to_le_bytes());
+    out[at::HEADER_SIZE..at::HEADER_SIZE + 4]
+        .copy_from_slice(&(HEADER_SIZE_V2 as u32).to_le_bytes());
+    out[at::FILE_SIZE..at::FILE_SIZE + 8].copy_from_slice(&file_size.to_le_bytes());
+    out[at::VOCAB_SIZE..at::VOCAB_SIZE + 4].copy_from_slice(&spec.vocab_size.to_le_bytes());
+    out[at::N_POSITIONS..at::N_POSITIONS + 4].copy_from_slice(&spec.n_positions.to_le_bytes());
+    out[at::N_EMBD..at::N_EMBD + 4].copy_from_slice(&spec.n_embd.to_le_bytes());
+    out[at::N_LAYER..at::N_LAYER + 2].copy_from_slice(&spec.n_layer.to_le_bytes());
+    out[at::N_HEAD..at::N_HEAD + 2].copy_from_slice(&spec.n_head.to_le_bytes());
+    out[at::N_INNER..at::N_INNER + 4].copy_from_slice(&spec.n_inner.to_le_bytes());
+    out[at::QUANT_KIND..at::QUANT_KIND + 2].copy_from_slice(&spec.quant_kind.to_le_bytes());
+    out[at::FLAGS..at::FLAGS + 2].copy_from_slice(&spec.flags.to_le_bytes());
+    out[at::BOS_ID..at::BOS_ID + 4].copy_from_slice(&spec.bos_id.to_le_bytes());
+    out[at::UNK_ID..at::UNK_ID + 4].copy_from_slice(&spec.unk_id.to_le_bytes());
+    out[at::N_KV_HEAD..at::N_KV_HEAD + 2].copy_from_slice(&spec.n_kv_head.to_le_bytes());
+    out[at::ARCH_KIND..at::ARCH_KIND + 2].copy_from_slice(&ARCH_LLAMA.to_le_bytes());
+    out[at::ROPE_THETA..at::ROPE_THETA + 4].copy_from_slice(&spec.rope_theta.to_le_bytes());
+    out[at::RMS_NORM_EPS..at::RMS_NORM_EPS + 4].copy_from_slice(&spec.rms_norm_eps.to_le_bytes());
+    out[at::SCORE_SCALE..at::SCORE_SCALE + 4].copy_from_slice(&spec.score_scale.to_le_bytes());
+
+    let sec_desc = [(lbl_off, lbl_len), (tok_off, tok_len), (w_off, w_len)];
+    for (idx, (off, len)) in sec_desc.iter().enumerate() {
+        let base = SECTION_TABLE_OFFSET_V2 + idx * 16;
+        out[base..base + 8].copy_from_slice(&off.to_le_bytes());
+        out[base + 8..base + 16].copy_from_slice(&len.to_le_bytes());
+    }
+
+    let sum = checksum(&out[at::CHECKSUM_START..]);
+    out[at::CHECKSUM..at::CHECKSUM + 8].copy_from_slice(&sum.to_le_bytes());
+
+    parse_file(&out)?;
+    Ok(out)
+}
+
+/// Builds a tiny valid synthetic `.sohlm` v2 (Llama + byte-fallback Unigram)
+/// image for unit tests. Supports both `QUANT_Q8_0` and `QUANT_Q6_0`, GQA
+/// (`n_kv_head` dividing `n_head = 4`), untied `lm_head`, and custom `score_scale`.
+pub fn tiny_synthetic_llama_sohlm(
+    label: &str,
+    quant_kind: u16,
+    n_kv_head: u16,
+    untied_lm_head: bool,
+    score_scale: f32,
+) -> Vec<u8> {
+    let n_embd = 32u32;
+    let n_layer = 2u16;
+    let n_head = 4u16;
+    let n_inner = 64u32;
+    let n_positions = 32u32;
+    let c = n_embd as usize;
+    let i_dim = n_inner as usize;
+    let head_dim = c / usize::from(n_head);
+    let kv_dim = usize::from(n_kv_head) * head_dim;
+
+    let mut pieces: Vec<(String, u8, f32)> = Vec::with_capacity(266);
+    pieces.push(("<unk>".to_owned(), PIECE_TYPE_UNKNOWN, -127.5));
+    pieces.push(("<s>".to_owned(), PIECE_TYPE_CONTROL, -127.5));
+    pieces.push(("</s>".to_owned(), PIECE_TYPE_CONTROL, -127.5));
+    for b in 0u16..256 {
+        pieces.push((format!("<0x{b:02X}>"), PIECE_TYPE_BYTE, -127.5));
+    }
+    pieces.push(("▁".to_owned(), PIECE_TYPE_NORMAL, -1.0));
+    pieces.push(("あ".to_owned(), PIECE_TYPE_NORMAL, -1.5));
+    pieces.push(("い".to_owned(), PIECE_TYPE_NORMAL, -1.5));
+    pieces.push(("漢".to_owned(), PIECE_TYPE_NORMAL, -1.2));
+    pieces.push(("字".to_owned(), PIECE_TYPE_NORMAL, -1.2));
+    pieces.push(("漢字".to_owned(), PIECE_TYPE_NORMAL, -1.8));
+    pieces.push(("a".to_owned(), PIECE_TYPE_NORMAL, -2.0));
+    let vocab_size = pieces.len() as u32;
+    let v = vocab_size as usize;
+
+    let det_mat = |rows: usize, cols: usize, seed: usize| -> Vec<f32> {
+        let mut out = Vec::with_capacity(rows * cols);
+        for r in 0..rows {
+            for col in 0..cols {
+                let x = (((r * 31 + col * 17 + seed * 13) % 29) as f32 - 14.0) * 0.015;
+                out.push(x);
+            }
+        }
+        out
+    };
+
+    let embed_tokens = det_mat(v, c, 1);
+    let mut layers = Vec::with_capacity(n_layer as usize);
+    for l in 0..n_layer as usize {
+        layers.push(LlamaLayerSpec {
+            input_layernorm_weight: (0..c).map(|d| 0.9 + (d % 5) as f32 * 0.05).collect(),
+            q_proj: det_mat(c, c, 10 + l * 7),
+            k_proj: det_mat(kv_dim, c, 11 + l * 7),
+            v_proj: det_mat(kv_dim, c, 12 + l * 7),
+            o_proj: det_mat(c, c, 13 + l * 7),
+            post_attention_layernorm_weight: (0..c).map(|d| 0.95 + (d % 4) as f32 * 0.04).collect(),
+            gate_proj: det_mat(i_dim, c, 14 + l * 7),
+            up_proj: det_mat(i_dim, c, 15 + l * 7),
+            down_proj: det_mat(c, i_dim, 16 + l * 7),
+        });
+    }
+    let norm_weight = (0..c).map(|d| 1.0 + (d % 3) as f32 * 0.02).collect();
+    let lm_head = if untied_lm_head {
+        Some(det_mat(v, c, 99))
+    } else {
+        None
+    };
+
+    let mut flags = FLAG_ADD_DUMMY_PREFIX | FLAG_ESCAPE_WHITESPACES | FLAG_BYTE_FALLBACK;
+    if untied_lm_head {
+        flags |= FLAG_UNTIED_LM_HEAD;
+    }
+
+    encode_sohlm_v2(&LlamaModelSpec {
+        label,
+        vocab_size,
+        n_positions,
+        n_embd,
+        n_layer,
+        n_head,
+        n_kv_head,
+        n_inner,
+        quant_kind,
+        flags,
+        bos_id: 1,
+        unk_id: 0,
+        rope_theta: 10_000.0,
+        rms_norm_eps: 1e-5,
+        score_scale,
+        pieces,
+        charsmap: Vec::new(),
+        embed_tokens,
+        layers,
+        norm_weight,
+        lm_head,
+    })
+    .expect("synthetic v2 llama model must encode cleanly")
 }
 
 /// Builds a tiny valid synthetic `.sohlm` v1 image for unit and FFI tests.
@@ -1077,8 +1746,13 @@ mod tests {
 
         // Unsupported version
         let mut bad = bytes.clone();
+        bad[at::VERSION..at::VERSION + 4].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(parse_file(&bad).err(), Some(LmError::UnsupportedVersion(3)));
+
+        // Version 2 with v1 header_size (64) rejected as BadHeader
+        let mut bad = bytes.clone();
         bad[at::VERSION..at::VERSION + 4].copy_from_slice(&2u32.to_le_bytes());
-        assert_eq!(parse_file(&bad).err(), Some(LmError::UnsupportedVersion(2)));
+        assert_eq!(parse_file(&bad).err(), Some(LmError::BadHeader));
 
         // Bad checksum (flip a byte in weights)
         let mut bad = bytes.clone();
@@ -1093,5 +1767,66 @@ mod tests {
         let sum = checksum(&bad[at::CHECKSUM_START..]);
         bad[at::CHECKSUM..at::CHECKSUM + 8].copy_from_slice(&sum.to_le_bytes());
         assert_eq!(parse_file(&bad).err(), Some(LmError::BadLabel));
+    }
+
+    #[test]
+    fn v2_llama_header_and_weights_roundtrip_and_reject_invalid_fields() {
+        for &(qk, n_kv, untied, scale) in &[
+            (QUANT_Q8_0, 4u16, true, 1.19f32),
+            (QUANT_Q6_0, 4u16, true, 1.19f32),
+            (QUANT_Q6_0, 2u16, false, 1.0f32),
+        ] {
+            let bytes =
+                tiny_synthetic_llama_sohlm("synthetic-llama+000000000001", qk, n_kv, untied, scale);
+            let parsed = parse_file(&bytes).expect("valid v2 llama image");
+            assert_eq!(parsed.header.version, FORMAT_VERSION_V2);
+            assert_eq!(parsed.header.quant_kind, qk);
+            assert_eq!(parsed.header.n_kv_head, n_kv);
+            assert_eq!(parsed.header.arch_kind, ARCH_LLAMA);
+            assert_eq!(parsed.header.untied_lm_head(), untied);
+            assert!(parsed.header.byte_fallback());
+            assert!((parsed.header.score_scale - scale).abs() < 1e-6);
+            assert!((parsed.header.rope_theta - 10_000.0).abs() < 1e-6);
+            assert!((parsed.header.rms_norm_eps - 1e-5).abs() < 1e-9);
+            match &parsed.weights {
+                ModelWeights::Llama(w) => {
+                    assert_eq!(w.lm_head.is_some(), untied);
+                    assert_eq!(w.layers.len(), 2);
+                }
+                ModelWeights::Gpt2(_) => panic!("expected llama weights"),
+            }
+        }
+
+        let bytes = tiny_synthetic_llama_sohlm("v2-reject+0001", QUANT_Q6_0, 4, true, 1.19);
+        // Truncated inside v2 header tail (bytes 64..80) -> TooSmall
+        assert_eq!(parse_header(&bytes[..70]).err(), Some(LmError::TooSmall));
+
+        // Invalid n_kv_head (0 or non-divisor 3 of n_head=4)
+        for bad_kv in [0u16, 3u16, 8u16] {
+            let mut bad = bytes.clone();
+            bad[at::N_KV_HEAD..at::N_KV_HEAD + 2].copy_from_slice(&bad_kv.to_le_bytes());
+            assert_eq!(parse_header(&bad).err(), Some(LmError::BadHeader));
+        }
+        // Invalid arch_kind
+        let mut bad = bytes.clone();
+        bad[at::ARCH_KIND..at::ARCH_KIND + 2].copy_from_slice(&9u16.to_le_bytes());
+        assert_eq!(parse_header(&bad).err(), Some(LmError::BadHeader));
+
+        // Invalid rope_theta / rms_norm_eps / score_scale (0, negative, NaN, Inf)
+        for offset in [at::ROPE_THETA, at::RMS_NORM_EPS, at::SCORE_SCALE] {
+            for bad_val in [0.0f32, -1.0, f32::NAN, f32::INFINITY] {
+                let mut bad = bytes.clone();
+                bad[offset..offset + 4].copy_from_slice(&bad_val.to_le_bytes());
+                assert_eq!(parse_header(&bad).err(), Some(LmError::BadHeader));
+            }
+        }
+
+        // Invalid Q6_0 block f16 scale (NaN / negative) rejected as BadWeights
+        let mut bad = bytes.clone();
+        let w_off = u64_at(&bad, SECTION_TABLE_OFFSET_V2 + 32).unwrap() as usize;
+        bad[w_off..w_off + 2].copy_from_slice(&0xBC00u16.to_le_bytes()); // -1.0 in f16
+        let sum = checksum(&bad[at::CHECKSUM_START..]);
+        bad[at::CHECKSUM..at::CHECKSUM + 8].copy_from_slice(&sum.to_le_bytes());
+        assert_eq!(parse_file(&bad).err(), Some(LmError::BadWeights));
     }
 }

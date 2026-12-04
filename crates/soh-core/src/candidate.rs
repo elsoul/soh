@@ -319,6 +319,9 @@ pub trait SentenceReranker: Send + Sync {
     /// Returns one finite log-likelihood score per candidate surface (higher
     /// is more likely) within `budget_ms` milliseconds, or `None` to fall back
     /// immediately to the base ranking.
+    ///
+    /// Callers only inspect pairwise deltas `scores[i] - scores[j]`, so
+    /// implementations may omit constant shared-prefix log-probabilities.
     fn score_candidates(&self, surfaces: &[&str], budget_ms: u32) -> Option<Vec<f32>>;
 
     /// Like [`SentenceReranker::score_candidates`], conditioning scores on

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 0.1.0)"
+        description: "Release version without leading v (e.g. 0.2.0)"
         required: true
-        default: "0.1.0"
+        default: "0.2.0"
 
 permissions:
   contents: write
@@ -32,22 +32,105 @@ jobs:
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build dictionary & fetch verified Soh-LM v1
+      - name: Build dictionary & fetch verified Soh-LM v2
         run: |
           ./scripts/fetch-dictionary.sh
           ./scripts/build-dictionary.sh
           ./scripts/build-lm.sh --fetch
 
-      - name: Run Rust tests & build macOS .pkg
+      - name: Run Rust tests & build macOS .pkg and .dmg (with optional Developer ID signing & notarization)
+        env:
+          SOH_REL_VERSION: ${{ steps.ver.outputs.version }}
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGN_APP_IDENTITY: ${{ secrets.APPLE_SIGN_APP_IDENTITY }}
+          APPLE_SIGN_PKG_IDENTITY: ${{ secrets.APPLE_SIGN_PKG_IDENTITY }}
+          APPLE_ASC_KEY_P8_BASE64: ${{ secrets.APPLE_ASC_KEY_P8_BASE64 }}
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
         run: |
+          set -euo pipefail
           VECLIB_MAXIMUM_THREADS=1 cargo test --release --workspace -- --test-threads=1
-          ./macos/scripts/package-pkg.sh --version "${{ steps.ver.outputs.version }}"
 
-      - name: Upload macOS package artifact
+          PKG="target/packages/Soh-${SOH_REL_VERSION}-arm64.pkg"
+          DMG="target/packages/Soh-${SOH_REL_VERSION}-arm64.dmg"
+
+          if [ -n "${APPLE_CERT_P12_BASE64:-}" ] && [ -n "${APPLE_CERT_PASSWORD:-}" ] && \
+             [ -n "${APPLE_SIGN_APP_IDENTITY:-}" ] && [ -n "${APPLE_SIGN_PKG_IDENTITY:-}" ]; then
+            echo "== setting up ephemeral Apple Developer ID signing keychain"
+            KEYCHAIN_PATH="$RUNNER_TEMP/soh-signing.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+            P12_PATH="$RUNNER_TEMP/soh-signing.p12"
+            (umask 077 && printf '%s' "$APPLE_CERT_P12_BASE64" | base64 --decode > "$P12_PATH")
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$P12_PATH" -k "$KEYCHAIN_PATH" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild -T /usr/bin/pkgbuild
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            rm -f "$P12_PATH"
+
+            ./macos/scripts/package-pkg.sh \
+              --version "$SOH_REL_VERSION" \
+              --sign-app "$APPLE_SIGN_APP_IDENTITY" \
+              --sign-pkg "$APPLE_SIGN_PKG_IDENTITY"
+
+            notarize_enabled=0
+            if [ -n "${APPLE_ASC_KEY_P8_BASE64:-}" ] && [ -n "${APPLE_ASC_KEY_ID:-}" ] && [ -n "${APPLE_ASC_ISSUER_ID:-}" ]; then
+              notarize_enabled=1
+              P8_PATH="$RUNNER_TEMP/AuthKey.p8"
+              (umask 077 && printf '%s' "$APPLE_ASC_KEY_P8_BASE64" | base64 --decode > "$P8_PATH")
+
+              echo "== notarizing & stapling .pkg"
+              xcrun notarytool submit "$PKG" \
+                --key "$P8_PATH" \
+                --key-id "$APPLE_ASC_KEY_ID" \
+                --issuer "$APPLE_ASC_ISSUER_ID" \
+                --wait
+              xcrun stapler staple "$PKG"
+              xcrun stapler validate "$PKG"
+              spctl --assess --type install --verbose=2 "$PKG"
+              (cd target/packages && shasum -a 256 "$(basename "$PKG")" >"$(basename "$PKG").sha256")
+            fi
+
+            ./macos/scripts/package-dmg.sh \
+              --version "$SOH_REL_VERSION" \
+              --pkg "$PKG" \
+              --sign-app "$APPLE_SIGN_APP_IDENTITY"
+
+            if [ "$notarize_enabled" = 1 ]; then
+              echo "== notarizing & stapling .dmg"
+              xcrun notarytool submit "$DMG" \
+                --key "$P8_PATH" \
+                --key-id "$APPLE_ASC_KEY_ID" \
+                --issuer "$APPLE_ASC_ISSUER_ID" \
+                --wait
+              xcrun stapler staple "$DMG"
+              xcrun stapler validate "$DMG"
+              (cd target/packages && shasum -a 256 "$(basename "$DMG")" >"$(basename "$DMG").sha256")
+            fi
+          else
+            echo "== signing secrets not configured; building unsigned OSS .pkg and .dmg"
+            ./macos/scripts/package-pkg.sh --version "$SOH_REL_VERSION"
+            ./macos/scripts/package-dmg.sh --version "$SOH_REL_VERSION" --pkg "$PKG"
+          fi
+
+      - name: Clean up temporary Apple signing material
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/soh-signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/soh-signing.keychain-db" || true
+          fi
+          rm -f "$RUNNER_TEMP/soh-signing.p12" "$RUNNER_TEMP/AuthKey.p8"
+
+      - name: Upload macOS package artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-pkg
           path: |
+            target/packages/Soh-*-arm64.dmg
+            target/packages/Soh-*-arm64.dmg.sha256
             target/packages/Soh-*-arm64.pkg
             target/packages/Soh-*-arm64.pkg.sha256
 
@@ -62,7 +145,7 @@ jobs:
       - name: Install Ubuntu build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libibus-1.0-dev libglib2.0-dev libopenblas-dev libxml2-utils python3-pil
+          sudo apt-get install -y build-essential pkg-config libibus-1.0-dev libglib2.0-dev libxml2-utils python3-pil
 
       - name: Determine version
         id: ver
@@ -73,7 +156,7 @@ jobs:
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build dictionary & fetch verified Soh-LM v1
+      - name: Build dictionary & fetch verified Soh-LM v2
         run: |
           ./scripts/fetch-dictionary.sh
           ./scripts/build-dictionary.sh
@@ -81,10 +164,10 @@ jobs:
 
       - name: Build, verify, and package Ubuntu .deb
         run: |
-          OPENBLAS_NUM_THREADS=2 cargo test --release --workspace -- --test-threads=1
-          ./linux/scripts/build.sh --cblas
+          cargo test --release --workspace -- --test-threads=1
+          ./linux/scripts/build.sh --no-cblas
           ./linux/scripts/check.sh
-          OPENBLAS_NUM_THREADS=2 ./linux/scripts/test-host.sh --skip-core
+          ./linux/scripts/test-host.sh --skip-core
           ./linux/scripts/package-deb.sh --version "${{ steps.ver.outputs.version }}" --arch amd64
 
       - name: Upload Ubuntu package artifact

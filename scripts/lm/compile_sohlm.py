@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""Deterministic compiler from rinna/japanese-gpt2-xsmall safetensors + spiece.model
-into Soh's `.sohlm` v1 binary format (row-wise Q8_0 weights + F16 wpe + embedded
-SentencePiece Unigram tokenizer & Darts precompiled_charsmap).
+"""Deterministic compiler from HuggingFace GPT-2 (`.sohlm` v1) or Llama
+(`.sohlm` v2) checkpoints into Soh's binary `.sohlm` format.
+
+Supports:
+- `--arch gpt2` (default, `.sohlm` v1): row-wise Q8_0 + F16 wpe + SentencePiece
+  Unigram + Darts `precompiled_charsmap` (100% backward-compatible CLI).
+- `--arch llama` (`.sohlm` v2): Llama (RMSNorm, split-half RoPE, GQA, SwiGLU,
+  tied/untied `lm_head`) with `--quant {q8_0,q6_0}`, `--score-scale`, and
+  byte-fallback Unigram tokenizer from `tokenizer.json`.
 
 Optionally verifies 100% tokenization parity and Q8_0 vs PyTorch FP32 log-likelihood
 accuracy against the compiled Rust `soh-lm` binary (`--verify-with`).
@@ -10,33 +16,54 @@ accuracy against the compiled Rust `soh-lm` binary (`--verify-with`).
 import argparse
 import hashlib
 import json
+import math
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 import numpy as np
-from sentencepiece import sentencepiece_model_pb2 as sp_pb2
 
 MAGIC = b"SOHLM\x00\x00\x00"
-FORMAT_VERSION = 1
-HEADER_SIZE = 64
-SECTION_TABLE_OFFSET = 64
+FORMAT_VERSION_V1 = 1
+FORMAT_VERSION_V2 = 2
+HEADER_SIZE_V1 = 64
+HEADER_SIZE_V2 = 80
+SECTION_TABLE_OFFSET_V1 = 64
+SECTION_TABLE_OFFSET_V2 = 80
 SECTION_TABLE_BYTES = 48
-FIRST_SECTION_MIN_OFFSET = HEADER_SIZE + SECTION_TABLE_BYTES
+FIRST_SECTION_MIN_OFFSET_V1 = HEADER_SIZE_V1 + SECTION_TABLE_BYTES
+FIRST_SECTION_MIN_OFFSET_V2 = HEADER_SIZE_V2 + SECTION_TABLE_BYTES
 SECTION_ALIGNMENT = 8
+
 QUANT_Q8_0 = 1
+QUANT_Q6_0 = 2
+
+ARCH_GPT2 = 0
+ARCH_LLAMA = 1
 
 FLAG_DO_LOWER_CASE = 1 << 0
 FLAG_ADD_DUMMY_PREFIX = 1 << 1
 FLAG_REMOVE_EXTRA_WHITESPACES = 1 << 2
 FLAG_ESCAPE_WHITESPACES = 1 << 3
 FLAG_WPE_F16 = 1 << 4
+FLAG_BYTE_FALLBACK = 1 << 5
+FLAG_UNTIED_LM_HEAD = 1 << 6
 
-COMPILER_RULES = (
+PIECE_TYPE_NORMAL = 1
+PIECE_TYPE_UNKNOWN = 2
+PIECE_TYPE_CONTROL = 3
+PIECE_TYPE_BYTE = 6
+
+COMPILER_RULES_V1 = (
     "sohlm v1 rules 1: gpt2 Q8_0 row-wise symmetric [-127,127], "
     "wpe f16, ln/bias f32, spiece unigram + precompiled_charsmap"
+)
+COMPILER_RULES_V2 = (
+    "sohlm v2 rules 1: llama rmsnorm+rope+gqa+swiglu, "
+    "q8_0/q6_0 8-byte aligned, unigram byte_fallback, score_scale"
 )
 
 
@@ -82,10 +109,16 @@ def load_safetensors_numpy(path: Path) -> Dict[str, np.ndarray]:
     for k, meta in hdr.items():
         if k == "__metadata__":
             continue
-        dt = dtype_map.get(meta["dtype"])
+        dt_name = meta["dtype"]
+        a, b = meta["data_offsets"]
+        if dt_name == "BF16":
+            raw_u16 = np.frombuffer(raw, dtype="<u2", count=(b - a) // 2, offset=data_start + a)
+            arr = (raw_u16.astype(np.uint32) << 16).view(np.float32)
+            out[k] = arr.reshape(meta["shape"])
+            continue
+        dt = dtype_map.get(dt_name)
         if dt is None:
             continue
-        a, b = meta["data_offsets"]
         arr = np.frombuffer(raw, dtype=dt, count=(b - a) // np.dtype(dt).itemsize, offset=data_start + a)
         out[k] = arr.reshape(meta["shape"])
     return out
@@ -97,14 +130,16 @@ def pad_to(buf: bytearray, align: int) -> None:
         buf.extend(b"\x00" * (align - rem))
 
 
-def append_f32(buf: bytearray, arr: np.ndarray) -> None:
+def append_f32(buf: bytearray, arr: np.ndarray, pad_align: int = 1) -> None:
     a = np.ascontiguousarray(arr, dtype="<f4")
     if not np.all(np.isfinite(a)):
         raise ValueError("non-finite f32 weight encountered")
     buf.extend(a.tobytes())
+    if pad_align > 1:
+        pad_to(buf, pad_align)
 
 
-def append_q8_matrix(buf: bytearray, mat: np.ndarray) -> None:
+def append_q8_matrix(buf: bytearray, mat: np.ndarray, pad_align: int = 4) -> None:
     if mat.ndim != 2:
         raise ValueError(f"expected 2D matrix, got shape {mat.shape}")
     a = np.ascontiguousarray(mat, dtype=np.float32)
@@ -118,10 +153,62 @@ def append_q8_matrix(buf: bytearray, mat: np.ndarray) -> None:
     q = np.where(scales[:, None] == 0.0, np.int8(0), q)
     buf.extend(scales.tobytes())
     buf.extend(np.ascontiguousarray(q).tobytes())
-    pad_to(buf, 4)
+    pad_to(buf, pad_align)
+
+
+def append_q6_matrix(buf: bytearray, mat: np.ndarray, pad_align: int = 8) -> None:
+    """Vectorized block-32 symmetric Q6_0 ([-31, 31], f16 scale, 26 B/block) encoder."""
+    if mat.ndim != 2:
+        raise ValueError(f"expected 2D matrix, got shape {mat.shape}")
+    rows, cols = mat.shape
+    if cols == 0 or cols % 32 != 0:
+        raise ValueError(f"Q6_0 requires cols > 0 and cols % 32 == 0, got {cols}")
+    a = np.ascontiguousarray(mat, dtype=np.float32)
+    if not np.all(np.isfinite(a)):
+        raise ValueError("non-finite weight in Q6_0 matrix")
+    n_blocks = cols // 32
+    wb = a.reshape(rows, n_blocks, 32)
+    max_abs = np.max(np.abs(wb), axis=2)
+    scales_f16 = (max_abs / 31.0).astype("<f2")
+    scales_f32 = scales_f16.astype(np.float32)
+    if not np.all(np.isfinite(scales_f32)) or np.any(scales_f32 < 0.0):
+        raise ValueError("invalid f16 scale in Q6_0 matrix")
+    safe_scales = np.where(scales_f32 == 0.0, 1.0, scales_f32)
+    q = np.rint(wb / safe_scales[:, :, None])
+    q = np.clip(q, -31.0, 31.0).astype(np.int16)
+    q = np.where(scales_f32[:, :, None] == 0.0, np.int16(0), q)
+    u = (q + 32).astype(np.uint8).reshape(rows, n_blocks, 8, 4)
+    u0 = u[:, :, :, 0]
+    u1 = u[:, :, :, 1]
+    u2 = u[:, :, :, 2]
+    u3 = u[:, :, :, 3]
+    b0 = (u0 & 0x3F) | ((u1 & 0x03) << 6)
+    b1 = ((u1 >> 2) & 0x0F) | ((u2 & 0x0F) << 4)
+    b2 = ((u2 >> 4) & 0x03) | ((u3 & 0x3F) << 2)
+    packed = np.stack((b0, b1, b2), axis=-1).reshape(rows, n_blocks, 24)
+    out_blocks = np.empty((rows, n_blocks, 26), dtype=np.uint8)
+    out_blocks[:, :, 0:2] = scales_f16.view(np.uint8).reshape(rows, n_blocks, 2)
+    out_blocks[:, :, 2:26] = packed
+    buf.extend(out_blocks.tobytes())
+    pad_to(buf, pad_align)
+
+
+def append_quant_matrix(
+    buf: bytearray, mat: np.ndarray, quant_kind: int, expected_shape: Tuple[int, int], pad_align: int
+) -> None:
+    if tuple(mat.shape) != expected_shape:
+        raise ValueError(f"weight shape {tuple(mat.shape)} != expected {expected_shape}")
+    if quant_kind == QUANT_Q8_0:
+        append_q8_matrix(buf, mat, pad_align=pad_align)
+    elif quant_kind == QUANT_Q6_0:
+        append_q6_matrix(buf, mat, pad_align=pad_align)
+    else:
+        raise ValueError(f"unsupported quant_kind: {quant_kind}")
 
 
 def build_tokenizer_section(sp_model_path: Path, vocab_size: int) -> Tuple[bytes, int, int, int]:
+    from sentencepiece import sentencepiece_model_pb2 as sp_pb2
+
     mp = sp_pb2.ModelProto()
     mp.ParseFromString(sp_model_path.read_bytes())
     if len(mp.pieces) != vocab_size:
@@ -190,7 +277,7 @@ def compile_sohlm(source_dir: Path, output_path: Path, label_prefix: str) -> str
     ]:
         h = sha256_file(fpath)
         label_hasher.update(f"{h}  {fname}\n".encode("utf-8"))
-    label_hasher.update(COMPILER_RULES.encode("utf-8"))
+    label_hasher.update(COMPILER_RULES_V1.encode("utf-8"))
     label = f"{label_prefix}+{label_hasher.hexdigest()[:12]}"
     label_bytes = label.encode("ascii")
     if not (1 <= len(label_bytes) <= 128):
@@ -235,7 +322,7 @@ def compile_sohlm(source_dir: Path, output_path: Path, label_prefix: str) -> str
     append_f32(w_sec, sd["transformer.ln_f.weight"])
     append_f32(w_sec, sd["transformer.ln_f.bias"])
 
-    out = bytearray(FIRST_SECTION_MIN_OFFSET)
+    out = bytearray(FIRST_SECTION_MIN_OFFSET_V1)
 
     pad_to(out, SECTION_ALIGNMENT)
     lbl_off = len(out)
@@ -257,8 +344,8 @@ def compile_sohlm(source_dir: Path, output_path: Path, label_prefix: str) -> str
         out,
         0,
         MAGIC,
-        FORMAT_VERSION,
-        HEADER_SIZE,
+        FORMAT_VERSION_V1,
+        HEADER_SIZE_V1,
         file_size,
         0,
         vocab_size,
@@ -277,7 +364,246 @@ def compile_sohlm(source_dir: Path, output_path: Path, label_prefix: str) -> str
     struct.pack_into(
         "<QQQQQQ",
         out,
-        SECTION_TABLE_OFFSET,
+        SECTION_TABLE_OFFSET_V1,
+        lbl_off,
+        len(label_bytes),
+        tok_off,
+        len(tok_sec),
+        w_off,
+        len(w_sec),
+    )
+
+    csum = checksum64(bytes(out[32:]))
+    struct.pack_into("<Q", out, 24, csum)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(out)
+    return label
+
+
+def _parse_hex_byte_piece(piece: str) -> int | None:
+    if len(piece) == 6 and piece.startswith("<0x") and piece.endswith(">"):
+        try:
+            return int(piece[3:5], 16)
+        except ValueError:
+            return None
+    return None
+
+
+def build_hf_unigram_tokenizer_section(
+    tok_json_path: Path, vocab_size: int
+) -> Tuple[bytes, int, int]:
+    """Builds a `.sohlm` v2 tokenizer section from a HuggingFace `tokenizer.json`
+    (Unigram with optional `byte_fallback`). Returns `(section_bytes, flags, unk_id)`."""
+    tj = json.loads(tok_json_path.read_text(encoding="utf-8"))
+    model = tj.get("model") or {}
+    if model.get("type") != "Unigram":
+        raise ValueError(f"expected Unigram tokenizer.json, got {model.get('type')!r}")
+    vocab = model["vocab"]
+    if len(vocab) != vocab_size:
+        raise ValueError(f"tokenizer.json vocab {len(vocab)} != config vocab_size {vocab_size}")
+    unk_id = int(model["unk_id"])
+    byte_fallback = bool(model.get("byte_fallback", False))
+
+    added_by_id = {int(a["id"]): a for a in tj.get("added_tokens", [])}
+
+    # Validate normalizer and map to `.sohlm` flags.
+    flags = 0
+    if byte_fallback:
+        flags |= FLAG_BYTE_FALLBACK
+    norm = tj.get("normalizer")
+    if norm is not None:
+        if norm.get("type") == "Sequence":
+            norms = norm.get("normalizers", [])
+            for step in norms:
+                if step.get("type") != "Replace":
+                    raise ValueError(f"unsupported normalizer step in tokenizer.json: {step!r}")
+                pat = step.get("pattern") or {}
+                regex = pat.get("Regex")
+                content = step.get("content")
+                if regex in ("(?<!\\n)^", "^") and content == "▁":
+                    flags |= FLAG_ADD_DUMMY_PREFIX
+                elif regex == " " and content == "▁":
+                    flags |= FLAG_ESCAPE_WHITESPACES
+                else:
+                    raise ValueError(f"unsupported Replace normalizer step: {step!r}")
+        else:
+            raise ValueError(f"unsupported normalizer in tokenizer.json: {norm!r}")
+
+    if tj.get("pre_tokenizer") is not None:
+        raise ValueError(f"unsupported pre_tokenizer in tokenizer.json: {tj.get('pre_tokenizer')!r}")
+
+    pool = bytearray()
+    records = bytearray()
+    seen_bytes = set()
+    for idx, (piece, score) in enumerate(vocab):
+        raw_piece = piece.encode("utf-8")
+        if len(raw_piece) > 0xFFFF:
+            raise ValueError(f"piece too long: {len(raw_piece)}")
+        if idx == unk_id:
+            ptype = PIECE_TYPE_UNKNOWN
+        elif idx in added_by_id:
+            ptype = PIECE_TYPE_CONTROL
+        elif byte_fallback and (bval := _parse_hex_byte_piece(piece)) is not None:
+            ptype = PIECE_TYPE_BYTE
+            seen_bytes.add(bval)
+        else:
+            ptype = PIECE_TYPE_NORMAL
+        off = len(pool)
+        pool.extend(raw_piece)
+        records.extend(struct.pack("<IHBBf", off, len(raw_piece), ptype, 0, float(score)))
+
+    if byte_fallback and len(seen_bytes) != 256:
+        raise ValueError(f"byte_fallback requires 256 byte tokens, found {len(seen_bytes)}")
+
+    sec = bytearray()
+    sec.extend(struct.pack("<IIII", vocab_size, 0, len(pool), 0))
+    sec.extend(records)
+    sec.extend(pool)
+    pad_to(sec, 4)
+    return bytes(sec), flags, unk_id
+
+
+def compile_sohlm_llama(
+    source_dir: Path,
+    output_path: Path,
+    label_prefix: str,
+    quant: str,
+    score_scale: float,
+) -> str:
+    cfg_path = source_dir / "config.json"
+    tok_path = source_dir / "tokenizer.json"
+    st_path = source_dir / "model.safetensors"
+
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    if cfg.get("model_type") != "llama":
+        raise ValueError(f"unsupported model_type for --arch llama: {cfg.get('model_type')!r}")
+    if cfg.get("hidden_act", "silu") != "silu":
+        raise ValueError(f"unsupported hidden_act: {cfg.get('hidden_act')!r}")
+    if cfg.get("attention_bias", False) or cfg.get("mlp_bias", False):
+        raise ValueError("Llama models with attention_bias or mlp_bias are not supported")
+    if not (math.isfinite(score_scale) and score_scale > 0.0):
+        raise ValueError(f"score_scale must be finite and > 0, got {score_scale}")
+
+    quant_kind = {"q8_0": QUANT_Q8_0, "q6_0": QUANT_Q6_0}[quant]
+
+    vocab_size = int(cfg["vocab_size"])
+    n_positions = int(cfg["max_position_embeddings"])
+    n_embd = int(cfg["hidden_size"])
+    n_layer = int(cfg["num_hidden_layers"])
+    n_head = int(cfg["num_attention_heads"])
+    n_kv_head = int(cfg.get("num_key_value_heads") or n_head)
+    n_inner = int(cfg["intermediate_size"])
+    head_dim = int(cfg.get("head_dim") or (n_embd // n_head))
+    if head_dim * n_head != n_embd:
+        raise ValueError(f"head_dim ({head_dim}) * n_head ({n_head}) != n_embd ({n_embd})")
+    kv_dim = n_kv_head * head_dim
+
+    rope_theta = float(
+        cfg.get("rope_theta")
+        or (cfg.get("rope_parameters") or {}).get("rope_theta")
+        or 10000.0
+    )
+    rms_norm_eps = float(cfg.get("rms_norm_eps", 1e-5))
+    bos_id = int(cfg.get("bos_token_id", 1))
+    tie_word_embeddings = bool(cfg.get("tie_word_embeddings", False))
+
+    # Deterministic content-addressed label suffix.
+    label_hasher = hashlib.sha256()
+    for fname, fpath in [
+        ("config.json", cfg_path),
+        ("tokenizer.json", tok_path),
+        ("model.safetensors", st_path),
+    ]:
+        h = sha256_file(fpath)
+        label_hasher.update(f"{h}  {fname}\n".encode("utf-8"))
+    label_hasher.update(f"quant={quant} score_scale={score_scale:.8g}\n".encode("utf-8"))
+    label_hasher.update(COMPILER_RULES_V2.encode("utf-8"))
+    label = f"{label_prefix}+{label_hasher.hexdigest()[:12]}"
+    label_bytes = label.encode("ascii")
+    if not (1 <= len(label_bytes) <= 128) or any(not (0x20 <= b <= 0x7E) for b in label_bytes):
+        raise ValueError(f"invalid ASCII label: {label!r}")
+
+    tok_sec, flags, unk_id = build_hf_unigram_tokenizer_section(tok_path, vocab_size)
+
+    sd = load_safetensors_numpy(st_path)
+    untied = not tie_word_embeddings
+    if untied:
+        if "lm_head.weight" not in sd:
+            raise ValueError("tie_word_embeddings=False but lm_head.weight missing from safetensors")
+        flags |= FLAG_UNTIED_LM_HEAD
+
+    def append_norm(name: str) -> None:
+        t = sd[name]
+        if tuple(t.shape) != (n_embd,):
+            raise ValueError(f"{name}: expected shape {(n_embd,)}, got {tuple(t.shape)}")
+        append_f32(w_sec, t, pad_align=8)
+
+    w_sec = bytearray()
+    append_quant_matrix(w_sec, sd["model.embed_tokens.weight"], quant_kind, (vocab_size, n_embd), 8)
+    for i in range(n_layer):
+        p = f"model.layers.{i}."
+        append_norm(p + "input_layernorm.weight")
+        append_quant_matrix(w_sec, sd[p + "self_attn.q_proj.weight"], quant_kind, (n_embd, n_embd), 8)
+        append_quant_matrix(w_sec, sd[p + "self_attn.k_proj.weight"], quant_kind, (kv_dim, n_embd), 8)
+        append_quant_matrix(w_sec, sd[p + "self_attn.v_proj.weight"], quant_kind, (kv_dim, n_embd), 8)
+        append_quant_matrix(w_sec, sd[p + "self_attn.o_proj.weight"], quant_kind, (n_embd, n_embd), 8)
+        append_norm(p + "post_attention_layernorm.weight")
+        append_quant_matrix(w_sec, sd[p + "mlp.gate_proj.weight"], quant_kind, (n_inner, n_embd), 8)
+        append_quant_matrix(w_sec, sd[p + "mlp.up_proj.weight"], quant_kind, (n_inner, n_embd), 8)
+        append_quant_matrix(w_sec, sd[p + "mlp.down_proj.weight"], quant_kind, (n_embd, n_inner), 8)
+    append_norm("model.norm.weight")
+    if untied:
+        append_quant_matrix(w_sec, sd["lm_head.weight"], quant_kind, (vocab_size, n_embd), 8)
+
+    out = bytearray(FIRST_SECTION_MIN_OFFSET_V2)
+
+    pad_to(out, SECTION_ALIGNMENT)
+    lbl_off = len(out)
+    out.extend(label_bytes)
+
+    pad_to(out, SECTION_ALIGNMENT)
+    tok_off = len(out)
+    out.extend(tok_sec)
+
+    pad_to(out, SECTION_ALIGNMENT)
+    w_off = len(out)
+    out.extend(w_sec)
+
+    file_size = len(out)
+
+    # Fill 80-byte v2 header (bytes 24..32 checksum filled below).
+    struct.pack_into(
+        "<8sIIQQIIIHHIHHIIHHfff",
+        out,
+        0,
+        MAGIC,
+        FORMAT_VERSION_V2,
+        HEADER_SIZE_V2,
+        file_size,
+        0,
+        vocab_size,
+        n_positions,
+        n_embd,
+        n_layer,
+        n_head,
+        n_inner,
+        quant_kind,
+        flags,
+        bos_id,
+        unk_id,
+        n_kv_head,
+        ARCH_LLAMA,
+        rope_theta,
+        rms_norm_eps,
+        float(score_scale),
+    )
+
+    # Section table at 80..128
+    struct.pack_into(
+        "<QQQQQQ",
+        out,
+        SECTION_TABLE_OFFSET_V2,
         lbl_off,
         len(label_bytes),
         tok_off,
@@ -392,23 +718,42 @@ def verify_against_pytorch(source_dir: Path, sohlm_path: Path, bench_bin: Path) 
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Compile rinna GPT-2 into .sohlm v1")
-    ap.add_argument("--source", type=Path, required=True)
-    ap.add_argument("--output", type=Path, required=True)
+    ap = argparse.ArgumentParser(description="Compile GPT-2 (.sohlm v1) or Llama (.sohlm v2)")
+    ap.add_argument("--arch", choices=("gpt2", "llama"), default="gpt2")
+    ap.add_argument("--quant", choices=("q8_0", "q6_0"), default="q8_0")
+    ap.add_argument("--score-scale", type=float, default=1.0)
+    ap.add_argument("--source", "--model-dir", dest="source", type=Path, required=True)
+    ap.add_argument("--output", "--out", dest="output", type=Path, required=True)
     ap.add_argument("--label", type=str, required=True)
     ap.add_argument("--verify-with", type=Path, default=None)
     args = ap.parse_args()
 
-    label = compile_sohlm(args.source, args.output, args.label)
+    t0 = time.perf_counter()
+    if args.arch == "gpt2":
+        if args.quant != "q8_0":
+            raise SystemExit("--arch gpt2 (.sohlm v1) only supports --quant q8_0")
+        if args.score_scale != 1.0:
+            raise SystemExit("--arch gpt2 (.sohlm v1) requires --score-scale 1.0")
+        label = compile_sohlm(args.source, args.output, args.label)
+    else:
+        label = compile_sohlm_llama(
+            args.source, args.output, args.label, args.quant, args.score_scale
+        )
+    elapsed = time.perf_counter() - t0
     size = args.output.stat().st_size
     sha = sha256_file(args.output)
     print(f"compiled: {args.output}")
+    print(f"arch: {args.arch}, quant: {args.quant}, score_scale: {args.score_scale}")
     print(f"label: {label}")
     print(f"bytes: {size}")
     print(f"sha256: {sha}")
+    print(f"compile_s: {elapsed:.2f}")
 
     if args.verify_with is not None:
-        verify_against_pytorch(args.source, args.output, args.verify_with)
+        if args.arch == "gpt2":
+            verify_against_pytorch(args.source, args.output, args.verify_with)
+        else:
+            raise SystemExit("--verify-with is only implemented for --arch gpt2")
 
 
 if __name__ == "__main__":

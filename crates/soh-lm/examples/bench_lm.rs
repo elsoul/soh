@@ -33,10 +33,12 @@ fn run() -> Result<(), String> {
     let mut cases_dir: Option<PathBuf> = None;
     let mut mode_info = false;
     let mut mode_verify_stdin = false;
+    let mut mode_tokenize_jsonl = false;
+    let mut mode_score_jsonl = false;
     let mut mode_bench_k8 = false;
     let mut mode_eval = false;
     let mut rounds: usize = 50;
-    let mut budget_ms: u32 = 60;
+    let mut budget_ms: u32 = soh_core::limits::LM_RERANK_BUDGET_MS;
 
     let mut i = 1;
     while i < args.len() {
@@ -59,6 +61,8 @@ fn run() -> Result<(), String> {
             }
             "--info" => mode_info = true,
             "--verify-stdin" => mode_verify_stdin = true,
+            "--tokenize-jsonl" => mode_tokenize_jsonl = true,
+            "--score-jsonl" => mode_score_jsonl = true,
             "--bench-k8" => mode_bench_k8 = true,
             "--eval" => mode_eval = true,
             "--rounds" => {
@@ -89,31 +93,52 @@ fn run() -> Result<(), String> {
     );
     let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    if mode_info || (!mode_verify_stdin && !mode_bench_k8 && !mode_eval) {
+    if mode_info
+        || (!mode_verify_stdin
+            && !mode_tokenize_jsonl
+            && !mode_score_jsonl
+            && !mode_bench_k8
+            && !mode_eval)
+    {
         let info = lm.info();
         println!("label: {}", lm.label());
         println!("load_ms: {load_ms:.2}");
         println!(
-            "version: {}, bytes: {}, vocab: {}, n_positions: {}, n_embd: {}, n_layer: {}, n_head: {}, n_inner: {}, quant: {}, bos: {}, unk: {}, lower: {}, dummy_prefix: {}, wpe_f16: {}",
+            "version: {}, arch: {}, bytes: {}, vocab: {}, n_positions: {}, n_embd: {}, n_layer: {}, n_head: {}, n_kv_head: {}, n_inner: {}, quant: {}, bos: {}, unk: {}, rope_theta: {}, rms_norm_eps: {}, score_scale: {}, lower: {}, dummy_prefix: {}, wpe_f16: {}, byte_fallback: {}, untied_lm_head: {}",
             info.version,
+            info.arch_kind,
             info.file_size,
             info.vocab_size,
             info.n_positions,
             info.n_embd,
             info.n_layer,
             info.n_head,
+            info.n_kv_head,
             info.n_inner,
             info.quant_kind,
             info.bos_id,
             info.unk_id,
+            info.rope_theta,
+            info.rms_norm_eps,
+            info.score_scale,
             info.do_lower_case,
             info.add_dummy_prefix,
-            info.wpe_f16
+            info.wpe_f16,
+            info.byte_fallback,
+            info.untied_lm_head
         );
     }
 
     if mode_verify_stdin {
         run_verify_stdin(&lm)?;
+    }
+
+    if mode_tokenize_jsonl {
+        run_tokenize_jsonl(&lm)?;
+    }
+
+    if mode_score_jsonl {
+        run_score_jsonl(&lm)?;
     }
 
     if mode_bench_k8 {
@@ -162,6 +187,76 @@ fn run_verify_stdin(lm: &SohLm) -> Result<(), String> {
         let ids = lm.tokenize(text, false);
         let ids_str: Vec<String> = ids.iter().map(u32::to_string).collect();
         writeln!(stdout, "{}\t{score:.6}", ids_str.join(",")).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Reads JSON-encoded strings (one per line) from stdin and prints
+/// `{"ids": [...], "ids_bos": [...]}` per line, safely supporting embedded
+/// newlines and control characters for exact tokenizer parity tests.
+fn run_tokenize_jsonl(lm: &SohLm) -> Result<(), String> {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let val = Json::parse(trimmed)?;
+        let text = val
+            .as_str()
+            .ok_or_else(|| "expected JSON string line".to_owned())?;
+        let ids = lm.tokenize(text, false);
+        let ids_bos = lm.tokenize(text, true);
+        let fmt_ids =
+            |xs: &[u32]| -> String { xs.iter().map(u32::to_string).collect::<Vec<_>>().join(",") };
+        writeln!(
+            stdout,
+            "{{\"ids\":[{}],\"ids_bos\":[{}]}}",
+            fmt_ids(&ids),
+            fmt_ids(&ids_bos)
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Reads JSON-lines `{"left_context": "...", "surfaces": [...]}` from stdin
+/// and outputs `{"scores": [...]}` using unbounded budget for exact numerical
+/// log-likelihood parity checks against PyTorch.
+fn run_score_jsonl(lm: &SohLm) -> Result<(), String> {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let doc = Json::parse(trimmed)?;
+        let left_ctx = doc.get("left_context").and_then(Json::as_str).unwrap_or("");
+        let arr = doc
+            .get("surfaces")
+            .and_then(Json::as_arr)
+            .ok_or_else(|| "missing surfaces array".to_owned())?;
+        let surfaces: Vec<String> = arr
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "surface must be string".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let refs: Vec<&str> = surfaces.iter().map(String::as_str).collect();
+        let scores = if left_ctx.is_empty() {
+            lm.score_candidates_unbounded(&refs)
+        } else {
+            lm.score_candidates_with_context(left_ctx, &refs, 60_000)
+        }
+        .ok_or_else(|| "scoring returned None".to_owned())?;
+        let scores_s: Vec<String> = scores.iter().map(|s| format!("{s:.7}")).collect();
+        writeln!(stdout, "{{\"scores\":[{}]}}", scores_s.join(",")).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -247,10 +342,11 @@ fn run_bench_k8(
         ]
     };
 
-    // Warmup
+    // Warmup (exercises the same SentenceReranker shared-prefix lm_head path
+    // used during live Space conversions).
     for batch in batches.iter().take(4) {
         let refs: Vec<&str> = batch.iter().map(String::as_str).collect();
-        let _ = lm.score_candidates(&refs, budget_ms.max(1000));
+        let _ = <SohLm as SentenceReranker>::score_candidates(lm, &refs, budget_ms.max(1000));
     }
 
     let mut samples_ms = Vec::with_capacity(rounds * batches.len());
@@ -259,7 +355,7 @@ fn run_bench_k8(
         for batch in &batches {
             let refs: Vec<&str> = batch.iter().map(String::as_str).collect();
             let t = Instant::now();
-            let res = lm.score_candidates(&refs, budget_ms);
+            let res = <SohLm as SentenceReranker>::score_candidates(lm, &refs, budget_ms);
             let elapsed = t.elapsed().as_secs_f64() * 1000.0;
             if res.is_none() {
                 timeouts += 1;
@@ -309,7 +405,7 @@ impl SentenceReranker for TimedLm {
             self.budget_override
         };
         let t = Instant::now();
-        let res = self.inner.score_candidates(surfaces, eff_budget);
+        let res = self.inner.score_candidates_relative(surfaces, eff_budget);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         if res.is_none() {
             self.timeouts.fetch_add(1, Ordering::Relaxed);

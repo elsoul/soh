@@ -72,7 +72,7 @@ Soh の変換コア（Rust）。型と関数の正本は [`include/soh_core.h`](
 | `MAX_CONTEXT_TERMS` / `MAX_EPHEMERAL_ENTRIES` | 128 / 32 | 作業文脈から抽出する内容語（および活用語幹）と一時語彙の上限（同一スナップショット内で重複排除） |
 | `MAX_ADAPTATION_ENTRIES` | 64 | セッション内メモリ限定の明示選択短期適応 LRU 上限（契約 4.10） |
 | `CONTEXT_PLAN_PATHS` | 30 | 作業文脈または短期適応が有効なときに文全体の計画で調べる上位経路数の下限 |
-| `LM_RERANK_TOP_K` / `LM_RERANK_BUDGET_MS` / `LM_RERANK_ALPHA` | 8 / 60 / 200.0 | `LM_RERANK` 有効時に基本順位上位から採点する経路数、1 変換あたりの時間予算（ms）、対数尤度差のコスト換算係数（契約 4.11） |
+| `LM_RERANK_TOP_K` / `LM_RERANK_BUDGET_MS` / `LM_RERANK_ALPHA` | 8 / 80 / 200.0 | `LM_RERANK` 有効時に基本順位上位から採点する経路数、1 変換あたりの時間予算（ms）、対数尤度差のコスト換算係数（契約 4.11） |
 | `MAX_LEARNER_UNIGRAMS` / `MAX_LEARNER_PAIRS` / `MAX_LEARNER_HISTORY` / `MAX_LEARNER_FILE_BYTES` | 2048 / 2048 / 16 / 4 MiB | `PersonalLearner` の単文節・直前文節ペア LRU 上限、取消履歴件数上限、`.sohlearn` ファイルサイズ上限（契約 4.12） |
 
 1 回のキーの仕事の上限は、256 単位までの読みの格子と最小コスト経路（または `PairRanker` 時は上位 `min(N, 64)` 経路）が一つ、上の手数までの一覧が一つです（伸縮は、固定した文節の一覧と、後ろの読みの計画）。

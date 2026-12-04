@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Packages the built Linux IBus engine (`target/linux/libexec/ibus-engine-soh`),
-# system dictionary, 39.2 MB local LM, notices, and Hinomaru ruby icons into a
+# system dictionary, 102.4 MB local LM, notices, and Hinomaru ruby icons into a
 # Debian/Ubuntu binary package (`target/packages/soh-ibus_<version>_<arch>.deb`).
 #
 # Run `linux/scripts/build.sh` and `linux/scripts/check.sh` on Ubuntu first, then:
-#   linux/scripts/package-deb.sh [--version 0.1.0] [--arch amd64]
+#   linux/scripts/package-deb.sh [--version 0.2.0] [--arch amd64]
 #
 # Use `--stage-only` to stage and validate the package tree, control metadata,
 # icons, and legal files without invoking `dpkg-deb` (works on non-Linux hosts
@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE_SRC="$ROOT/target/linux"
 PKG_DIR="$ROOT/target/packages"
 WORK="$STAGE_SRC/deb-work"
-VERSION="0.1.0"
+VERSION="0.2.0"
 ARCH=""
 STAGE_ONLY=0
 ALLOW_MISSING_BIN=0
@@ -73,14 +73,20 @@ if [ -z "$ARCH" ]; then
 fi
 
 BIN_SRC="$STAGE_SRC/libexec/ibus-engine-soh"
-DICT_SRC="$STAGE_SRC/share/soh/system.sohdict"
-[ -f "$DICT_SRC" ] || DICT_SRC="$ROOT/target/dict/system.sohdict"
-DICT_NOTICES="$STAGE_SRC/share/soh/notices"
-[ -d "$DICT_NOTICES" ] || DICT_NOTICES="$ROOT/target/dict/notices"
-LM_SRC="$STAGE_SRC/share/soh/system.sohlm"
-[ -f "$LM_SRC" ] || LM_SRC="$ROOT/target/lm/system.sohlm"
-LM_NOTICES="$STAGE_SRC/share/soh/notices"
-[ -d "$LM_NOTICES" ] || LM_NOTICES="$ROOT/target/lm/notices"
+if [ -f "$STAGE_SRC/share/soh/system.sohdict" ]; then
+  DICT_SRC="$STAGE_SRC/share/soh/system.sohdict"
+  DICT_NOTICES="$STAGE_SRC/share/soh/notices"
+else
+  DICT_SRC="$ROOT/target/dict/system.sohdict"
+  DICT_NOTICES="$ROOT/target/dict/notices"
+fi
+if [ -f "$STAGE_SRC/share/soh/system.sohlm" ]; then
+  LM_SRC="$STAGE_SRC/share/soh/system.sohlm"
+  LM_NOTICES="$STAGE_SRC/share/soh/notices"
+else
+  LM_SRC="$ROOT/target/lm/system.sohlm"
+  LM_NOTICES="$ROOT/target/lm/notices"
+fi
 
 ICON_SVG="$ROOT/assets/brand/logos/soh-symbol-ruby.svg"
 ICON_PNG="$ROOT/assets/brand/soh-icon-1024.png"
@@ -98,14 +104,18 @@ if [ "$ALLOW_MINIMAL" = 0 ]; then
 fi
 
 if [ -f "$DICT_SRC" ]; then
-  [ -f "$DICT_NOTICES/mozc-LICENSE" ] || [ -f "$ROOT/target/dict/notices/mozc-LICENSE" ] ||
-    die "system.sohdict must be accompanied by mozc-LICENSE notice"
-  [ -f "$DICT_NOTICES/mozc-src_data_dictionary_oss_README.txt" ] || [ -f "$ROOT/target/dict/notices/mozc-src_data_dictionary_oss_README.txt" ] ||
-    die "system.sohdict must be accompanied by mozc-src_data_dictionary_oss_README.txt notice"
+  [ -f "$DICT_NOTICES/mozc-LICENSE" ] ||
+    die "system.sohdict ($DICT_SRC) must be accompanied by mozc-LICENSE in $DICT_NOTICES"
+  [ -f "$DICT_NOTICES/mozc-src_data_dictionary_oss_README.txt" ] ||
+    die "system.sohdict ($DICT_SRC) must be accompanied by mozc-src_data_dictionary_oss_README.txt in $DICT_NOTICES"
 fi
 if [ -f "$LM_SRC" ]; then
-  [ -f "$LM_NOTICES/rinna-LICENSE" ] || [ -f "$ROOT/target/lm/notices/rinna-LICENSE" ] ||
-    die "system.sohlm must be accompanied by rinna-LICENSE notice"
+  if { [ -f "$LM_NOTICES/llm-jp-3-Apache-2.0-LICENSE" ] && [ -f "$LM_NOTICES/soh-lm-v2-NOTICE.txt" ]; } ||
+     [ -f "$LM_NOTICES/rinna-LICENSE" ]; then
+    :
+  else
+    die "system.sohlm ($LM_SRC) must be accompanied by recognized LM license notices in $LM_NOTICES (llm-jp-3-Apache-2.0-LICENSE + soh-lm-v2-NOTICE.txt or rinna-LICENSE)"
+  fi
 fi
 
 PKG_NAME="soh-ibus"
@@ -137,7 +147,9 @@ chmod 0644 "$PKG_ROOT/usr/share/ibus/component/soh.xml"
 
 if [ -f "$DICT_SRC" ]; then
   install -m 0644 "$DICT_SRC" "$PKG_ROOT/usr/share/soh/system.sohdict"
-  if [ -d "$ROOT/target/dict/notices" ]; then
+  if [ "$DICT_SRC" = "$STAGE_SRC/share/soh/system.sohdict" ] && [ -d "$STAGE_SRC/share/soh/notices" ]; then
+    install -m 0644 "$STAGE_SRC/share/soh/notices/"* "$PKG_ROOT/usr/share/soh/notices/"
+  elif [ -d "$ROOT/target/dict/notices" ]; then
     install -m 0644 "$ROOT/target/dict/notices/"* "$PKG_ROOT/usr/share/soh/notices/"
   elif [ -d "$DICT_NOTICES" ]; then
     install -m 0644 "$DICT_NOTICES/"* "$PKG_ROOT/usr/share/soh/notices/"
@@ -146,7 +158,9 @@ fi
 
 if [ -f "$LM_SRC" ]; then
   install -m 0644 "$LM_SRC" "$PKG_ROOT/usr/share/soh/system.sohlm"
-  if [ -d "$ROOT/target/lm/notices" ]; then
+  if [ "$LM_SRC" = "$STAGE_SRC/share/soh/system.sohlm" ] && [ -d "$STAGE_SRC/share/soh/notices" ]; then
+    install -m 0644 "$STAGE_SRC/share/soh/notices/"* "$PKG_ROOT/usr/share/soh/notices/"
+  elif [ -d "$ROOT/target/lm/notices" ]; then
     install -m 0644 "$ROOT/target/lm/notices/"* "$PKG_ROOT/usr/share/soh/notices/"
   elif [ -d "$LM_NOTICES" ]; then
     install -m 0644 "$LM_NOTICES/"* "$PKG_ROOT/usr/share/soh/notices/"
@@ -192,12 +206,17 @@ License: BSD-3-Clause and others
  and /usr/share/doc/soh-ibus/THIRD_PARTY_NOTICES.md.
 
 Files: usr/share/soh/system.sohlm
-License: Apache-2.0 and MIT
- Compiled Q8_0 local LM weights (Soh-LM v1 Apache-2.0 distilled weights
- initialized from rinna/japanese-gpt2-xsmall MIT, or baseline rinna MIT).
- See /usr/share/soh/notices/rinna-LICENSE,
- /usr/share/soh/notices/soh-lm-v1-NOTICE.txt (when Soh-LM v1 is bundled),
- and /usr/share/doc/soh-ibus/THIRD_PARTY_NOTICES.md.
+License: Apache-2.0 (Soh-LM v2) or Apache-2.0 and MIT (Soh-LM v1 / baseline rinna)
+ Compiled Q8_0 local LM weights:
+  - Default (v0.2.0+): Soh-LM v2 (102.4 MB Q8_0 .sohlm v2, 100% Apache-2.0
+    distilled weights initialized from llm-jp/llm-jp-3-150m Apache-2.0).
+    See /usr/share/soh/notices/llm-jp-3-Apache-2.0-LICENSE and
+    /usr/share/soh/notices/soh-lm-v2-NOTICE.txt.
+  - Optional (--v1 / --baseline-rinna): Soh-LM v1 (39.2 MB Apache-2.0 +
+    rinna/japanese-gpt2-xsmall MIT) or baseline rinna MIT.
+    See /usr/share/soh/notices/rinna-LICENSE and
+    /usr/share/soh/notices/soh-lm-v1-NOTICE.txt when bundled.
+ See also /usr/share/doc/soh-ibus/THIRD_PARTY_NOTICES.md.
 EOF
 chmod 0644 "$PKG_ROOT/usr/share/doc/${PKG_NAME}/copyright"
 install -m 0644 "$ROOT/LICENSE" "$PKG_ROOT/usr/share/doc/${PKG_NAME}/LICENSE"
@@ -205,6 +224,13 @@ install -m 0644 "$ROOT/NOTICE" "$PKG_ROOT/usr/share/doc/${PKG_NAME}/NOTICE"
 install -m 0644 "$ROOT/THIRD_PARTY_NOTICES.md" "$PKG_ROOT/usr/share/doc/${PKG_NAME}/THIRD_PARTY_NOTICES.md"
 
 INSTALLED_SIZE_KB="$(du -sk "$PKG_ROOT/usr" | awk '{print $1}')"
+
+DEB_DEPENDS="ibus (>= 1.5), libglib2.0-0t64 | libglib2.0-0, libibus-1.0-5"
+if [ -x "$BIN_SRC" ] && command -v ldd >/dev/null 2>&1; then
+  if ldd "$BIN_SRC" 2>/dev/null | grep -q 'libopenblas'; then
+    DEB_DEPENDS="${DEB_DEPENDS}, libopenblas0 | libopenblas0-pthread | libopenblas0-openmp"
+  fi
+fi
 
 cat > "$PKG_ROOT/DEBIAN/control" <<EOF
 Package: ${PKG_NAME}
@@ -215,12 +241,12 @@ Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE_KB}
 Maintainer: ELSOUL LABO B.V. <contact@elsoul.nl>
 Homepage: https://soh.elsoul.nl
-Depends: ibus (>= 1.5), libglib2.0-0t64 | libglib2.0-0, libibus-1.0-5, libopenblas0 | libopenblas0-pthread | libopenblas0-openmp
-Description: Japanese input that reads intent (on-device Rust IME + 39 MB LM)
+Depends: ${DEB_DEPENDS}
+Description: Japanese input that reads intent (on-device Rust IME + 102 MB LM)
  Soh is a local-first, zero-network Japanese input method for Ubuntu / IBus
- powered by a memory-safe Rust conversion core and a 39.2 MB Q8_0 on-device
- language model that scores reading-exact lattice candidates conditioned on
- your preceding paragraph context.
+ powered by a memory-safe Rust conversion core and a 102.4 MB 100% Apache-2.0
+ Q8_0 on-device language model (Soh-LM v2) that scores reading-exact lattice
+ candidates conditioned on your preceding paragraph context.
 EOF
 chmod 0644 "$PKG_ROOT/DEBIAN/control"
 

@@ -2790,7 +2790,7 @@ func runSystemDictionary() {
         print("     (no local LM was given; its scenarios were not run)")
     }
 
-    scenario("personal learning: cross-controller uchuukouseki persists to 0600 file while preserving kousekiwonokosu", engine: system) {
+    scenario("personal learning: cross-controller miraikouseki persists to 0600 file while preserving kousekiwonokosu", engine: system) {
         _ in
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(
             "soh-harness-m4-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)")
@@ -2802,7 +2802,7 @@ func runSystemDictionary() {
         SohInputController.defaultLearnerStoreProvider = { store1 }
         SohInputController.defaultLmProvider = { loadedLmForM4 }
 
-        // Controller A: baseline kousekiwonokosu is 功績を残す; learn 宇宙｜鉱石 via explicit choice + Enter.
+        // Controller A: baseline kousekiwonokosu is 功績を残す; learn 未来｜鉱石 via explicit choice + Enter.
         let controllerA = Context(engine: system)
         controllerA.type("kousekiwonokosu")
         expect(controllerA.press(Key.space), true, "baseline kousekiwonokosu converts")
@@ -2810,14 +2810,14 @@ func runSystemDictionary() {
         controllerA.press(Key.escape)
         controllerA.press(Key.escape)
 
-        controllerA.type("uchuukouseki")
-        expect(controllerA.press(Key.space), true, "baseline uchuukouseki converts")
+        controllerA.type("miraikouseki")
+        expect(controllerA.press(Key.space), true, "baseline miraikouseki converts")
         expect(
-            selectConvertedSurface(controllerA, targetMarked: "宇宙鉱石"), true,
-            "found 鉱石 candidate for 宇宙｜鉱石")
-        expect(controllerA.client.markedString, "宇宙鉱石", "selected 宇宙鉱石")
-        expect(controllerA.press(Key.enter), true, "Enter commits explicit choice 宇宙鉱石")
-        expect(controllerA.client.document as String, "宇宙鉱石", "committed 宇宙鉱石")
+            selectConvertedSurface(controllerA, targetMarked: "未来鉱石"), true,
+            "found 鉱石 candidate for 未来｜鉱石")
+        expect(controllerA.client.markedString, "未来鉱石", "selected 未来鉱石")
+        expect(controllerA.press(Key.enter), true, "Enter commits explicit choice 未来鉱石")
+        expect(controllerA.client.document as String, "未来鉱石", "committed 未来鉱石")
 
         let statsAfterLearn = (try? store1.learner.stats().get()) ?? .empty
         expect(
@@ -2828,11 +2828,11 @@ func runSystemDictionary() {
 
         // New Controller B (simulating ABC <-> Soh switch recreating IMKInputController):
         let controllerB = Context(engine: system)
-        controllerB.type("uchuukouseki")
-        expect(controllerB.press(Key.space), true, "Controller B converts uchuukouseki")
+        controllerB.type("miraikouseki")
+        expect(controllerB.press(Key.space), true, "Controller B converts miraikouseki")
         expect(
-            controllerB.client.markedString, "宇宙鉱石",
-            "new controller promotes 宇宙鉱石 to #1 across controllers (even with real dict + LM)")
+            controllerB.client.markedString, "未来鉱石",
+            "new controller promotes 未来鉱石 to #1 across controllers (even with real dict + LM)")
         controllerB.press(Key.escape)
         controllerB.press(Key.escape)
 
@@ -2863,9 +2863,9 @@ func runSystemDictionary() {
 
         SohInputController.defaultLearnerStoreProvider = { store2 }
         let controllerC = Context(engine: system)
-        controllerC.type("uchuukouseki")
-        expect(controllerC.press(Key.space), true, "Controller C converts uchuukouseki after reload")
-        expect(controllerC.client.markedString, "宇宙鉱石", "宇宙鉱石 restored from persisted .sohlearn")
+        controllerC.type("miraikouseki")
+        expect(controllerC.press(Key.space), true, "Controller C converts miraikouseki after reload")
+        expect(controllerC.client.markedString, "未来鉱石", "未来鉱石 restored from persisted .sohlearn")
         controllerC.press(Key.escape)
         controllerC.press(Key.escape)
 
@@ -2886,11 +2886,11 @@ func runSystemDictionary() {
             "resetAll deleted learning.sohlearn from disk")
 
         let controllerD = Context(engine: system)
-        controllerD.type("uchuukouseki")
-        expect(controllerD.press(Key.space), true, "uchuukouseki after resetAll")
+        controllerD.type("miraikouseki")
+        expect(controllerD.press(Key.space), true, "miraikouseki after resetAll")
         expect(
-            controllerD.client.markedString != "宇宙鉱石", true,
-            "resetAll returned uchuukouseki to baseline")
+            controllerD.client.markedString != "未来鉱石", true,
+            "resetAll returned miraikouseki to baseline")
         controllerD.press(Key.escape)
         controllerD.press(Key.escape)
     }
@@ -2906,7 +2906,7 @@ func runSystemDictionary() {
         SohInputController.defaultLearnerStoreProvider = { store }
         SohInputController.defaultLmProvider = { loadedLmForM4 }
 
-        // Learn 宇宙鉱石 in Controller A.
+        // Learn 未来鉱石 in Controller A.
         let a = Context(engine: system)
         let initialMenu = a.controller.menu()!
         expect(initialMenu.items.count, 3, "menu exposes 3 personal learning items")
@@ -2915,10 +2915,10 @@ func runSystemDictionary() {
         expect(initialMenu.items[1].title, "直前の学習を取り消す", "menu item 1 title")
         expect(initialMenu.items[2].title, "個人学習をすべてリセット", "menu item 2 title")
 
-        a.type("uchuukouseki")
-        expect(a.press(Key.space), true, "convert uchuukouseki")
-        expect(selectConvertedSurface(a, targetMarked: "宇宙鉱石"), true, "select 宇宙鉱石")
-        expect(a.press(Key.enter), true, "commit 宇宙鉱石")
+        a.type("miraikouseki")
+        expect(a.press(Key.space), true, "convert miraikouseki")
+        expect(selectConvertedSurface(a, targetMarked: "未来鉱石"), true, "select 未来鉱石")
+        expect(a.press(Key.enter), true, "commit 未来鉱石")
 
         @MainActor
         func invokeMenuItem(_ controller: SohInputController, at index: Int) {
@@ -2939,19 +2939,19 @@ func runSystemDictionary() {
         invokeMenuItem(b.controller, at: 0)
         expect(store.isEnabled, false, "menu toggle turned personal learning OFF")
         expect(b.controller.menu().items[0].state, NSControl.StateValue.off, "menu item reflects OFF")
-        b.type("uchuukouseki")
+        b.type("miraikouseki")
         expect(b.press(Key.space), true, "convert with personal learning OFF")
-        expect(b.client.markedString != "宇宙鉱石", true, "OFF suppresses personal learning")
+        expect(b.client.markedString != "未来鉱石", true, "OFF suppresses personal learning")
         b.press(Key.escape)
         b.press(Key.escape)
 
-        // Toggle back ON via menu -> 宇宙鉱石 returns.
+        // Toggle back ON via menu -> 未来鉱石 returns.
         invokeMenuItem(b.controller, at: 0)
         expect(store.isEnabled, true, "menu toggle turned personal learning ON")
         expect(b.controller.menu().items[0].state, NSControl.StateValue.on, "menu item reflects ON")
-        b.type("uchuukouseki")
+        b.type("miraikouseki")
         expect(b.press(Key.space), true, "convert with personal learning back ON")
-        expect(b.client.markedString, "宇宙鉱石", "ON restores learned 宇宙鉱石")
+        expect(b.client.markedString, "未来鉱石", "ON restores learned 未来鉱石")
 
         // While CONVERTING with candidate list open, menu actions must NOT mutate open list.
         expect(b.press(Key.space), true, "open candidate list")
@@ -2975,19 +2975,19 @@ func runSystemDictionary() {
         b.press(Key.escape)
         b.press(Key.escape)
         let cAfterForget = Context(engine: system)
-        cAfterForget.type("uchuukouseki")
+        cAfterForget.type("miraikouseki")
         expect(cAfterForget.press(Key.space), true, "convert after forgetLastLearning")
         expect(
-            cAfterForget.client.markedString != "宇宙鉱石", true,
-            "forgetLastLearning undid 宇宙鉱石 for next conversion")
+            cAfterForget.client.markedString != "未来鉱石", true,
+            "forgetLastLearning undid 未来鉱石 for next conversion")
         cAfterForget.press(Key.escape)
         cAfterForget.press(Key.escape)
 
         // Re-learn, flush to disk, then invoke resetAllLearning via menu.
-        cAfterForget.type("uchuukouseki")
-        expect(cAfterForget.press(Key.space), true, "re-convert uchuukouseki")
-        expect(selectConvertedSurface(cAfterForget, targetMarked: "宇宙鉱石"), true, "re-select 宇宙鉱石")
-        expect(cAfterForget.press(Key.enter), true, "re-commit 宇宙鉱石")
+        cAfterForget.type("miraikouseki")
+        expect(cAfterForget.press(Key.space), true, "re-convert miraikouseki")
+        expect(selectConvertedSurface(cAfterForget, targetMarked: "未来鉱石"), true, "re-select 未来鉱石")
+        expect(cAfterForget.press(Key.enter), true, "re-commit 未来鉱石")
         store.flushPendingSaveSync()
         expect(FileManager.default.fileExists(atPath: filePath), true, "file exists before menu reset")
 
@@ -3007,28 +3007,28 @@ func runSystemDictionary() {
         SohInputController.defaultLearnerStoreProvider = { store }
         SohInputController.defaultLmProvider = { loadedLmForM4 }
 
-        // Learn 宇宙鉱石 in normal mode.
+        // Learn 未来鉱石 in normal mode.
         let a = Context(engine: system)
-        a.type("uchuukouseki")
-        expect(a.press(Key.space), true, "convert uchuukouseki in normal mode")
-        expect(selectConvertedSurface(a, targetMarked: "宇宙鉱石"), true, "select 宇宙鉱石")
-        expect(a.press(Key.enter), true, "commit 宇宙鉱石")
+        a.type("miraikouseki")
+        expect(a.press(Key.space), true, "convert miraikouseki in normal mode")
+        expect(selectConvertedSurface(a, targetMarked: "未来鉱石"), true, "select 未来鉱石")
+        expect(a.press(Key.enter), true, "commit 未来鉱石")
         let revBeforeSecure = ((try? store.learner.stats().get()) ?? .empty).revision
         expect(revBeforeSecure > 0, true, "learned in normal mode")
 
         let b = Context(engine: system)
-        b.type("uchuukouseki")
+        b.type("miraikouseki")
         expect(b.press(Key.space), true, "verify learned before secure input")
-        expect(b.client.markedString, "宇宙鉱石", "宇宙鉱石 active before secure input")
+        expect(b.client.markedString, "未来鉱石", "未来鉱石 active before secure input")
         b.press(Key.escape)
         b.press(Key.escape)
 
         // Enter Secure Event Input: reading AND writing personal learning must be blocked.
         SohInputController.isSecureEventInputEnabled = { true }
-        b.type("uchuukouseki")
-        expect(b.press(Key.space), true, "convert uchuukouseki under secure input")
+        b.type("miraikouseki")
+        expect(b.press(Key.space), true, "convert miraikouseki under secure input")
         expect(
-            b.client.markedString != "宇宙鉱石", true,
+            b.client.markedString != "未来鉱石", true,
             "secure input detaches personal learning (read blocked)")
         b.press(Key.escape)
         b.press(Key.escape)
@@ -3046,9 +3046,9 @@ func runSystemDictionary() {
         // Leave Secure Event Input: prior persistent learning resumes, secure choice was never learned.
         SohInputController.isSecureEventInputEnabled = { false }
         b.client.setDocument("", selected: NSRange(location: 0, length: 0))
-        b.type("uchuukouseki")
-        expect(b.press(Key.space), true, "convert uchuukouseki after leaving secure input")
-        expect(b.client.markedString, "宇宙鉱石", "prior personal learning re-attached after secure input")
+        b.type("miraikouseki")
+        expect(b.press(Key.space), true, "convert miraikouseki after leaving secure input")
+        expect(b.client.markedString, "未来鉱石", "prior personal learning re-attached after secure input")
         b.press(Key.escape)
         b.press(Key.escape)
 
@@ -3140,8 +3140,8 @@ func runSystemDictionary() {
             "うっている", "うちそこね", "utteiru", "uchisokone",
             "効果", "出た", "こうか", "早く", "行かなきゃ", "はやく",
             "koukadeta", "hayakuikanakya",
-            "宇宙", "鉱石", "功績", "残す", "うちゅう", "こうせき",
-            "uchuukouseki", "kousekiwonokosu",
+            "未来", "鉱石", "功績", "残す", "みらい", "こうせき",
+            "miraikouseki", "kousekiwonokosu",
             "週間", "習慣", "追いついて", "臭い付いて", "shuukan", "nioitsuite",
         ]
         var leaked = 0

@@ -78,11 +78,16 @@ if [ -f "$DATA_DIR/system.sohdict" ]; then
   echo "dictionary staged with mozc notices: OK"
 fi
 if [ -f "$DATA_DIR/system.sohlm" ]; then
-  [ -f "$DATA_DIR/notices/rinna-LICENSE" ] || err "system.sohlm staged without rinna-LICENSE notice"
-  if [ -f "$DATA_DIR/notices/soh-lm-v1-NOTICE.txt" ]; then
-    echo "language model staged with Soh-LM v1 + rinna notices: OK"
+  if [ -f "$DATA_DIR/notices/llm-jp-3-Apache-2.0-LICENSE" ] && [ -f "$DATA_DIR/notices/soh-lm-v2-NOTICE.txt" ]; then
+    echo "language model staged with Soh-LM v2 + llm-jp-3 Apache-2.0 notices: OK"
+  elif [ -f "$DATA_DIR/notices/rinna-LICENSE" ]; then
+    if [ -f "$DATA_DIR/notices/soh-lm-v1-NOTICE.txt" ]; then
+      echo "language model staged with Soh-LM v1 + rinna notices: OK"
+    else
+      echo "language model staged with rinna notice: OK"
+    fi
   else
-    echo "language model staged with rinna notice: OK"
+    err "system.sohlm staged without recognized LM license notice (rinna-LICENSE or llm-jp-3-Apache-2.0-LICENSE + soh-lm-v2-NOTICE.txt)"
   fi
 fi
 

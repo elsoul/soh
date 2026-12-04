@@ -5,7 +5,7 @@
 # Installs to `/Library/Input Methods/Soh.app` with:
 #   - Release-optimized Swift host (`-O`) + statically linked Rust core
 #   - Hinomaru ruby app icon (`Soh.icns` generated from assets/brand/soh-icon-1024.png)
-#   - Bundled system dictionary (`system.sohdict`) + 39.2 MB local LM (`system.sohlm`)
+#   - Bundled system dictionary (`system.sohdict`) + 102.4 MB local LM (`system.sohlm`)
 #     when present in target/dict/ and target/lm/, strictly accompanied by notices
 #   - Apache-2.0 LICENSE, NOTICE, and THIRD_PARTY_NOTICES.md
 #   - Static security/privacy verification (zero networking, zero screen capture)
@@ -14,8 +14,8 @@
 #   macos/scripts/package-pkg.sh [options]
 #
 # Options:
-#   --version <ver>        Release version string (default: 0.1.0)
-#   --build-number <num>   Numeric CFBundleVersion (default: 10)
+#   --version <ver>        Release version string (default: 0.2.0)
+#   --build-number <num>   Numeric CFBundleVersion (default: 20)
 #   --skip-core            Reuse target/release/libsoh_ffi.a
 #   --allow-minimal        Allow building without target/dict or target/lm (testing only)
 #   --sign-app <identity>  Developer ID Application signing identity (default: ad-hoc `-`)
@@ -26,7 +26,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 version="$SOH_VERSION"
-build_number="10"
+build_number="20"
 build_core=1
 allow_minimal=0
 sign_app="-"
@@ -63,7 +63,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     -h|--help)
-      sed -n '2,27p' "$0"
+      sed -n '2,25p' "$0"
       exit 0
       ;;
     *)
@@ -258,6 +258,9 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ -x "$IMCTL" ]; t
   CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
   if [ -n "$CONSOLE_UID" ]; then
     launchctl asuser "$CONSOLE_UID" "$IMCTL" register "$APP" >/dev/null 2>&1 || true
+    # Relaunch Soh.app in the background so in-place upgrades reconnect IMKit
+    # immediately after preinstall stopped the previous process.
+    launchctl asuser "$CONSOLE_UID" /usr/bin/open -g "$APP" >/dev/null 2>&1 || true
   fi
 fi
 exit 0
@@ -278,19 +281,34 @@ pkgbuild \
   "$COMPONENT_PKG"
 
 cp "$SOH_ROOT/LICENSE" "$PKG_WORK/resources/LICENSE.txt"
+[ -f "$SOH_ICON_PNG" ] || die "missing app icon source: $SOH_ICON_PNG"
+# Keep 96x96 icon outside resources/ and inline as a data URI into welcome/conclusion HTML,
+# because productbuild --resources only archives files referenced directly in distribution.xml.
+sips -z 96 96 "$SOH_ICON_PNG" --out "$PKG_WORK/soh-icon-96.png" >/dev/null
+ICON_96_B64="$(base64 <"$PKG_WORK/soh-icon-96.png" | tr -d '\r\n')"
+[ -n "$ICON_96_B64" ] || die "failed to encode soh-icon-96.png"
+sips -z 180 180 "$SOH_ICON_PNG" --out "$PKG_WORK/resources/soh-installer-bg.png" >/dev/null
 
 cat >"$PKG_WORK/resources/welcome.html" <<EOF
 <!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><style>
 body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; font-size: 13px; line-height: 1.55; color: #1d1d20; }
-h1 { font-size: 18px; margin-bottom: 6px; }
-.sub { color: #555; margin-top: 0; }
+.hero { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+.hero img { width: 56px; height: 56px; border-radius: 13px; }
+h1 { font-size: 18px; margin: 0 0 3px 0; }
+.sub { color: #555; margin: 0; }
 code { background: #f1f1f3; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 </style></head>
 <body>
-<h1>Soh ${version} — Japanese input that reads intent.</h1>
-<p class="sub">意図を読む、日本語入力。Local-first Japanese IME powered by Rust and a 39.2 MB on-device language model.</p>
+<div class="hero">
+  <img src="data:image/png;base64,${ICON_96_B64}" alt="Soh icon"/>
+  <div>
+    <h1>Soh ${version}</h1>
+    <p class="sub">意図を読む、日本語入力。 / Japanese input that reads intent.</p>
+  </div>
+</div>
+<p>Local-first Japanese IME powered by Rust and an on-device language model.</p>
 <ul>
   <li><strong>100% On-Device:</strong> Zero network calls, zero telemetry, zero screen capture.</li>
   <li><strong>Install Location:</strong> <code>/Library/Input Methods/Soh.app</code></li>
@@ -299,19 +317,24 @@ code { background: #f1f1f3; padding: 1px 5px; border-radius: 4px; font-size: 12p
 </body></html>
 EOF
 
-cat >"$PKG_WORK/resources/conclusion.html" <<'EOF'
+cat >"$PKG_WORK/resources/conclusion.html" <<EOF
 <!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><style>
 body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; font-size: 13px; line-height: 1.55; color: #1d1d20; }
-h1 { font-size: 17px; margin-bottom: 8px; }
+.hero { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.hero img { width: 44px; height: 44px; border-radius: 10px; }
+h1 { font-size: 17px; margin: 0; }
 ol { padding-left: 20px; }
 li { margin-bottom: 6px; }
 code { background: #f1f1f3; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 </style></head>
 <body>
-<h1>Soh has been installed. / インストールが完了しました。</h1>
-<p>Enable Soh in macOS System Settings (設定 &gt; キーボード &gt; 入力ソース):</p>
+<div class="hero">
+  <img src="data:image/png;base64,${ICON_96_B64}" alt="Soh icon"/>
+  <h1>Soh has been installed. / インストールが完了しました。</h1>
+</div>
+<p>Enable Soh in macOS System Settings (システム設定 &gt; キーボード &gt; 入力ソース):</p>
 <ol>
   <li>Open <strong>System Settings &rarr; Keyboard &rarr; Text Input &rarr; Input Sources &rarr; Edit… &rarr; +</strong>.</li>
   <li>Select <strong>Japanese (日本語)</strong> and add both <strong>Soh</strong> and <strong>Soh 英数</strong>.</li>
@@ -328,6 +351,8 @@ cat >"$PKG_WORK/distribution.xml" <<EOF
   <organization>com.elsoullabo</organization>
   <domains enable_localSystem="true"/>
   <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+  <background file="soh-installer-bg.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+  <background-darkAqua file="soh-installer-bg.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
   <welcome file="welcome.html" mime-type="text/html"/>
   <license file="LICENSE.txt" mime-type="text/plain"/>
   <conclusion file="conclusion.html" mime-type="text/html"/>
@@ -357,15 +382,19 @@ productbuild "${productbuild_args[@]}" "$FINAL_PKG"
 
 echo "== verify extracted package payload & signature"
 VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/soh-pkg-verify.XXXXXX")"
+trap 'rm -rf "${VERIFY_DIR:-}"' EXIT
 pkgutil --expand-full "$FINAL_PKG" "$VERIFY_DIR/full"
+[ -s "$VERIFY_DIR/full/Resources/soh-installer-bg.png" ] || die "missing soh-installer-bg.png in expanded package"
+grep -q 'data:image/png;base64,' "$VERIFY_DIR/full/Resources/welcome.html" || die "welcome.html missing inline Soh icon data URI"
+grep -q 'data:image/png;base64,' "$VERIFY_DIR/full/Resources/conclusion.html" || die "conclusion.html missing inline Soh icon data URI"
 stray_sidecars="$(find "$VERIFY_DIR/full/Soh-component.pkg/Payload" -name '._*' || true)"
 if [ -n "$stray_sidecars" ]; then
-  rm -rf "$VERIFY_DIR"
   die "extracted package payload contains AppleDouble sidecar files: $stray_sidecars"
 fi
 codesign --verify --deep --strict "$VERIFY_DIR/full/Soh-component.pkg/Payload/Library/Input Methods/$REL_APP_NAME.app"
 rm -rf "$VERIFY_DIR"
-echo "extracted payload verification: PASS (0 ._* sidecars, deep strict codesign OK)"
+VERIFY_DIR=""
+echo "extracted payload verification: PASS (0 ._* sidecars, inline icons + bg verified, deep strict codesign OK)"
 
 (cd "$PKG_DIR" && shasum -a 256 "$(basename "$FINAL_PKG")" >"$(basename "$FINAL_PKG").sha256")
 

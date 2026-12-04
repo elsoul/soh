@@ -237,7 +237,8 @@ struct BudgetOverrideLm {
 
 impl SentenceReranker for BudgetOverrideLm {
     fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
-        self.inner.score_candidates(surfaces, self.budget_ms)
+        self.inner
+            .score_candidates_relative(surfaces, self.budget_ms)
     }
 
     fn score_candidates_with_context(

@@ -36,6 +36,10 @@ run ditto "$SOH_APP" "$SOH_INSTALLED_APP"
 
 echo "== register"
 run "$SOH_IMCTL" register "$SOH_INSTALLED_APP"
+# Launch the freshly installed bundle in the background so macOS IMKit
+# reconnects the XPC service immediately after an in-place upgrade
+# (observed on macOS 27.2 when replacing an active input method).
+run open -g "$SOH_INSTALLED_APP"
 
 if [ "$SOH_DRY_RUN" = 1 ]; then
   echo "dry-run: the next commands run only for sources that are not enabled yet"
