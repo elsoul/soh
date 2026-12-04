@@ -18,10 +18,10 @@ jobs:
   macos-pkg:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Determine version
         id: ver
@@ -40,11 +40,11 @@ jobs:
 
       - name: Run Rust tests & build macOS .pkg
         run: |
-          cargo test --release --workspace
+          VECLIB_MAXIMUM_THREADS=1 cargo test --release --workspace -- --test-threads=1
           ./macos/scripts/package-pkg.sh --version "${{ steps.ver.outputs.version }}"
 
       - name: Upload macOS package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-pkg
           path: |
@@ -54,10 +54,10 @@ jobs:
   ubuntu-deb:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Install Ubuntu build dependencies
         run: |
@@ -81,14 +81,14 @@ jobs:
 
       - name: Build, verify, and package Ubuntu .deb
         run: |
-          cargo test --release --workspace
+          OPENBLAS_NUM_THREADS=2 cargo test --release --workspace -- --test-threads=1
           ./linux/scripts/build.sh --cblas
           ./linux/scripts/check.sh
-          ./linux/scripts/test-host.sh
+          OPENBLAS_NUM_THREADS=2 ./linux/scripts/test-host.sh --skip-core
           ./linux/scripts/package-deb.sh --version "${{ steps.ver.outputs.version }}" --arch amd64
 
       - name: Upload Ubuntu package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ubuntu-deb
           path: |
@@ -100,12 +100,12 @@ jobs:
     needs: [macos-pkg, ubuntu-deb]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
 
       - name: Publish GitHub Release assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/**/*
           generate_release_notes: true

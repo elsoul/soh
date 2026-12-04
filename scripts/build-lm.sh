@@ -160,7 +160,7 @@ else
     --source "$SOURCE" \
     --output "$OUT/system.sohlm.part" \
     --label "$label" \
-    "${verify_args[@]}"
+    ${verify_args[@]+"${verify_args[@]}"}
 
   if [ -n "$prebuilt_sha" ]; then
     rebuilt_sha="$(sha256_of "$OUT/system.sohlm.part")"
