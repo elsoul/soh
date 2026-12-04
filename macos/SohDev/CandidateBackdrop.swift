@@ -22,6 +22,10 @@ enum CandidateBackdrop {
     /// path by themselves; the argument exists so the same path can be
     /// rendered and checked on a system that has glass.
     static func install(_ listView: CandidateListView, allowGlass: Bool = true) -> NSView {
+        #if compiler(>=6.2)
+        // `NSGlassEffectView` was introduced in the macOS 26 SDK (Xcode 26 / Swift 6.2).
+        // Guarding with `#if compiler(>=6.2)` keeps source builds on Xcode 16 (macOS 15 SDK)
+        // working via the opaque fallback while Xcode 26+ builds retain Liquid Glass on macOS 26+.
         if allowGlass, #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
             // Regular, untinted glass: the variant meant to keep content
@@ -33,6 +37,7 @@ enum CandidateBackdrop {
             glass.contentView = listView
             return glass
         }
+        #endif
         listView.surface = .opaque
         return listView
     }

@@ -3244,6 +3244,7 @@ func runDrawing() {
     }
 
     scenario("candidate surface: on glass the list draws only selection and text") { _ in
+        #if compiler(>=6.2)
         guard #available(macOS 26.0, *) else {
             print("     (skipped: this system has no glass effect view)")
             return
@@ -3263,6 +3264,9 @@ func runDrawing() {
         list.model = .empty
         expect(list.model.rows, [], "no candidate strings kept")
         expect(drawnPixels(list), 0, "nothing drawn once hidden")
+        #else
+        print("     (skipped: built without macOS 26 SDK / NSGlassEffectView)")
+        #endif
     }
 
     // The real view, rendered off screen (no window). Hiding the panel sets
