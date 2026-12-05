@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use crate::romaji::{is_consonant, RomajiTable};
-use crate::text::utf16_len;
+use crate::text::{is_kana, utf16_len, LONG_VOWEL_MARK};
 
 /// What one spelling produced: a kana unit (か, きょ, っ), a symbol, or a
 /// character that was kept as typed.
@@ -16,6 +16,11 @@ pub struct Atom {
     /// known: the unit was split by the caret or by a deletion, or the text
     /// did not come from keystrokes.
     keys: Option<String>,
+    /// True only when this atom is a single lowercase ASCII consonant that
+    /// was ejected mid-composition by [`Composer::settle_first`] in
+    /// non-literal Hiragana mode because it could not combine with the
+    /// following romaji keystroke.
+    stray_romaji: bool,
 }
 
 impl Atom {
@@ -23,6 +28,7 @@ impl Atom {
         Atom {
             text: text.to_owned(),
             keys: Some(keys.to_owned()),
+            stray_romaji: false,
         }
     }
 
@@ -31,6 +37,16 @@ impl Atom {
         Atom {
             keys: Some(text.clone()),
             text,
+            stray_romaji: false,
+        }
+    }
+
+    fn stray_romaji(c: char) -> Atom {
+        let text = String::from(c);
+        Atom {
+            keys: Some(text.clone()),
+            text,
+            stray_romaji: true,
         }
     }
 
@@ -38,6 +54,7 @@ impl Atom {
         Atom {
             text: String::from(c),
             keys: None,
+            stray_romaji: false,
         }
     }
 
@@ -53,13 +70,17 @@ fn take_last_unit(atoms: &mut Vec<Atom>) -> Option<Atom> {
     let last = atoms.last_mut()?;
     let c = last.text.pop()?;
     if last.text.is_empty() {
-        let keys = atoms.pop().and_then(|atom| atom.keys);
+        let popped = atoms.pop();
+        let keys = popped.as_ref().and_then(|atom| atom.keys.clone());
+        let stray_romaji = popped.is_some_and(|atom| atom.stray_romaji);
         Some(Atom {
             text: String::from(c),
             keys,
+            stray_romaji,
         })
     } else {
         last.keys = None;
+        last.stray_romaji = false;
         Some(Atom::untyped(c))
     }
 }
@@ -70,13 +91,15 @@ fn take_first_unit(atoms: &mut Vec<Atom>) -> Option<Atom> {
     let c = first.text.chars().next()?;
     first.text.drain(..c.len_utf8());
     if first.text.is_empty() {
-        let keys = atoms.remove(0).keys;
+        let removed = atoms.remove(0);
         Some(Atom {
             text: String::from(c),
-            keys,
+            keys: removed.keys,
+            stray_romaji: removed.stray_romaji,
         })
     } else {
         first.keys = None;
+        first.stray_romaji = false;
         Some(Atom::untyped(c))
     }
 }
@@ -333,12 +356,28 @@ impl Composer {
             Atom::typed("ん", key)
         } else if is_consonant(first) && next == Some(first) {
             Atom::typed("っ", key)
+        } else if is_consonant(first) {
+            Atom::stray_romaji(first)
         } else {
             Atom::literal(first)
         };
         self.before.push(atom);
         self.pending.drain(..first.len_utf8());
     }
+}
+
+/// Metadata for one isolated orphaned lowercase ASCII consonant ejected during
+/// non-literal Hiragana romaji composition inside a conversion range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StrayRomaji {
+    /// Character offset relative to `range.start`.
+    pub local_idx: usize,
+    /// The ejected lowercase ASCII consonant.
+    pub ch: char,
+    /// Last typed ASCII letter of the immediately preceding kana atom, if known.
+    pub prev_key: Option<char>,
+    /// First typed ASCII letter of the immediately following kana atom, if known.
+    pub next_key: Option<char>,
 }
 
 /// A reading with the record of the keystrokes that produced it. Positions
@@ -350,13 +389,21 @@ pub struct Reading {
     text: String,
     /// Byte offset of every scalar value, and of the end.
     offsets: Vec<usize>,
+    /// Fast O(1) guard: true when any atom was marked as an orphaned romaji
+    /// consonant during composition. False for normal kana readings, literal
+    /// uppercase compositions, and untyped/reconverted readings.
+    has_stray_romaji: bool,
 }
 
 impl Reading {
     fn from_atoms(atoms: Vec<Atom>) -> Reading {
         let mut text = String::new();
+        let mut has_stray_romaji = false;
         for atom in &atoms {
             text.push_str(&atom.text);
+            if atom.stray_romaji {
+                has_stray_romaji = true;
+            }
         }
         let mut offsets: Vec<usize> = text.char_indices().map(|(offset, _)| offset).collect();
         offsets.push(text.len());
@@ -364,6 +411,7 @@ impl Reading {
             atoms,
             text,
             offsets,
+            has_stray_romaji,
         }
     }
 
@@ -429,6 +477,93 @@ impl Reading {
         }
         if !unspelled.is_empty() {
             out.push_str(&table.romanize(&unspelled));
+        }
+        out
+    }
+
+    /// True when any atom in the reading is an orphaned Hiragana romaji
+    /// consonant. O(1) fast path for normal kana conversions.
+    pub(crate) fn has_stray_romaji(&self) -> bool {
+        self.has_stray_romaji
+    }
+
+    /// True when any atom overlapping `range` is an orphaned Hiragana romaji
+    /// consonant. Used to prevent noisy typo readings from entering short-term
+    /// adaptation (`M3`) or personal learning (`M4`).
+    pub(crate) fn has_stray_romaji_in(&self, range: Range<usize>) -> bool {
+        if !self.has_stray_romaji || range.is_empty() {
+            return false;
+        }
+        let mut pos = 0usize;
+        for atom in &self.atoms {
+            let len = atom.text.chars().count();
+            let end = pos + len;
+            if atom.stray_romaji && pos < range.end && end > range.start {
+                return true;
+            }
+            pos = end;
+            if pos >= range.end {
+                break;
+            }
+        }
+        false
+    }
+
+    /// Returns all isolated orphaned lowercase ASCII consonants strictly
+    /// flanked by kana (or `ー`) on both sides inside `range`.
+    ///
+    /// Automatically excludes:
+    /// - Position 0 and trailing consonants (`p値`, `c言語`, `t検定`, `x軸`,
+    ///   `jキー`, `変数k` at end of preedit),
+    /// - Multi-letter ASCII sequences (`pdf`, `js`, `html`, `rust`),
+    /// - Uppercase / Shift literal mode (`Sサイズ`, `Lサイズ`),
+    /// - Reconverted / programmatic readings (`Reading::untyped`).
+    pub(crate) fn stray_romaji_in(&self, range: Range<usize>) -> Vec<StrayRomaji> {
+        if !self.has_stray_romaji || range.len() < 3 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        for (idx, atom) in self.atoms.iter().enumerate() {
+            let len = atom.text.chars().count();
+            let end = pos + len;
+            if atom.stray_romaji
+                && len == 1
+                && pos > range.start
+                && end < range.end
+                && idx > 0
+                && idx + 1 < self.atoms.len()
+            {
+                let prev = &self.atoms[idx - 1];
+                let next = &self.atoms[idx + 1];
+                let prev_c = prev.text.chars().next_back();
+                let next_c = next.text.chars().next();
+                let is_kana_neighbor = |c: char| is_kana(c) || c == LONG_VOWEL_MARK;
+                if prev_c.is_some_and(is_kana_neighbor) && next_c.is_some_and(is_kana_neighbor) {
+                    if let Some(ch) = atom.text.chars().next() {
+                        let prev_key = prev
+                            .keys
+                            .as_deref()
+                            .and_then(|k| k.chars().next_back())
+                            .filter(|c| c.is_ascii_alphabetic());
+                        let next_key = next
+                            .keys
+                            .as_deref()
+                            .and_then(|k| k.chars().next())
+                            .filter(|c| c.is_ascii_alphabetic());
+                        out.push(StrayRomaji {
+                            local_idx: pos - range.start,
+                            ch,
+                            prev_key,
+                            next_key,
+                        });
+                    }
+                }
+            }
+            pos = end;
+            if pos >= range.end {
+                break;
+            }
         }
         out
     }
@@ -702,5 +837,66 @@ mod tests {
         composer.move_right();
         composer.insert('-', &table);
         assert_eq!(display(&composer), "kー");
+    }
+
+    #[test]
+    fn stray_romaji_provenance_tracks_isolated_hiragana_consonants_only() {
+        // Flanked isolated stray consonant `s` in `tatoebaskonoyouni`.
+        let (mut c, _t) = typed("tatoebaskonoyouni");
+        let r = c.reading();
+        assert_eq!(r.text(), "たとえばsこのように");
+        assert!(r.has_stray_romaji());
+        assert!(r.has_stray_romaji_in(0..5));
+        assert!(!r.has_stray_romaji_in(5..r.len()));
+        let strays = r.stray_romaji_in(0..r.len());
+        assert_eq!(strays.len(), 1);
+        assert_eq!(strays[0].local_idx, 4);
+        assert_eq!(strays[0].ch, 's');
+        assert_eq!(strays[0].prev_key, Some('a'));
+        assert_eq!(strays[0].next_key, Some('k'));
+
+        // Sub-range starting right at `s` excludes it (no left kana inside range).
+        assert!(r.stray_romaji_in(4..r.len()).is_empty());
+
+        // Normal clean kana: O(1) guard is false.
+        let (mut c, _t) = typed("tatoebakonoyouni");
+        let r = c.reading();
+        assert!(!r.has_stray_romaji());
+        assert!(r.stray_romaji_in(0..r.len()).is_empty());
+
+        // Leading consonant (`p値`, `c言語`, `jキー`) is excluded (pos 0).
+        let (mut c, _t) = typed("jki-woosu");
+        let r = c.reading();
+        assert!(r.stray_romaji_in(0..r.len()).is_empty());
+
+        // Trailing consonant settled by finish() is excluded.
+        let (mut c, _t) = typed("tatoebas");
+        let r = c.reading();
+        assert!(!r.has_stray_romaji());
+        assert!(r.stray_romaji_in(0..r.len()).is_empty());
+
+        // Multi-letter ASCII sequences (`pdf`, `js`) are excluded.
+        let (mut c, _t) = typed("korehapdffairu");
+        let r = c.reading();
+        assert!(r.stray_romaji_in(0..r.len()).is_empty());
+
+        // Uppercase Shift literal mode is excluded.
+        let (mut c, _t) = typed("konoSsaizu");
+        let r = c.reading();
+        assert!(!r.has_stray_romaji());
+        assert!(r.stray_romaji_in(0..r.len()).is_empty());
+
+        // Reconversion / untyped readings are excluded.
+        let r = Reading::untyped("たとえばsこのように");
+        assert!(!r.has_stray_romaji());
+        assert!(r.stray_romaji_in(0..r.len()).is_empty());
+
+        // Reclaiming pending consonant after Backspace clears stray flag.
+        let (mut c, t) = typed("tatoebask");
+        assert!(c.delete_backward());
+        c.insert('a', &t);
+        let r = c.reading();
+        assert_eq!(r.text(), "たとえばさ");
+        assert!(!r.has_stray_romaji());
     }
 }

@@ -1295,4 +1295,80 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn real_soh_lm_v2_stray_consonant_recovery_and_protection() {
+        let dict_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dict/system.sohdict");
+        let lm_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/lm/system.sohlm");
+        if !dict_path.is_file() || !lm_path.is_file() {
+            return;
+        }
+        let dict_bytes = std::fs::read(&dict_path).expect("read system.sohdict");
+        let dict = soh_core::Dictionary::from_image(soh_core::Image::new(dict_bytes))
+            .expect("open system.sohdict");
+        let engine = soh_core::Engine::with_dictionary(dict);
+        let lm = SohLm::open(&lm_path).expect("open system.sohlm");
+
+        let convert = |keys: &str| -> (String, soh_core::ConversionPlan, soh_core::Reading) {
+            let mut c = soh_core::composer::Composer::new();
+            for ch in keys.chars() {
+                c.insert(ch, engine.romaji());
+            }
+            let reading = c.reading();
+            let plan = engine.plan_with_lm(&reading, 0..reading.len(), Some(&lm));
+            let text: String = plan.segments.iter().map(|s| s.shown.as_str()).collect();
+            (text, plan, reading)
+        };
+
+        // 1. Typo recovery (intra-word + QWERTY-adjacent boundary) + candidate #2 reversibility.
+        let (shown, plan, reading) = convert("tatoebaskonoyouni");
+        assert_eq!(shown, "例えばこのように");
+        let seg0 = engine.list(&reading, &plan, 0).expect("seg 0");
+        assert_eq!(seg0.candidates[0].surface, "例えば");
+        assert_eq!(seg0.candidates[1].surface, "例えばs");
+
+        for (keys, expected) in [
+            ("kakuninshikmashita", "確認しました"),
+            ("onegairshimasu", "お願いします"),
+            ("yoroshikuornegaishimasu", "よろしくお願いします"),
+            ("arigatoufgozaimasu", "ありがとうございます"),
+            ("kyouhartenkigaii", "今日は天気がいい"),
+            ("korekarajkakuninshimasu", "これから確認します"),
+            ("chottokmatte", "ちょっと待って"),
+        ] {
+            let (got, _, _) = convert(keys);
+            assert_eq!(got, expected, "keys={keys}");
+        }
+
+        // 2. Mixed 2-stray sentence: preserves intentional `l` while fixing stray `k`.
+        let (mixed, _, _) = convert("konolsaizuwokakuninshikmashita");
+        assert_eq!(mixed, "このlサイズを確認しました");
+
+        // 3. Protected intentional 1-letter Latin tokens: 0 false deletions.
+        for (keys, expected_letter) in [
+            ("pchiga0.05miman", 'p'),
+            ("cgengodekaku", 'c'),
+            ("tkenteiwookonau", 't'),
+            ("xjikunisotte", 'x'),
+            ("yzahyouwomotomeru", 'y'),
+            ("fki-woosu", 'f'),
+            ("jki-woosu", 'j'),
+            ("konoxjikunisotte", 'x'),
+            ("konotkenteiwookonau", 't'),
+            ("konolsaizuwoerabu", 'l'),
+            ("konojki-woosu", 'j'),
+            ("hensuukwofuyasu", 'k'),
+            ("hensuujwofuyasu", 'j'),
+            ("taipubnoseihin", 'b'),
+            ("reberubnomondai", 'b'),
+            ("gyouretsumnoseki", 'm'),
+        ] {
+            let (got, _, _) = convert(keys);
+            assert!(
+                got.contains(expected_letter),
+                "false deletion on protected keys={keys}: got={got}"
+            );
+        }
+    }
 }

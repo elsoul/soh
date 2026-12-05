@@ -1105,7 +1105,11 @@ impl Session {
                     for segment in &conversion.segments {
                         let shown = segment.selected_surface();
                         self.commit.push_str(shown);
-                        if segment.explicitly_chosen {
+                        if segment.explicitly_chosen
+                            && !conversion
+                                .reading
+                                .has_stray_romaji_in(segment.start..segment.end)
+                        {
                             if let Some(item) = segment.items.get(segment.selected) {
                                 if !item.source.is_script_form() {
                                     if adapt {

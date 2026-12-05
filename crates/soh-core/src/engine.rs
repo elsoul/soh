@@ -6,10 +6,11 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::candidate::{
-    Candidate, CandidateGenerator, CandidateSource, DictionaryFirstRanker, Ranker, SegmentRequest,
-    SentenceContext, SentencePath, SentenceRequest, SentenceReranker, UNRANKED_COST,
+    Candidate, CandidateGenerator, CandidateSource, DictionaryFirstRanker, Ranker, ScriptForm,
+    SegmentRequest, SentenceContext, SentencePath, SentenceRequest, SentenceReranker,
+    UNRANKED_COST,
 };
-use crate::composer::Reading;
+use crate::composer::{Reading, StrayRomaji};
 use crate::context::{
     base_right_transitions, is_single_char_particle, segment_reading_spans, ConversionBias,
     EphemeralVocabularyGenerator, ADAPTATION_BONUS, CONTEXT_PLAN_PATHS, EPHEMERAL_CANDIDATE_COST,
@@ -17,7 +18,7 @@ use crate::context::{
 };
 use crate::dict::{Dictionary, IndexKind, View};
 use crate::generate::{word_of, LatticeGenerator, ScriptFormGenerator, MAX_READING_CHARS};
-use crate::lattice::{Lattice, Node};
+use crate::lattice::{Lattice, Node, NodeKind};
 use crate::ranking::PairRanker;
 use crate::romaji::RomajiTable;
 use crate::text::{is_emoji_surface, to_katakana};
@@ -84,6 +85,36 @@ const LM_CTX_VETO_SUSPECT_NATS: f64 = 4.0;
 /// verifying uncontextualized bias overrides per conversion.
 const MAX_LM_BIAS_VETO_CHECKS: usize = 2;
 
+/// Maximum number of isolated orphaned Hiragana romaji consonants inspected
+/// per conversion range by the noisy-channel stray-consonant recovery pass.
+/// More than two suggests garbled or non-Japanese input and is left untouched.
+const MAX_STRAY_RECOVERIES: usize = 2;
+
+/// Number of top base-ranked clean lattice paths scored alongside the raw
+/// surface and counterfactual Latin-slot probes inside a single `K <= 8` LM
+/// batch (`up to 3 raw + 2 clean + 3 probes <= 8`).
+const STRAY_CLEAN_PATHS: usize = 2;
+
+/// Number of top base-ranked raw lattice paths scored alongside clean paths and
+/// counterfactual probes in the single-pass 1-stray fast path (`3 + 2 + 3 = 8`).
+const STRAY_RAW_FAST_PATHS: usize = 3;
+
+/// Maximum staggered-QWERTY Euclidean key distance (in key pitches) treated as
+/// an accidental adjacent-key motor slip (e.g. `a<->s = 1.00`, `r<->t = 1.00`,
+/// `j<->k = 1.00`, `e<->d = 1.03`, `i<->k = 1.03`, `o<->k = 1.25`).
+const STRAY_ADJACENT_MAX_DIST: f64 = 1.35;
+
+/// Minimum counterfactual Latin-slot log-likelihood margin (`Δ_slot`, nats)
+/// required to promote a stray-consonant deletion when the stray key is a
+/// QWERTY neighbor (`d_min <= 1.35`) of an immediately adjacent typed key.
+const STRAY_ADJACENT_MIN_NATS: f64 = 13.0;
+
+/// Minimum counterfactual Latin-slot log-likelihood margin (`Δ_slot`, nats)
+/// required to promote a stray-consonant deletion when the stray key is not
+/// QWERTY-adjacent (`d_min > 1.35`, e.g. cross-hand intra-word slips such as
+/// `お願いrします` or `確認しdました`).
+const STRAY_NON_ADJACENT_MIN_NATS: f64 = 18.0;
+
 /// A candidate as it appears in a segment's list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedCandidate {
@@ -121,6 +152,12 @@ pub struct SegmentPlan {
     pub shown: String,
     /// False for a range that is too long to search.
     searched: bool,
+    /// Clean reading (with recovered stray romaji consonant(s) removed) when
+    /// this segment absorbed a stray consonant; `None` for all normal segments.
+    clean_reading: Option<String>,
+    /// Raw stray-preserving surface over `range` so [`Engine::list`] always
+    /// keeps the original conversion immediately reachable at candidate #2.
+    raw_fallback: Option<String>,
 }
 
 /// How a range of a reading is split into segments and what each segment
@@ -291,6 +328,8 @@ impl Engine {
                     right_context: None,
                     shown: text.to_owned(),
                     searched,
+                    clean_reading: None,
+                    raw_fallback: None,
                 }],
                 paths: Vec::new(),
                 chosen: 0,
@@ -336,6 +375,40 @@ impl Engine {
 
         let mut chosen_effective_cost = i64::MAX;
         let lm_left_context = bias.as_deref().and_then(ConversionBias::lm_left_context);
+        // Single-pass `K <= 8` fast path for the common 1-stray-consonant case
+        // without ranking bias (`3 raw + 2 clean + 3 counterfactual probes <= 8`):
+        // runs both raw LM reranking and counterfactual stray recovery in ONE
+        // single LM forward pass (~20 ms, matching normal Japanese latency).
+        if let Some(reranker) = lm {
+            if !has_ranking_bias && reading.has_stray_romaji() && !paths.is_empty() {
+                let stray_list = reading.stray_romaji_in(range.clone());
+                if stray_list.len() == 1 {
+                    let sentence_req = SentenceRequest {
+                        reading: text,
+                        paths: &paths,
+                    };
+                    let mut base_costs = self.ranker.sentence_costs(&sentence_req);
+                    if base_costs.len() != paths.len() {
+                        base_costs = paths.iter().map(|path| path.cost).collect();
+                    }
+                    if let Some(plan) = self.plan_single_stray_single_pass(
+                        reading,
+                        range.clone(),
+                        &paths,
+                        &path_nodes,
+                        &base_costs,
+                        &lattice,
+                        stray_list[0],
+                        bias.clone(),
+                        reranker,
+                        lm_left_context,
+                    ) {
+                        return plan;
+                    }
+                }
+            }
+        }
+
         let mut lm_outcome = LmRerankOutcome::Skipped;
         let mut factorized_override: Option<FactorizedOverride> = None;
         let mut lm_veto_checks = 0usize;
@@ -527,6 +600,8 @@ impl Engine {
                             right_context: Some(specials.eos_left),
                             shown: ephemeral.surface.clone(),
                             searched: true,
+                            clean_reading: None,
+                            raw_fallback: None,
                         }],
                         paths: Vec::new(),
                         chosen: 0,
@@ -582,6 +657,8 @@ impl Engine {
                 right_context: Some(right_id),
                 shown: std::mem::take(&mut shown),
                 searched: true,
+                clean_reading: None,
+                raw_fallback: None,
             });
             seg_lattice_costs.push(full_seg_cost);
             seg_last_right_ids.push(node.right);
@@ -737,11 +814,830 @@ impl Engine {
             }
         }
 
+        if let Some(reranker) = lm {
+            if !lm_veto_timed_out && reading.has_stray_romaji() {
+                if let Some(recovered_segments) = self.try_recover_stray_consonants(
+                    reading,
+                    range,
+                    &segments,
+                    path,
+                    &lattice,
+                    bias.as_deref(),
+                    reranker,
+                    lm_left_context,
+                ) {
+                    return ConversionPlan {
+                        segments: recovered_segments,
+                        paths: Vec::new(),
+                        chosen: 0,
+                        bias,
+                    };
+                }
+            }
+        }
+
         ConversionPlan {
             segments,
             paths: if used_factorized { Vec::new() } else { paths },
             chosen: if used_factorized { 0 } else { chosen },
             bias,
+        }
+    }
+
+    /// Evaluates isolated orphaned Hiragana romaji consonants inside `range`
+    /// using a counterfactual Latin-slot likelihood test against the local LM.
+    ///
+    /// Returns `Some(segments)` covering `range` without gaps when at least one
+    /// stray consonant passes the two-tier QWERTY-motor + LM gate; returns
+    /// `None` (zero mutation) otherwise or on timeout.
+    #[allow(clippy::too_many_arguments)]
+    fn try_recover_stray_consonants(
+        &self,
+        reading: &Reading,
+        range: Range<usize>,
+        raw_segments: &[SegmentPlan],
+        raw_path: &[u32],
+        raw_lattice: &Lattice<'_>,
+        bias: Option<&ConversionBias>,
+        reranker: &dyn SentenceReranker,
+        lm_left_context: Option<&str>,
+    ) -> Option<Vec<SegmentPlan>> {
+        let stray_list = reading.stray_romaji_in(range.clone());
+        if stray_list.is_empty() || stray_list.len() > MAX_STRAY_RECOVERIES {
+            return None;
+        }
+        let view = self.dictionary.view();
+        let specials = *view.specials();
+        let raw_text = reading.slice(range.clone());
+        let raw_len = range.len();
+
+        let mut working_chars: Vec<(usize, char)> = raw_text.chars().enumerate().collect();
+        if working_chars.len() != raw_len {
+            return None;
+        }
+        let mut working_surface: String =
+            raw_segments.iter().map(|seg| seg.shown.as_str()).collect();
+        let mut working_clean_state: Option<(String, Vec<u32>, Vec<SegmentPlan>)> = None;
+        let mut approved: Vec<(usize, bool)> = Vec::new();
+        let alpha = if lm_left_context.is_some_and(|c| !c.is_empty()) {
+            LM_CTX_RERANK_ALPHA
+        } else {
+            LM_RERANK_ALPHA
+        };
+
+        for stray in stray_list.into_iter().rev() {
+            let Some(working_pos) = working_chars
+                .iter()
+                .position(|&(raw_i, _)| raw_i == stray.local_idx)
+            else {
+                continue;
+            };
+            let stray_byte_offset = match &working_clean_state {
+                None => find_literal_stray_byte_offset(
+                    raw_segments,
+                    raw_path,
+                    raw_lattice,
+                    range.start,
+                    working_pos,
+                    stray.ch,
+                ),
+                Some((ref w_text, ref w_path, ref w_segs)) => {
+                    let w_lattice = Lattice::build(view, w_text, IndexKind::Reading);
+                    find_literal_stray_byte_offset(
+                        w_segs,
+                        w_path,
+                        &w_lattice,
+                        0,
+                        working_pos,
+                        stray.ch,
+                    )
+                }
+            };
+            let Some(byte_offset) = stray_byte_offset else {
+                continue;
+            };
+            let (d_prev, d_next) = stray_neighbor_distances(&stray);
+            let d_min = d_prev.min(d_next);
+            let threshold = if d_min <= STRAY_ADJACENT_MAX_DIST {
+                STRAY_ADJACENT_MIN_NATS
+            } else {
+                STRAY_NON_ADJACENT_MIN_NATS
+            };
+
+            let cand_text: String = working_chars
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != working_pos)
+                .map(|(_, &(_, c))| c)
+                .collect();
+            if cand_text.is_empty() {
+                continue;
+            }
+            let cand_lattice = Lattice::build(view, &cand_text, IndexKind::Reading);
+            let cand_forward = cand_lattice.forward(Some(specials.bos_right));
+            let sentence_end = Some(specials.eos_left);
+
+            let want_clean = self.ranker.needs().sentence_paths.max(STRAY_CLEAN_PATHS);
+            let mut cand_paths: Vec<SentencePath> = Vec::new();
+            let mut cand_path_nodes: Vec<Vec<u32>> = Vec::new();
+            let margin = match specials.path_cost_margin {
+                0 => None,
+                m => Some(i64::from(m)),
+            };
+            let mut seen: HashSet<String> = HashSet::new();
+            cand_lattice.next_best(&cand_forward, sentence_end, margin, &mut |cost, path| {
+                let sentence = sentence_path(&cand_lattice, cost, path);
+                if seen.insert(sentence.surface()) {
+                    cand_paths.push(sentence);
+                    cand_path_nodes.push(path.to_vec());
+                }
+                cand_paths.len() < want_clean
+            });
+            if cand_paths.is_empty() {
+                continue;
+            }
+            let cand_req = SentenceRequest {
+                reading: &cand_text,
+                paths: &cand_paths,
+            };
+            let mut cand_base_costs = self.ranker.sentence_costs(&cand_req);
+            if cand_base_costs.len() != cand_paths.len() {
+                cand_base_costs = cand_paths.iter().map(|p| p.cost).collect();
+            }
+            let mut cand_order: Vec<usize> = (0..cand_paths.len()).collect();
+            cand_order.sort_by_key(|&idx| (cand_base_costs[idx], idx));
+            let n_clean = cand_order.len().min(STRAY_CLEAN_PATHS);
+            let top_clean = &cand_order[..n_clean];
+
+            // Build deduplicated single-batch LM inputs (strictly <= 8):
+            // up to 4 clean lattice paths + 1 raw surface + up to 3
+            // counterfactual Latin-slot probes (`upper(c)`, `'A'`, `'X'`).
+            let mut batch: Vec<String> = Vec::with_capacity(LM_RERANK_TOP_K);
+            let mut push_unique = |s: String| -> usize {
+                if let Some(pos) = batch.iter().position(|existing| existing == &s) {
+                    pos
+                } else {
+                    batch.push(s);
+                    batch.len() - 1
+                }
+            };
+            let clean_batch_indices: Vec<usize> = top_clean
+                .iter()
+                .map(|&idx| push_unique(cand_paths[idx].surface()))
+                .collect();
+            let raw_batch_idx = push_unique(working_surface.clone());
+            let mut keep_batch_indices = vec![raw_batch_idx];
+            for probe_char in [stray.ch.to_ascii_uppercase(), 'A', 'X'] {
+                let mut probe = String::with_capacity(working_surface.len());
+                probe.push_str(&working_surface[..byte_offset]);
+                probe.push(probe_char);
+                probe.push_str(&working_surface[byte_offset + 1..]);
+                let idx = push_unique(probe);
+                if !keep_batch_indices.contains(&idx) {
+                    keep_batch_indices.push(idx);
+                }
+            }
+
+            let batch_refs: Vec<&str> = batch.iter().map(String::as_str).collect();
+            let scores = match lm_left_context {
+                Some(ctx) if !ctx.is_empty() => {
+                    reranker.score_candidates_with_context(ctx, &batch_refs, LM_RERANK_BUDGET_MS)
+                }
+                _ => reranker.score_candidates(&batch_refs, LM_RERANK_BUDGET_MS),
+            };
+            let Some(scores) = scores else {
+                // Timeout: fail closed and stop further LM work in this pass.
+                break;
+            };
+            if scores.len() != batch.len() || !scores.iter().all(|s| s.is_finite()) {
+                break;
+            }
+
+            let clean_adjusted: Vec<f64> = top_clean
+                .iter()
+                .zip(clean_batch_indices.iter())
+                .map(|(&path_idx, &b_idx)| {
+                    f64::from(scores[b_idx])
+                        + LM_HETERONYM_PRIOR_GAMMA
+                            * heteronym_log_reading_prior(view, &cand_paths[path_idx])
+                })
+                .collect();
+            let max_clean = clean_adjusted
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            let mut best_clean_rank = 0usize;
+            let mut best_clean_cost = i64::MAX;
+            for (rank, (&path_idx, &adj_score)) in
+                top_clean.iter().zip(clean_adjusted.iter()).enumerate()
+            {
+                let diff = (max_clean - adj_score).max(0.0);
+                let scaled = (diff * alpha).round();
+                let penalty = if scaled >= i64::MAX as f64 {
+                    i64::MAX
+                } else {
+                    scaled as i64
+                };
+                let eff = cand_base_costs[path_idx].saturating_add(penalty);
+                if eff < best_clean_cost {
+                    best_clean_cost = eff;
+                    best_clean_rank = rank;
+                }
+            }
+
+            let s_clean = clean_adjusted[best_clean_rank];
+            let best_keep = keep_batch_indices
+                .iter()
+                .map(|&b_idx| f64::from(scores[b_idx]))
+                .fold(f64::NEG_INFINITY, f64::max);
+            let delta_slot = s_clean - best_keep;
+            if delta_slot < threshold {
+                continue;
+            }
+
+            let winning_path_idx = top_clean[best_clean_rank];
+            let winning_nodes = cand_path_nodes[winning_path_idx].clone();
+            let Some(clean_segs) = build_plain_segments(&cand_lattice, &winning_nodes, 0, view)
+            else {
+                continue;
+            };
+            approved.push((stray.local_idx, d_prev <= d_next));
+            working_chars.remove(working_pos);
+            working_surface = clean_segs.iter().map(|s| s.shown.as_str()).collect();
+            working_clean_state = Some((cand_text, winning_nodes, clean_segs));
+        }
+
+        if approved.is_empty() {
+            return None;
+        }
+        let (final_clean_text, _final_nodes, clean_segments) = working_clean_state?;
+        if clean_segments.is_empty() {
+            return None;
+        }
+        let clean_len = working_chars.len();
+        let clean_to_raw: Vec<usize> = working_chars.iter().map(|&(raw_i, _)| raw_i).collect();
+        let attach_left_by_raw: HashMap<usize, bool> = approved.into_iter().collect();
+
+        // Map clean segment boundaries back onto `0..=raw_len` without gaps.
+        let m = clean_segments.len();
+        let mut boundaries: Vec<usize> = Vec::with_capacity(m + 1);
+        boundaries.push(0);
+        for k in 1..m {
+            let prev_end = clean_segments[k - 1].range.end;
+            let next_start = clean_segments[k].range.start;
+            if prev_end == 0 || prev_end != next_start || next_start >= clean_len {
+                return None;
+            }
+            let left_raw_end = clean_to_raw[prev_end - 1] + 1;
+            let right_raw_start = clean_to_raw[next_start];
+            let boundary = if left_raw_end == right_raw_start {
+                left_raw_end
+            } else {
+                // One approved stray consonant sits strictly between segment
+                // `k - 1` and segment `k`; attach it to whichever side was
+                // closer on QWERTY (defaulting to left).
+                let attach_left = attach_left_by_raw
+                    .get(&left_raw_end)
+                    .copied()
+                    .unwrap_or(true);
+                if attach_left {
+                    right_raw_start
+                } else {
+                    left_raw_end
+                }
+            };
+            boundaries.push(boundary);
+        }
+        boundaries.push(raw_len);
+
+        let clean_char_offsets: Vec<usize> = final_clean_text
+            .char_indices()
+            .map(|(byte_idx, _)| byte_idx)
+            .chain(std::iter::once(final_clean_text.len()))
+            .collect();
+
+        let mut mapped_segments: Vec<SegmentPlan> = Vec::with_capacity(m);
+        for (k, clean_seg) in clean_segments.into_iter().enumerate() {
+            let raw_start = boundaries[k];
+            let raw_end = boundaries[k + 1];
+            if raw_start >= raw_end {
+                return None;
+            }
+            let raw_seg_range = (range.start + raw_start)..(range.start + raw_end);
+            let absorbed_stray = (raw_end - raw_start) > clean_seg.range.len();
+            let (clean_reading, raw_fallback) = if absorbed_stray {
+                let c_from = *clean_char_offsets.get(clean_seg.range.start)?;
+                let c_to = *clean_char_offsets.get(clean_seg.range.end)?;
+                let clean_slice = final_clean_text.get(c_from..c_to)?.to_owned();
+                let raw_slice = reading.slice(raw_seg_range.clone());
+                let fallback = self.best_surface_for_span(
+                    raw_slice,
+                    clean_seg.left_context,
+                    clean_seg.right_context,
+                );
+                (Some(clean_slice), Some(fallback))
+            } else {
+                (None, None)
+            };
+            mapped_segments.push(SegmentPlan {
+                range: raw_seg_range,
+                left_context: clean_seg.left_context,
+                right_context: clean_seg.right_context,
+                shown: clean_seg.shown,
+                searched: true,
+                clean_reading,
+                raw_fallback,
+            });
+        }
+
+        // Preserve any non-stray ephemeral / adaptation / personal-learning
+        // exact-reading preference on unaffected segments of the same sentence.
+        if let Some(active_bias) = bias.filter(|b| b.has_ranking_bias()) {
+            let mut prev_shown: Option<String> = None;
+            for seg in &mut mapped_segments {
+                if seg.clean_reading.is_none() {
+                    let seg_reading = reading.slice(seg.range.clone());
+                    let prev = prev_shown.as_deref();
+                    let base_particle_guard = seg
+                        .right_context
+                        .is_some_and(|right_id| right_id != specials.eos_left)
+                        && seg.shown == seg_reading
+                        && is_single_char_particle(seg_reading);
+                    if let Some(adapted) = active_bias.adapted_surface(seg_reading) {
+                        if seg.shown != adapted
+                            && !base_particle_guard
+                            && is_plausible_override(
+                                view,
+                                active_bias,
+                                seg_reading,
+                                adapted,
+                                ADAPTATION_BONUS,
+                                seg.left_context,
+                                seg.right_context,
+                                None,
+                                false,
+                            )
+                        {
+                            seg.shown = adapted.to_owned();
+                        }
+                    } else if let Some((preferred, max_bonus, is_pair)) =
+                        active_bias.personal_preferred(prev, seg_reading)
+                    {
+                        if seg.shown != preferred
+                            && (is_pair || !base_particle_guard)
+                            && is_plausible_override(
+                                view,
+                                active_bias,
+                                seg_reading,
+                                preferred,
+                                max_bonus,
+                                seg.left_context,
+                                seg.right_context,
+                                None,
+                                !is_pair,
+                            )
+                        {
+                            seg.shown = preferred.to_owned();
+                        }
+                    } else if let Some(ephemeral) = active_bias.ephemeral_for(seg_reading) {
+                        if seg.shown != ephemeral.surface && !base_particle_guard {
+                            let eph_bonus = active_bias.segment_bonus(
+                                prev,
+                                seg_reading,
+                                &ephemeral.surface,
+                                &[],
+                                true,
+                            );
+                            let eph_cost = EPHEMERAL_CANDIDATE_COST.saturating_sub(eph_bonus);
+                            let seg_cost = self.best_cost_for_span(
+                                seg_reading,
+                                seg.left_context,
+                                seg.right_context,
+                            );
+                            if eph_cost < seg_cost {
+                                seg.shown = ephemeral.surface.clone();
+                            }
+                        }
+                    }
+                }
+                prev_shown = Some(seg.shown.clone());
+            }
+        }
+
+        Some(mapped_segments)
+    }
+
+    /// Single-pass `K <= 8` fast path for the common 1-stray-consonant case
+    /// without ranking bias: scores up to 3 raw paths, 2 clean paths, and 3
+    /// counterfactual Latin-slot probes (`upper`, `'A'`, `'X'`) in ONE single
+    /// `score_candidates` call (~20 ms), returning either the recovered clean
+    /// [`ConversionPlan`] or the LM-reranked raw [`ConversionPlan`].
+    #[allow(clippy::too_many_arguments)]
+    fn plan_single_stray_single_pass(
+        &self,
+        reading: &Reading,
+        range: Range<usize>,
+        raw_paths: &[SentencePath],
+        raw_path_nodes: &[Vec<u32>],
+        raw_base_costs: &[i64],
+        raw_lattice: &Lattice<'_>,
+        stray: StrayRomaji,
+        bias: Option<Arc<ConversionBias>>,
+        reranker: &dyn SentenceReranker,
+        lm_left_context: Option<&str>,
+    ) -> Option<ConversionPlan> {
+        let view = self.dictionary.view();
+        let specials = *view.specials();
+        let raw_text = reading.slice(range.clone());
+        let raw_len = range.len();
+
+        let mut raw_order: Vec<usize> = (0..raw_paths.len()).collect();
+        raw_order.sort_by_key(|&idx| (raw_base_costs[idx], idx));
+        let n_raw = raw_order.len().min(STRAY_RAW_FAST_PATHS);
+        let top_raw = &raw_order[..n_raw];
+        let raw0_idx = top_raw[0];
+        let raw0_nodes = raw_path_nodes.get(raw0_idx)?;
+        let raw0_segs = build_plain_segments(raw_lattice, raw0_nodes, range.start, view)?;
+        let raw0_surface: String = raw0_segs.iter().map(|s| s.shown.as_str()).collect();
+        let raw0_byte_offset = find_literal_stray_byte_offset(
+            &raw0_segs,
+            raw0_nodes,
+            raw_lattice,
+            range.start,
+            stray.local_idx,
+            stray.ch,
+        )?;
+
+        let cand_text: String = raw_text
+            .chars()
+            .enumerate()
+            .filter(|&(i, _)| i != stray.local_idx)
+            .map(|(_, c)| c)
+            .collect();
+        if cand_text.is_empty() {
+            return None;
+        }
+        let cand_lattice = Lattice::build(view, &cand_text, IndexKind::Reading);
+        let cand_forward = cand_lattice.forward(Some(specials.bos_right));
+        let sentence_end = Some(specials.eos_left);
+        let want_clean = self.ranker.needs().sentence_paths.max(STRAY_CLEAN_PATHS);
+        let mut cand_paths: Vec<SentencePath> = Vec::new();
+        let mut cand_path_nodes: Vec<Vec<u32>> = Vec::new();
+        let margin = match specials.path_cost_margin {
+            0 => None,
+            m => Some(i64::from(m)),
+        };
+        let mut seen: HashSet<String> = HashSet::new();
+        cand_lattice.next_best(&cand_forward, sentence_end, margin, &mut |cost, path| {
+            let sentence = sentence_path(&cand_lattice, cost, path);
+            if seen.insert(sentence.surface()) {
+                cand_paths.push(sentence);
+                cand_path_nodes.push(path.to_vec());
+            }
+            cand_paths.len() < want_clean
+        });
+        if cand_paths.is_empty() {
+            return None;
+        }
+        let cand_req = SentenceRequest {
+            reading: &cand_text,
+            paths: &cand_paths,
+        };
+        let mut cand_base_costs = self.ranker.sentence_costs(&cand_req);
+        if cand_base_costs.len() != cand_paths.len() {
+            cand_base_costs = cand_paths.iter().map(|p| p.cost).collect();
+        }
+        let mut cand_order: Vec<usize> = (0..cand_paths.len()).collect();
+        cand_order.sort_by_key(|&idx| (cand_base_costs[idx], idx));
+        let n_clean = cand_order.len().min(STRAY_CLEAN_PATHS);
+        let top_clean = &cand_order[..n_clean];
+
+        let mut batch: Vec<String> = Vec::with_capacity(LM_RERANK_TOP_K);
+        let mut push_unique = |s: String| -> usize {
+            if let Some(pos) = batch.iter().position(|existing| existing == &s) {
+                pos
+            } else {
+                batch.push(s);
+                batch.len() - 1
+            }
+        };
+        let raw_batch_indices: Vec<usize> = top_raw
+            .iter()
+            .map(|&idx| push_unique(raw_paths[idx].surface()))
+            .collect();
+        let clean_batch_indices: Vec<usize> = top_clean
+            .iter()
+            .map(|&idx| push_unique(cand_paths[idx].surface()))
+            .collect();
+        let mut probe_batch_indices: Vec<usize> = vec![raw_batch_indices[0]];
+        for probe_char in [stray.ch.to_ascii_uppercase(), 'A', 'X'] {
+            let mut probe = String::with_capacity(raw0_surface.len());
+            probe.push_str(&raw0_surface[..raw0_byte_offset]);
+            probe.push(probe_char);
+            probe.push_str(&raw0_surface[raw0_byte_offset + 1..]);
+            let idx = push_unique(probe);
+            if !probe_batch_indices.contains(&idx) {
+                probe_batch_indices.push(idx);
+            }
+        }
+
+        let batch_refs: Vec<&str> = batch.iter().map(String::as_str).collect();
+        let (scores, alpha) = match lm_left_context {
+            Some(ctx) if !ctx.is_empty() => (
+                reranker.score_candidates_with_context(ctx, &batch_refs, LM_RERANK_BUDGET_MS),
+                LM_CTX_RERANK_ALPHA,
+            ),
+            _ => (
+                reranker.score_candidates(&batch_refs, LM_RERANK_BUDGET_MS),
+                LM_RERANK_ALPHA,
+            ),
+        };
+        let Some(scores) = scores else {
+            // Timeout: return base-ranked raw conversion immediately without
+            // attempting another LM call.
+            return Some(ConversionPlan {
+                segments: raw0_segs,
+                paths: raw_paths.to_vec(),
+                chosen: raw0_idx,
+                bias,
+            });
+        };
+        if scores.len() != batch.len() || !scores.iter().all(|s| s.is_finite()) {
+            return Some(ConversionPlan {
+                segments: raw0_segs,
+                paths: raw_paths.to_vec(),
+                chosen: raw0_idx,
+                bias,
+            });
+        }
+
+        // 1. Pick best LM-reranked raw path among `top_raw`.
+        let raw_adjusted: Vec<f64> = top_raw
+            .iter()
+            .zip(raw_batch_indices.iter())
+            .map(|(&path_idx, &b_idx)| {
+                f64::from(scores[b_idx])
+                    + LM_HETERONYM_PRIOR_GAMMA
+                        * heteronym_log_reading_prior(view, &raw_paths[path_idx])
+            })
+            .collect();
+        let max_raw = raw_adjusted
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let mut best_raw_rank = 0usize;
+        let mut best_raw_cost = i64::MAX;
+        for (rank, (&path_idx, &adj)) in top_raw.iter().zip(raw_adjusted.iter()).enumerate() {
+            let penalty = (((max_raw - adj).max(0.0)) * alpha).round() as i64;
+            let eff = raw_base_costs[path_idx].saturating_add(penalty);
+            if eff < best_raw_cost {
+                best_raw_cost = eff;
+                best_raw_rank = rank;
+            }
+        }
+        let best_raw_idx = top_raw[best_raw_rank];
+        let best_raw_score = f64::from(scores[raw_batch_indices[best_raw_rank]]);
+
+        // 2. Pick best LM-reranked clean path among `top_clean`.
+        let clean_adjusted: Vec<f64> = top_clean
+            .iter()
+            .zip(clean_batch_indices.iter())
+            .map(|(&path_idx, &b_idx)| {
+                f64::from(scores[b_idx])
+                    + LM_HETERONYM_PRIOR_GAMMA
+                        * heteronym_log_reading_prior(view, &cand_paths[path_idx])
+            })
+            .collect();
+        let max_clean = clean_adjusted
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let mut best_clean_rank = 0usize;
+        let mut best_clean_cost = i64::MAX;
+        for (rank, (&path_idx, &adj)) in top_clean.iter().zip(clean_adjusted.iter()).enumerate() {
+            let penalty = (((max_clean - adj).max(0.0)) * alpha).round() as i64;
+            let eff = cand_base_costs[path_idx].saturating_add(penalty);
+            if eff < best_clean_cost {
+                best_clean_cost = eff;
+                best_clean_rank = rank;
+            }
+        }
+        let s_clean = clean_adjusted[best_clean_rank];
+
+        // 3. Evaluate counterfactual Latin-slot margin against `raw0` probes and `best_raw`.
+        let (d_prev, d_next) = stray_neighbor_distances(&stray);
+        let d_min = d_prev.min(d_next);
+        let threshold = if d_min <= STRAY_ADJACENT_MAX_DIST {
+            STRAY_ADJACENT_MIN_NATS
+        } else {
+            STRAY_NON_ADJACENT_MIN_NATS
+        };
+        let mut best_keep = probe_batch_indices
+            .iter()
+            .map(|&b_idx| f64::from(scores[b_idx]))
+            .fold(best_raw_score, f64::max);
+        let mut approved = (s_clean - best_keep) >= threshold;
+
+        // If a secondary raw path beat `raw0` AND clean still cleared threshold,
+        // verify counterfactual probes on `best_raw`'s exact surface before approving.
+        if approved && best_raw_idx != raw0_idx {
+            approved = false;
+            if let Some(best_raw_nodes) = raw_path_nodes.get(best_raw_idx) {
+                if let Some(best_raw_segs) =
+                    build_plain_segments(raw_lattice, best_raw_nodes, range.start, view)
+                {
+                    if let Some(off) = find_literal_stray_byte_offset(
+                        &best_raw_segs,
+                        best_raw_nodes,
+                        raw_lattice,
+                        range.start,
+                        stray.local_idx,
+                        stray.ch,
+                    ) {
+                        let best_raw_surf: String =
+                            best_raw_segs.iter().map(|s| s.shown.as_str()).collect();
+                        let clean_surf = cand_paths[top_clean[best_clean_rank]].surface();
+                        let mut confirm: Vec<String> = vec![clean_surf, best_raw_surf.clone()];
+                        for probe_char in [stray.ch.to_ascii_uppercase(), 'A', 'X'] {
+                            let mut probe = String::with_capacity(best_raw_surf.len());
+                            probe.push_str(&best_raw_surf[..off]);
+                            probe.push(probe_char);
+                            probe.push_str(&best_raw_surf[off + 1..]);
+                            if !confirm.contains(&probe) {
+                                confirm.push(probe);
+                            }
+                        }
+                        let refs: Vec<&str> = confirm.iter().map(String::as_str).collect();
+                        let confirm_scores =
+                            match lm_left_context {
+                                Some(ctx) if !ctx.is_empty() => reranker
+                                    .score_candidates_with_context(ctx, &refs, LM_RERANK_BUDGET_MS),
+                                _ => reranker.score_candidates(&refs, LM_RERANK_BUDGET_MS),
+                            };
+                        if let Some(cs) = confirm_scores {
+                            if cs.len() == confirm.len() && cs.iter().all(|s| s.is_finite()) {
+                                let c_prior = heteronym_log_reading_prior(
+                                    view,
+                                    &cand_paths[top_clean[best_clean_rank]],
+                                );
+                                let sc = f64::from(cs[0]) + LM_HETERONYM_PRIOR_GAMMA * c_prior;
+                                best_keep = cs[1..]
+                                    .iter()
+                                    .map(|&s| f64::from(s))
+                                    .fold(f64::NEG_INFINITY, f64::max);
+                                approved = (sc - best_keep) >= threshold;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !approved {
+            let best_raw_segs = if best_raw_idx == raw0_idx {
+                raw0_segs
+            } else {
+                build_plain_segments(
+                    raw_lattice,
+                    raw_path_nodes.get(best_raw_idx)?,
+                    range.start,
+                    view,
+                )?
+            };
+            return Some(ConversionPlan {
+                segments: best_raw_segs,
+                paths: raw_paths.to_vec(),
+                chosen: best_raw_idx,
+                bias,
+            });
+        }
+
+        // Approved: map clean segments back onto `range` without gaps and attach
+        // raw stray-preserving fallback surface for candidate #2.
+        let winning_clean_nodes = &cand_path_nodes[top_clean[best_clean_rank]];
+        let clean_segments = build_plain_segments(&cand_lattice, winning_clean_nodes, 0, view)?;
+        let clean_to_raw: Vec<usize> = (0..raw_len).filter(|&i| i != stray.local_idx).collect();
+        let attach_left = d_prev <= d_next;
+        let m = clean_segments.len();
+        let mut boundaries: Vec<usize> = Vec::with_capacity(m + 1);
+        boundaries.push(0);
+        for k in 1..m {
+            let prev_end = clean_segments[k - 1].range.end;
+            let next_start = clean_segments[k].range.start;
+            if prev_end == 0 || prev_end != next_start || next_start >= clean_to_raw.len() {
+                return None;
+            }
+            let left_raw_end = clean_to_raw[prev_end - 1] + 1;
+            let right_raw_start = clean_to_raw[next_start];
+            let boundary = if left_raw_end == right_raw_start {
+                left_raw_end
+            } else if attach_left {
+                right_raw_start
+            } else {
+                left_raw_end
+            };
+            boundaries.push(boundary);
+        }
+        boundaries.push(raw_len);
+
+        let clean_char_offsets: Vec<usize> = cand_text
+            .char_indices()
+            .map(|(byte_idx, _)| byte_idx)
+            .chain(std::iter::once(cand_text.len()))
+            .collect();
+        let mut mapped_segments: Vec<SegmentPlan> = Vec::with_capacity(m);
+        for (k, clean_seg) in clean_segments.into_iter().enumerate() {
+            let raw_start = boundaries[k];
+            let raw_end = boundaries[k + 1];
+            if raw_start >= raw_end {
+                return None;
+            }
+            let raw_seg_range = (range.start + raw_start)..(range.start + raw_end);
+            let absorbed_stray = (raw_end - raw_start) > clean_seg.range.len();
+            let (clean_reading, raw_fallback) = if absorbed_stray {
+                let c_from = *clean_char_offsets.get(clean_seg.range.start)?;
+                let c_to = *clean_char_offsets.get(clean_seg.range.end)?;
+                let clean_slice = cand_text.get(c_from..c_to)?.to_owned();
+                let raw_slice = reading.slice(raw_seg_range.clone());
+                let fallback = self.best_surface_for_span(
+                    raw_slice,
+                    clean_seg.left_context,
+                    clean_seg.right_context,
+                );
+                (Some(clean_slice), Some(fallback))
+            } else {
+                (None, None)
+            };
+            mapped_segments.push(SegmentPlan {
+                range: raw_seg_range,
+                left_context: clean_seg.left_context,
+                right_context: clean_seg.right_context,
+                shown: clean_seg.shown,
+                searched: true,
+                clean_reading,
+                raw_fallback,
+            });
+        }
+
+        Some(ConversionPlan {
+            segments: mapped_segments,
+            paths: Vec::new(),
+            chosen: 0,
+            bias,
+        })
+    }
+
+    /// Computes the lowest lattice cost for a single segment span, used to
+    /// guard ephemeral promotion on non-stray segments of a recovered plan.
+    fn best_cost_for_span(
+        &self,
+        text: &str,
+        left_context: Option<u16>,
+        right_context: Option<u16>,
+    ) -> i64 {
+        let view = self.dictionary.view();
+        let lattice = Lattice::build(view, text, IndexKind::Reading);
+        let forward = lattice.forward(left_context);
+        let Some(path) = lattice.best_path(&forward, right_context) else {
+            return i64::MAX;
+        };
+        let mut cost = 0i64;
+        let mut prev_right = left_context;
+        for node in path.iter().filter_map(|&idx| lattice.node(idx)) {
+            if let Some(prev) = prev_right {
+                cost = cost.saturating_add(i64::from(view.connection(prev, node.left)));
+            }
+            cost = cost.saturating_add(i64::from(node.cost));
+            prev_right = Some(node.right);
+        }
+        if let (Some(prev), Some(right)) = (prev_right, right_context) {
+            cost = cost.saturating_add(i64::from(view.connection(prev, right)));
+        }
+        cost
+    }
+
+    /// Computes the lowest-cost dictionary/lattice surface for a single segment
+    /// reading span, used as the raw stray-preserving fallback candidate (#2).
+    fn best_surface_for_span(
+        &self,
+        text: &str,
+        left_context: Option<u16>,
+        right_context: Option<u16>,
+    ) -> String {
+        let view = self.dictionary.view();
+        let lattice = Lattice::build(view, text, IndexKind::Reading);
+        let forward = lattice.forward(left_context);
+        let Some(path) = lattice.best_path(&forward, right_context) else {
+            return text.to_owned();
+        };
+        let mut out = String::new();
+        for node in path.iter().filter_map(|&idx| lattice.node(idx)) {
+            lattice.write_output(node, &mut out);
+        }
+        if out.is_empty() {
+            text.to_owned()
+        } else {
+            out
         }
     }
 
@@ -761,6 +1657,15 @@ impl Engine {
             .checked_sub(1)
             .and_then(|prev| plan.segments.get(prev))
             .map(|prev| prev.shown.as_str());
+        if let Some(clean_reading) = segment.clean_reading.as_deref() {
+            return Some(self.stray_recovered_segment(
+                reading,
+                segment,
+                clean_reading,
+                prev_surface,
+                plan.bias.as_deref(),
+            ));
+        }
         let sentence = (!plan.paths.is_empty()).then_some(SentenceContext {
             paths: &plan.paths,
             chosen: plan.chosen,
@@ -776,6 +1681,63 @@ impl Engine {
             sentence,
             plan.bias.as_deref(),
         ))
+    }
+
+    /// Builds the candidate list for a segment that absorbed an approved stray
+    /// romaji consonant: clean conversion candidates lead (with `segment.shown`
+    /// at index 0), the raw stray-preserving surface is guaranteed right at
+    /// index 1 (one Space tap away), and all raw script forms remain available.
+    fn stray_recovered_segment(
+        &self,
+        reading: &Reading,
+        segment: &SegmentPlan,
+        clean_reading: &str,
+        prev_surface: Option<&str>,
+        bias: Option<&ConversionBias>,
+    ) -> ConvertedSegment {
+        let raw_reading = reading.slice(segment.range.clone());
+        let raw_spelling = reading.spelling(segment.range.clone(), &self.romaji);
+        let clean_spelling = self.romaji.romanize(clean_reading);
+        let clean_request = SegmentRequest {
+            reading: clean_reading,
+            spelling: &clean_spelling,
+            left_context: segment.left_context,
+            right_context: segment.right_context,
+            with_words: self.ranker.needs().words || bias.is_some(),
+            sentence: None,
+        };
+        let mut candidates = self.candidates_with(&clean_request, prev_surface, bias);
+        // Contract C07: `KanaFallback` must strictly match `segment.reading` (`raw_reading`).
+        for cand in &mut candidates {
+            if cand.source == CandidateSource::KanaFallback && cand.surface != raw_reading {
+                cand.source = CandidateSource::Composed;
+            }
+        }
+        put_first(&mut candidates, &segment.shown);
+        if let Some(raw_fb) = segment.raw_fallback.as_deref() {
+            if !raw_fb.is_empty() && raw_fb != segment.shown {
+                put_at_index(&mut candidates, 1, raw_fb, CandidateSource::Composed);
+            }
+        }
+        let mut next_id = candidates.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        for form in ScriptForm::ALL {
+            if let Some(surface) = form.for_reading(raw_reading, &raw_spelling) {
+                if !surface.is_empty() && !candidates.iter().any(|c| c.surface == surface) {
+                    candidates.push(ListedCandidate {
+                        id: next_id,
+                        surface,
+                        source: form.source(),
+                        cost: UNRANKED_COST,
+                    });
+                    next_id += 1;
+                }
+            }
+        }
+        ConvertedSegment {
+            range: segment.range.clone(),
+            spelling: raw_spelling,
+            candidates,
+        }
     }
 
     /// Plans a conversion and lists every segment at once. A session lists
@@ -1502,6 +2464,186 @@ fn put_first(candidates: &mut Vec<ListedCandidate>, shown: &str) {
             );
         }
     }
+}
+
+/// Moves `surface` to display index `target_idx` (or appends/inserts it there
+/// with a fresh unique candidate id), preserving the relative order of all
+/// other candidates.
+fn put_at_index(
+    candidates: &mut Vec<ListedCandidate>,
+    target_idx: usize,
+    surface: &str,
+    source: CandidateSource,
+) {
+    let idx = target_idx.min(candidates.len());
+    match candidates.iter().position(|c| c.surface == surface) {
+        Some(pos) if pos == idx => {}
+        Some(pos) => {
+            let item = candidates.remove(pos);
+            let insert_at = target_idx.min(candidates.len());
+            candidates.insert(insert_at, item);
+        }
+        None => {
+            let id = candidates.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+            candidates.insert(
+                idx,
+                ListedCandidate {
+                    id,
+                    surface: surface.to_owned(),
+                    source,
+                    cost: UNRANKED_COST,
+                },
+            );
+        }
+    }
+}
+
+/// Staggered-QWERTY `(row, col)` coordinates in key pitches for ASCII letters.
+fn qwerty_key_pos(c: char) -> Option<(f64, f64)> {
+    let c = c.to_ascii_lowercase();
+    if let Some(col) = "qwertyuiop".find(c) {
+        return Some((0.0, col as f64));
+    }
+    if let Some(col) = "asdfghjkl".find(c) {
+        return Some((1.0, col as f64 + 0.25));
+    }
+    if let Some(col) = "zxcvbnm".find(c) {
+        return Some((2.0, col as f64 + 0.75));
+    }
+    None
+}
+
+/// Euclidean distance in key pitches between two ASCII letters on standard
+/// staggered QWERTY, or `f64::INFINITY` when either key is outside `a..=z`.
+fn qwerty_key_distance(a: char, b: char) -> f64 {
+    match (qwerty_key_pos(a), qwerty_key_pos(b)) {
+        (Some((r1, c1)), Some((r2, c2))) => ((r1 - r2).powi(2) + (c1 - c2).powi(2)).sqrt(),
+        _ => f64::INFINITY,
+    }
+}
+
+fn stray_neighbor_distances(stray: &StrayRomaji) -> (f64, f64) {
+    let d_prev = stray
+        .prev_key
+        .map_or(f64::INFINITY, |k| qwerty_key_distance(k, stray.ch));
+    let d_next = stray
+        .next_key
+        .map_or(f64::INFINITY, |k| qwerty_key_distance(stray.ch, k));
+    (d_prev, d_next)
+}
+
+/// Builds plain [`SegmentPlan`] entries from a lattice path covering `0..lattice.len()`.
+fn build_plain_segments(
+    lattice: &Lattice<'_>,
+    path: &[u32],
+    range_start: usize,
+    view: View<'_>,
+) -> Option<Vec<SegmentPlan>> {
+    let specials = *view.specials();
+    let mut segments = Vec::new();
+    let mut segment_start = 0usize;
+    let mut left_context = Some(specials.bos_right);
+    let mut shown = String::new();
+    let mut nodes = path
+        .iter()
+        .filter_map(|&index| lattice.node(index))
+        .peekable();
+    while let Some(node) = nodes.next() {
+        lattice.write_output(node, &mut shown);
+        let next = nodes.peek().copied();
+        if next.is_some_and(|next| !lattice.is_boundary(node, next)) {
+            continue;
+        }
+        let right_id = next.map_or(specials.eos_left, |next| next.left);
+        segments.push(SegmentPlan {
+            range: range_start + segment_start..range_start + node.end,
+            left_context,
+            right_context: Some(right_id),
+            shown: std::mem::take(&mut shown),
+            searched: true,
+            clean_reading: None,
+            raw_fallback: None,
+        });
+        segment_start = node.end;
+        left_context = Some(node.right);
+    }
+    if segment_start != lattice.len() || segments.is_empty() {
+        return None;
+    }
+    Some(segments)
+}
+
+/// Locates the exact byte offset of an unconsumed 1-character stray consonant
+/// node at `local_idx` inside the concatenated `segments` surface.
+///
+/// Accepts either `NodeKind::Literal` or a 1-character identity dictionary
+/// entry (e.g. `w -> w`) covering strictly `local_idx..local_idx + 1` whose
+/// emitted surface is `ch`. Returns `None` if `local_idx` was consumed by a
+/// multi-character dictionary/ephemeral word or rewritten to another surface.
+fn find_literal_stray_byte_offset(
+    segments: &[SegmentPlan],
+    path: &[u32],
+    lattice: &Lattice<'_>,
+    range_start: usize,
+    local_idx: usize,
+    ch: char,
+) -> Option<usize> {
+    let is_stray_node = |node: &Node| -> bool {
+        if node.start != local_idx || node.end != local_idx + 1 {
+            return false;
+        }
+        if node.kind == NodeKind::Literal {
+            return true;
+        }
+        let mut out = String::new();
+        lattice.write_output(node, &mut out);
+        out.len() == 1 && out.as_bytes()[0] == ch as u8
+    };
+    let has_stray_node = path
+        .iter()
+        .filter_map(|&idx| lattice.node(idx))
+        .any(is_stray_node);
+    if !has_stray_node {
+        return None;
+    }
+    let abs_idx = range_start + local_idx;
+    let mut byte_offset = 0usize;
+    for seg in segments {
+        if seg.range.start <= abs_idx && abs_idx < seg.range.end {
+            if seg.range.start == abs_idx && seg.range.end == abs_idx + 1 {
+                if seg.shown.len() == 1 && seg.shown.as_bytes()[0] == ch as u8 {
+                    return Some(byte_offset);
+                }
+                return None;
+            }
+            // Multi-char segment containing the stray node: reconstruct from
+            // path nodes first for exact byte positioning.
+            let seg_local_start = seg.range.start.saturating_sub(range_start);
+            let seg_local_end = seg.range.end.saturating_sub(range_start);
+            let mut reconstructed = String::new();
+            let mut literal_offset_in_seg: Option<usize> = None;
+            for node in path.iter().filter_map(|&idx| lattice.node(idx)) {
+                if node.start >= seg_local_start && node.end <= seg_local_end {
+                    if is_stray_node(node) {
+                        literal_offset_in_seg = Some(reconstructed.len());
+                    }
+                    lattice.write_output(node, &mut reconstructed);
+                }
+            }
+            if reconstructed == seg.shown {
+                return literal_offset_in_seg.map(|off| byte_offset + off);
+            }
+            // Segment surface was replaced by bias/recombination: only accept
+            // when `ch` appears uniquely inside `seg.shown`.
+            let mut matches = seg.shown.match_indices(ch);
+            if let (Some((first, _)), None) = (matches.next(), matches.next()) {
+                return Some(byte_offset + first);
+            }
+            return None;
+        }
+        byte_offset += seg.shown.len();
+    }
+    None
 }
 
 /// Keeps one candidate per surface, at the position of its first occurrence.
@@ -2686,6 +3828,244 @@ mod tests {
         assert!(
             override_plan2.is_none(),
             "must not synthesize a combination already directly evaluated inside top_k"
+        );
+    }
+
+    #[test]
+    fn stray_romaji_recovery_gates_counterfactual_probes_and_keeps_raw_fallback() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::composer::Composer;
+        use crate::dict::compile::{compile, Source};
+        use crate::dict::Image;
+
+        let meta = "\
+label\tsynthetic-stray
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t1\t1\t4000\t1200
+number\t1\t1\t3000
+literal\t2\t2\t3000
+symbol\t1\t1\t2500
+path_cost_margin\t10000
+";
+        let entries = "\
+たとえば\t例えば\t1\t1\t1000
+たとえば\t譬えば\t1\t1\t1500
+このように\tこのように\t1\t1\t1000
+この\tこの\t1\t1\t1000
+さいず\tサイズ\t1\t1\t1000
+かくにん\t確認\t1\t1\t1000
+しました\tしました\t1\t1\t1000
+かくにんしました\t確認しました\t1\t1\t800
+";
+        let connection = "\
+3 3
+row 0  0 500 500
+row 1  0 500 500
+row 2  0 500 500
+";
+        let boundary = "\
+* * 1
+";
+        let compiled = compile(&Source {
+            meta,
+            entries: &[entries],
+            connection,
+            boundary,
+        })
+        .expect("compile synthetic stray dict");
+        let dict = Dictionary::from_image(Image::new(compiled.image)).expect("open");
+        let engine = Engine::with_dictionary(dict);
+
+        let compose = |keys: &str| -> Reading {
+            let mut c = Composer::new();
+            for ch in keys.chars() {
+                c.insert(ch, engine.romaji());
+            }
+            c.reading()
+        };
+
+        struct MockStrayLm {
+            calls: AtomicUsize,
+            timeout_on_second: bool,
+        }
+        impl SentenceReranker for MockStrayLm {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.timeout_on_second && n >= 1 {
+                    return None;
+                }
+                assert!(
+                    surfaces.len() <= LM_RERANK_TOP_K,
+                    "stray batch must stay within K={LM_RERANK_TOP_K}, got {}",
+                    surfaces.len()
+                );
+                Some(
+                    surfaces
+                        .iter()
+                        .map(|&s| match s {
+                            // 1. Adjacent prose typo (`tatoebaskonoyouni`): clean beats all probes by +16 nats.
+                            "例えばこのように" => -10.0,
+                            "譬えばこのように" => -15.0,
+                            "例えばsこのように"
+                            | "例えばSこのように"
+                            | "例えばAこのように"
+                            | "例えばXこのように" => -26.0,
+                            // 2. Protected adjacent label (`konolsaizu`): `L` probe scores high -> delta_slot = +8 < 13.
+                            "このサイズ" => -10.0,
+                            "このlサイズ" => -27.0,
+                            "このLサイズ" => -18.0,
+                            "このAサイズ" | "このXサイズ" => -20.0,
+                            // 3. Non-adjacent intra-word (`kakuninshidmashita`, d=4.61): clean beats all probes by +22 >= 18.
+                            "確認しました" => -8.0,
+                            "確認しdました"
+                            | "確認しDました"
+                            | "確認しAました"
+                            | "確認しXました" => -30.0,
+                            // 4. Non-adjacent moderate delta (`tatoebapkonoyouni`, d>1.35): delta_slot = +15 < 18 -> blocked.
+                            "例えばpこのように" | "例えばPこのように" => -25.0,
+                            // 5. Mixed 2-stray sentence (`konolsaizukakuninshikmashita`): keep `l`, delete `k`.
+                            "このlサイズ確認しkました" => -40.0,
+                            "このサイズ確認しkました" => -24.0,
+                            "このLサイズ確認しkました" => -31.0,
+                            "このAサイズ確認しkました" | "このXサイズ確認しkました" => {
+                                -33.0
+                            }
+                            "このlサイズ確認しました" => -14.0,
+                            "このlサイズ確認しKました"
+                            | "このlサイズ確認しAました"
+                            | "このlサイズ確認しXました" => -39.0,
+                            _ => -50.0,
+                        })
+                        .collect(),
+                )
+            }
+            fn label(&self) -> &str {
+                "mock-stray-lm"
+            }
+        }
+
+        let lm = MockStrayLm {
+            calls: AtomicUsize::new(0),
+            timeout_on_second: false,
+        };
+
+        // 0. Normal clean Japanese triggers ZERO stray passes (only 1 LM call for raw rerank).
+        let clean = compose("tatoebakonoyouni");
+        let clean_plan = engine.plan_with_lm(&clean, 0..clean.len(), Some(&lm));
+        assert_eq!(
+            clean_plan
+                .segments
+                .iter()
+                .map(|s| s.shown.as_str())
+                .collect::<String>(),
+            "例えばこのように"
+        );
+        assert_eq!(lm.calls.load(Ordering::SeqCst), 1);
+
+        // 1. Adjacent prose typo (`tatoebaskonoyouni`) is recovered AND keeps `例えばs` at index 1.
+        let typo = compose("tatoebaskonoyouni");
+        let plan = engine.plan_with_lm(&typo, 0..typo.len(), Some(&lm));
+        let shown: String = plan.segments.iter().map(|s| s.shown.as_str()).collect();
+        assert_eq!(shown, "例えばこのように");
+        // Segments cover 0..typo.len() without gaps.
+        assert_eq!(plan.segments.first().unwrap().range.start, 0);
+        assert_eq!(plan.segments.last().unwrap().range.end, typo.len());
+        for pair in plan.segments.windows(2) {
+            assert_eq!(pair[0].range.end, pair[1].range.start);
+        }
+        // `Engine::list` on segment 0 puts clean #1, raw stray-preserving #2, unique IDs & surfaces.
+        let seg0 = engine.list(&typo, &plan, 0).expect("segment 0");
+        assert_eq!(seg0.candidates[0].surface, "例えば");
+        assert_eq!(seg0.candidates[1].surface, "例えばs");
+        assert!(seg0.candidates.iter().any(|c| c.surface == "譬えば"));
+        assert!(seg0.candidates.iter().any(|c| c.surface == "たとえばs"));
+        assert!(seg0.candidates.iter().any(|c| c.surface == "tatoebas"));
+        let mut ids = HashSet::new();
+        let mut surfs = HashSet::new();
+        for c in &seg0.candidates {
+            assert!(c.id > 0 && ids.insert(c.id));
+            assert!(surfs.insert(&c.surface));
+        }
+
+        // 2. Counterfactual uppercase probe protects `konolsaizu` (d=1.03, raw delta=+17, L delta=+8 < 13).
+        let label = compose("konolsaizu");
+        let plan_label = engine.plan_with_lm(&label, 0..label.len(), Some(&lm));
+        assert_eq!(
+            plan_label
+                .segments
+                .iter()
+                .map(|s| s.shown.as_str())
+                .collect::<String>(),
+            "このlサイズ"
+        );
+
+        // 3. Non-adjacent intra-word typo (`kakuninshidmashita`, d=4.61, delta=+22 >= 18) is recovered.
+        let intra = compose("kakuninshidmashita");
+        let plan_intra = engine.plan_with_lm(&intra, 0..intra.len(), Some(&lm));
+        assert_eq!(
+            plan_intra
+                .segments
+                .iter()
+                .map(|s| s.shown.as_str())
+                .collect::<String>(),
+            "確認しました"
+        );
+        let intra_seg = engine.list(&intra, &plan_intra, 0).expect("intra seg");
+        assert_eq!(intra_seg.candidates[0].surface, "確認しました");
+        assert_eq!(intra_seg.candidates[1].surface, "確認しdました");
+
+        // 4. Non-adjacent moderate delta (`tatoebapkonoyouni`, d>1.35, delta=+15 < 18) stays untouched.
+        let non_adj = compose("tatoebapkonoyouni");
+        let plan_non_adj = engine.plan_with_lm(&non_adj, 0..non_adj.len(), Some(&lm));
+        assert_eq!(
+            plan_non_adj
+                .segments
+                .iter()
+                .map(|s| s.shown.as_str())
+                .collect::<String>(),
+            "例えばpこのように"
+        );
+
+        // 5. Mixed 2-stray sentence: keeps protected `l`, deletes typo `k`.
+        let mixed = compose("konolsaizukakuninshikmashita");
+        let plan_mixed = engine.plan_with_lm(&mixed, 0..mixed.len(), Some(&lm));
+        assert_eq!(
+            plan_mixed
+                .segments
+                .iter()
+                .map(|s| s.shown.as_str())
+                .collect::<String>(),
+            "このlサイズ確認しました"
+        );
+
+        // 6. Reconverted / untyped reading is 100% immune.
+        let untyped = Reading::untyped("たとえばsこのように");
+        let plan_untyped = engine.plan_with_lm(&untyped, 0..untyped.len(), Some(&lm));
+        assert_eq!(
+            plan_untyped
+                .segments
+                .iter()
+                .map(|s| s.shown.as_str())
+                .collect::<String>(),
+            "例えばsこのように"
+        );
+
+        // 7. Timeout during single-pass stray rerank fails closed cleanly.
+        let lm_timeout = MockStrayLm {
+            calls: AtomicUsize::new(0),
+            timeout_on_second: true,
+        };
+        let _ = engine.plan_with_lm(&clean, 0..clean.len(), Some(&lm_timeout));
+        let plan_to = engine.plan_with_lm(&typo, 0..typo.len(), Some(&lm_timeout));
+        assert_eq!(
+            plan_to
+                .segments
+                .iter()
+                .map(|s| s.shown.as_str())
+                .collect::<String>(),
+            "例えばsこのように"
         );
     }
 }

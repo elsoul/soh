@@ -221,6 +221,7 @@ impl CandidateGenerator for LatticeGenerator {
                 let mut surface = String::new();
                 let mut boundaries = 0u32;
                 let mut entries = 0usize;
+                let mut has_unknown_katakana = false;
                 let mut before: Option<&Node> = None;
                 for &index in path {
                     let Some(node) = lattice.node(index) else {
@@ -229,14 +230,18 @@ impl CandidateGenerator for LatticeGenerator {
                     if before.is_some_and(|before| lattice.is_boundary(before, node)) {
                         boundaries += 1;
                     }
-                    if matches!(node.kind, NodeKind::Entry(_)) {
-                        entries += 1;
+                    match node.kind {
+                        NodeKind::Entry(_) => entries += 1,
+                        NodeKind::UnknownKatakana => has_unknown_katakana = true,
+                        _ => {}
                     }
                     lattice.write_output(node, &mut surface);
                     before = Some(node);
                 }
                 let source = match (entries, path.len()) {
-                    (0, _) => CandidateSource::KanaFallback,
+                    (0, _) if surface == request.reading => CandidateSource::KanaFallback,
+                    (0, _) if has_unknown_katakana => CandidateSource::KatakanaFallback,
+                    (0, _) => CandidateSource::Composed,
                     (_, 1) => CandidateSource::BaseVocabulary,
                     _ => CandidateSource::Composed,
                 };

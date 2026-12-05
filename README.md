@@ -17,8 +17,8 @@ Fast, zero-network, open-source Japanese input method for **macOS (Apple Silicon
 ## Why Soh
 
 1. **Sub-millisecond typing + HCI-grounded conversion speed**: Character typing (`romaji → hiragana`) never invokes the LM (`< 1 ms` end-to-end). Discrete `Space` conversion runs inside an ergonomics-grounded **80 ms core budget** (below the 100 ms key-to-glass instantaneous perception limit in Miller 1968 / Card et al. 1983 / Nielsen 1993 / Deber et al. 2015), completing in **~11–21 ms** on Apple Silicon and **~17–25 ms** idle (**35 ms** under heavy load) on zero-dependency x86\_64 AVX2+FMA Linux with immediate `< 1 ms` lattice fallback if exceeded.
-2. **Reading-exact Rust lattice + zero-latency `Top-8` recombination (zero reading hallucinations)**: Extracts top-8 reading-exact candidate paths in `~0.3 ms` from a compiled Japanese dictionary lattice (including OOV loanword katakana nodes), lightweight morphosyntactic filtering, Bayesian same-POS / cross-POS heteronym safeguards, and zero-overhead first-order `Top-8` single-segment recombination (without banning valid words).
-3. **Context-aware on-device LM (`Soh-LM v1` / `v2`) + `Soh 英数` left-context tip**: Scores candidate paths together as a single causal prefix tree conditioned on up to 48 preceding paragraph characters — **including English/code text typed via `Soh 英数` (Direct mode)**, so switching between `Soh` and `Soh 英数` (instead of macOS ABC) preserves mixed Japanese/English context (e.g., `main に追いついて`) with zero network calls.
+2. **Reading-exact Rust lattice, zero-latency `Top-8` recombination & noisy-channel stray-consonant recovery (`v0.2.2`)**: Extracts top-8 reading-exact candidate paths in `~0.3 ms` from a compiled Japanese dictionary lattice (including OOV loanword katakana nodes), lightweight morphosyntactic filtering, Bayesian same-POS / cross-POS heteronym safeguards, and zero-overhead first-order `Top-8` single-segment recombination (without banning valid words). In `v0.2.2`, accidental isolated stray romaji consonants ejected mid-typing (e.g., `tatoebaskonoyouni` → `たとえばsこのように` → **`例えばこのように`**, `kakuninshikmashita` → **`確認しました`**) are safely recovered in a single `K ≤ 8` `Soh-LM v2` pass via a **counterfactual Latin-slot LM gate** (`+0.00 ms` on normal Japanese, **38/40 = 95.0%** typo rescue, **42/42 = 100.0%** protection / 0 false deletions on intentional 1-letter Latin tokens like `p値`, `c言語`, `t検定`, `x軸`, `このlサイズ`, `変数j`, with the raw stray-preserving surface always kept at candidate #2 and `no_loss` Escape intact).
+3. **Context-aware on-device LM (`Soh-LM v1` / `v2`) + `Soh 英数` dual benefit**: Scores candidate paths together as a single causal prefix tree conditioned on up to 48 preceding paragraph characters — **including English/code text typed via `Soh 英数` (Direct mode)**, so switching between `Soh` and `Soh 英数` (instead of macOS ABC) both preserves mixed Japanese/English context (e.g., `main に追いついて`) and guarantees 100% provenance exclusion for intentional Latin tokens, with zero network calls.
 4. **Pollution-free, controllable personal learning**: Learns only from explicit candidate choices, isolates context-dependent pairs from standalone words, guards multi-segment conversions with an LM sanity veto so one unusual pick never corrupts unrelated sentences, and provides menu controls for **ON/OFF, 1-step undo, and full reset**.
 
 ---
@@ -51,7 +51,7 @@ Prebuilt installers (**Apple Developer ID signed & notarized `.dmg` / `.pkg`** f
 Then enable **both `Soh` and `Soh 英数`** in **System Settings → Keyboard → Text Input → Input Sources → Edit… → + → Japanese**.  
 > **Tip:** Using **`Soh 英数`** for alphanumeric input (instead of switching out to macOS `ABC`) keeps your preceding English/code tokens in Soh's ephemeral 48-character paragraph buffer, improving conversion accuracy on the Japanese phrase immediately following English text.
 
-**Build a distributable `.pkg` / `.dmg` installer (`target/packages/Soh-0.2.1-arm64.{pkg,dmg}`):**
+**Build a distributable `.pkg` / `.dmg` installer (`target/packages/Soh-0.2.2-arm64.{pkg,dmg}`):**
 
 ```bash
 ./macos/scripts/package-pkg.sh
@@ -73,7 +73,7 @@ ibus write-cache && ibus restart
 
 Then add **Japanese → Soh** in **Ubuntu Settings → Keyboard → Input Sources**. See [linux/README.md](linux/README.md) and [docs/architecture/linux-ibus.md](docs/architecture/linux-ibus.md).
 
-**Build an Ubuntu `.deb` package (`target/packages/soh-ibus_0.2.1_<arch>.deb`):**
+**Build an Ubuntu `.deb` package (`target/packages/soh-ibus_0.2.2_<arch>.deb`):**
 
 ```bash
 ./linux/scripts/package-deb.sh
@@ -97,10 +97,10 @@ All numbers below are measured with personal learning disabled (zero-learning ba
 | Soh `v0.1.0` (`Soh-LM v1` + Left Ctx, Full) | 73.0% (146/200) | 74.0% | 72.0% | `0.0339` (`0.0315`) | `11.45 / 25.56 ms` |
 | Soh `v0.2.0` (`Soh-LM v2` 102.4 MB Apache-2.0, `+B3`) | 68.5% (137/200) | 76.0% | 61.0% | `0.0453` (`0.0365`) | `22.31 / 60.18 ms` |
 | Soh `v0.2.0` (`Soh-LM v2` + Left Ctx, Full) | 75.0% (150/200) | 76.0% | 74.0% | `0.0330` (`0.0313`) | `25.03 / 62.12 ms` |
-| Soh `v0.2.1` (`Soh-LM v2` + Zero-Lat Decoder, `+B3`) | 71.0% (142/200) | **79.0%** | 63.0% | `0.0423` (`0.0327`) | `22.3 ms`* |
-| **Soh `v0.2.1` (`Soh-LM v2` + Zero-Lat Decoder, Full)** | **77.5% (155/200)** | **79.0%** | **76.0%** | **`0.0297` (`0.0271`)** | **`25.0 ms`*** |
+| Soh `v0.2.1` / `v0.2.2` (`Soh-LM v2` + Zero-Lat Decoder, `+B3`) | 71.0% (142/200) | **79.0%** | 63.0% | `0.0423` (`0.0327`) | `22.3 ms`* |
+| **Soh `v0.2.1` / `v0.2.2` (`Soh-LM v2` + Zero-Lat Decoder, Full)** | **77.5% (155/200)** | **79.0%** | **76.0%** | **`0.0297` (`0.0271`)** | **`25.0 ms`*** |
 
-*Measured on Apple M2 Max (`VECLIB_MAXIMUM_THREADS=1`, official `AJIMEE-Bench` `Acc@1` / `MinCER`; \*`v0.2.1` keeps identical `Soh-LM v2` weights and strict `K = 8` prefix-tree batch with `+0.00 ms` algorithmic overhead — M2 Max `measured` 610 `conv_p50 = 19.94 ms` / `p99 = 41.23 ms`, idle Ryzen 9 5950X Linux zero-dep L1-tiled `3×4` AVX2+FMA 1T `hinshutsu` 51 `lm_p50 = 25.01 ms` / `p95 = 37.46 ms`, `0/51` timeouts). **Shipped `v0.2.1`** adds OOV loanword katakana lattice nodes, zero-overhead first-order `Top-8` single-segment recombination, and recalibrated context-free `LM_RERANK_ALPHA = 280` on top of the **102.4 MB 100% Apache-2.0 `Soh-LM v2`**, advancing `AJIMEE-Bench` to **77.5% (155/200, MinCER `0.0297`, −56.2% vs Mozc [`+54/-3`, `p = 4.29e-13`]; `+5/-0` EM and `11/0` MinCER [`p = 9.77e-4`] vs `v0.2.0`; `+11/-2` EM [`p = 0.0225`] vs `Soh-LM v1`; left-context `+13/-0`, `p = 2.44e-4`)**, unseen general `measured` to **98.5% (601/610, `+30` vs base)**, blind `work-context` to **95.0% (38/40, `p = 0.0313` vs `B2`)**, and **100% adversarial non-pollution (30/30)**. Compact **`Soh-LM v1` (39.2 MB, `--v1`)** remains available at `11.45 ms` p50 (`73.0%`, MinCER `0.0339`, −50.0% vs Mozc). Both `rinna` and `llm-jp-3-150m` include Japanese Wikipedia in upstream pretraining, so we report both external benchmarks and non-Wikipedia blind holdouts together.*
+*Measured on Apple M2 Max (`VECLIB_MAXIMUM_THREADS=1`, official `AJIMEE-Bench` `Acc@1` / `MinCER`; \*`v0.2.1`/`v0.2.2` keep identical `Soh-LM v2` weights and strict `K = 8` prefix-tree batch with `+0.00 ms` algorithmic overhead on normal kana — M2 Max `measured` 610 `conv_p50 = 19.94 ms` / `p99 = 41.23 ms`, idle Ryzen 9 5950X Linux zero-dep L1-tiled `3×4` AVX2+FMA 1T `hinshutsu` 51 `lm_p50 = 25.01 ms` / `p95 = 37.46 ms`, `0/51` timeouts). **Shipped `v0.2.2`** builds directly on `v0.2.1` (OOV loanword katakana lattice nodes, zero-overhead first-order `Top-8` single-segment recombination, `LM_RERANK_ALPHA = 280`) with **counterfactual-slot noisy-channel stray-consonant recovery** (reproducible via `cargo run --release -p soh-lm --example eval_stray_typo`: **38/40 [95.0%]** typo rescue — 20/20 intra-word, 18/20 boundary — **42/42 [100.0%, 0 false deletions]** protected 1-letter Latin tokens, 5/5 mixed & provenance immunity, 38/38 candidate-#2 raw restoration, single-pass `K ≤ 8` `27.7 ms` p50 idle Linux / `27.9 ms` Mac) and zero regressions on `AJIMEE-Bench` (**77.5%, 155/200, MinCER `0.0297`, −56.2% vs Mozc [`+54/-3`, `p = 4.29e-13`]**), unseen `measured` (**98.5%, 601/610**), blind `work-context` (**95.0%, 38/40, `p = 0.0313` vs `B2`**), and **100% adversarial non-pollution (30/30)**. Compact **`Soh-LM v1` (39.2 MB, `--v1`)** remains available at `11.45 ms` p50 (`73.0%`, MinCER `0.0339`, −50.0% vs Mozc). Both `rinna` and `llm-jp-3-150m` include Japanese Wikipedia in upstream pretraining, so we report both external benchmarks and non-Wikipedia blind holdouts together.*
 
 Reproduce locally:
 
@@ -123,7 +123,7 @@ VECLIB_MAXIMUM_THREADS=1 cargo run --release -p soh-lm --example eval_ajimee -- 
 
 ## Roadmap
 
-We build in strict priority order of user value — starting with the local macOS & Linux IME with **`Soh-LM v1`** (`v0.1.0`), advancing to the 100% Apache-2.0 **`Soh-LM v2`** 102.4 MB Llama ranker with Apple-notarized `.dmg`/`.pkg` and zero-dep AVX2 Ubuntu `.deb` (`v0.2.0`) plus zero-latency decoder improvements (`v0.2.1`, shipped), and next targeting local voice N-best rescoring & embedded SDK (`v0.3`) and iOS keyboard support (`v0.4+`).
+We build in strict priority order of user value — starting with the local macOS & Linux IME with **`Soh-LM v1`** (`v0.1.0`), advancing to the 100% Apache-2.0 **`Soh-LM v2`** 102.4 MB Llama ranker with Apple-notarized `.dmg`/`.pkg` and zero-dep AVX2 Ubuntu `.deb` (`v0.2.0`), zero-latency decoder improvements (`v0.2.1`), and noisy-channel stray-consonant recovery (`v0.2.2`, shipped), and next targeting local voice N-best rescoring & embedded SDK (`v0.3`) and iOS keyboard support (`v0.4+`).
 
 See **[ROADMAP.md](ROADMAP.md)** for full details.
 

@@ -59,7 +59,7 @@ fn is_loanword_like_kana(text: &str) -> bool {
         if c == LONG_VOWEL_MARK || c == 'ゔ' {
             return true;
         }
-        if matches!(c, 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ') {
+        if matches!(c, 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゅ') {
             if let Some(p) = prev {
                 if matches!(
                     (p, c),
@@ -69,7 +69,6 @@ fn is_loanword_like_kana(text: &str) -> bool {
                         | ('と' | 'ど', 'ぅ')
                         | ('し' | 'じ' | 'ち', 'ぇ')
                         | ('つ', 'ぁ' | 'ぃ' | 'ぇ' | 'ぉ')
-                        | ('ヴ' | 'ゔ', _)
                 ) {
                     return true;
                 }
@@ -797,15 +796,21 @@ mod tests {
         }
         assert_eq!(out_long, "ハーゾグ");
 
-        // Foreign kana digraph (`ふぁぼ`) also emits Katakana unknown node.
-        let lat_dig = Lattice::build(dict.view(), "ふぁぼ", IndexKind::Reading);
-        let fwd_dig = lat_dig.forward(Some(0));
-        let best_dig = lat_dig.best_path(&fwd_dig, Some(0)).unwrap();
-        let mut out_dig = String::new();
-        for &idx in &best_dig {
-            lat_dig.write_output(lat_dig.node(idx).unwrap(), &mut out_dig);
+        // Foreign kana digraph (`ふぁぼ` and `でゅえ` / `てゅる`) also emit Katakana unknown nodes.
+        for (input, expected) in [
+            ("ふぁぼ", "ファボ"),
+            ("でゅえ", "デュエ"),
+            ("てゅる", "テュル"),
+        ] {
+            let lat_dig = Lattice::build(dict.view(), input, IndexKind::Reading);
+            let fwd_dig = lat_dig.forward(Some(0));
+            let best_dig = lat_dig.best_path(&fwd_dig, Some(0)).unwrap();
+            let mut out_dig = String::new();
+            for &idx in &best_dig {
+                lat_dig.write_output(lat_dig.node(idx).unwrap(), &mut out_dig);
+            }
+            assert_eq!(out_dig, expected, "input={input}");
         }
-        assert_eq!(out_dig, "ファボ");
 
         // Plain unknown hiragana without loanword markers stays hiragana.
         let lat_plain = Lattice::build(dict.view(), "ぬぬぬ", IndexKind::Reading);

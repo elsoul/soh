@@ -1415,3 +1415,124 @@ row 4  0 1000  900 2000 2000
         s_sys.cancel();
     }
 }
+
+#[test]
+fn stray_romaji_session_reversibility_no_loss_resize_and_learning_hygiene() {
+    use soh_core::dict::compile::{compile, Source};
+    use soh_core::{Dictionary, Image, PersonalLearner};
+
+    let meta = "\
+label\tsynthetic-stray-session
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t1\t1\t4000\t1200
+number\t1\t1\t3000
+literal\t2\t2\t3000
+symbol\t1\t1\t2500
+path_cost_margin\t10000
+";
+    let entries = "\
+たとえば\t例えば\t1\t1\t1000
+たとえば\t譬えば\t1\t1\t1500
+このように\tこのように\t1\t1\t1000
+";
+    let connection = "\
+3 3
+row 0  0 500 500
+row 1  0 500 500
+row 2  0 500 500
+";
+    let boundary = "* * 1\n";
+    let compiled = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .unwrap();
+    let engine = Arc::new(Engine::with_dictionary(
+        Dictionary::from_image(Image::new(compiled.image)).unwrap(),
+    ));
+
+    struct CleanMockLm;
+    impl SentenceReranker for CleanMockLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "例えばこのように" => -10.0,
+                        "譬えばこのように" => -14.0,
+                        "例えばsこのように"
+                        | "例えばSこのように"
+                        | "例えばAこのように"
+                        | "例えばXこのように" => -26.0,
+                        _ => -40.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "clean-mock-lm"
+        }
+    }
+
+    let learner = Arc::new(PersonalLearner::new());
+    let mut s = Session::new(Arc::clone(&engine));
+    s.set_lm(Some(Arc::new(CleanMockLm)));
+    s.set_learner(Some(Arc::clone(&learner)));
+    s.set_features(
+        SessionFeatures::LM_RERANK
+            | SessionFeatures::SESSION_ADAPTATION
+            | SessionFeatures::PERSONAL_LEARNING,
+    );
+
+    // 1. Space converts `tatoebaskonoyouni` to clean Top-1 `例えばこのように`.
+    type_str(&mut s, "tatoebaskonoyouni");
+    let r = s.handle_key(KeyEvent::plain(Key::Space));
+    assert_eq!(r.preedit, "例えばこのように");
+    assert_eq!(s.candidate(0).unwrap().text, "例えば");
+    assert_eq!(s.candidate(1).unwrap().text, "例えばs");
+
+    // 2. Escape restores the exact raw reading (`no_loss`).
+    let esc = s.handle_key(KeyEvent::plain(Key::Escape));
+    assert_eq!(esc.state, State::Composing);
+    assert_eq!(esc.preedit, "たとえばsこのように");
+
+    // 3. Space again -> one more Space restores `例えばs` -> Enter commits `例えばsこのように`,
+    //    WITHOUT polluting M4 personal learning or M3 adaptation with `たとえばs`.
+    assert_eq!(
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "例えばこのように"
+    );
+    assert_eq!(
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "例えばsこのように"
+    );
+    assert_eq!(
+        s.handle_key(KeyEvent::plain(Key::Enter)).commit,
+        "例えばsこのように"
+    );
+    assert_eq!(
+        learner.stats().unwrap().unigram_count,
+        0,
+        "stray-containing segment reading must never pollute personal learning"
+    );
+
+    // 4. Shrinking the recovered segment exposes `s` cleanly without panic or gap.
+    type_str(&mut s, "tatoebaskonoyouni");
+    assert_eq!(
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "例えばこのように"
+    );
+    let shrunk = s.handle_key(KeyEvent {
+        key: Key::Left,
+        modifiers: Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        },
+    });
+    assert_eq!(shrunk.state, State::Converting);
+    assert_eq!(shrunk.preedit, "例えばsこのように");
+    s.cancel();
+}
