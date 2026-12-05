@@ -28,7 +28,11 @@ rev="$(awk -F'\t' '$1=="@source" {print $3}' "$MANIFEST")"
 label="mozc-oss@${rev:0:8}"
 
 RANKING_DIR="${SOH_RANKING_DIR:-$SOH_ROOT/data/ranking}"
+SUPPLEMENT="${SOH_SUPPLEMENT_DICT:-$SOH_ROOT/data/dictionary/supplement.tsv}"
 ranking_args=()
+if [ -f "$SUPPLEMENT" ]; then
+  ranking_args+=(--extra-words "$SUPPLEMENT")
+fi
 if [ -f "$RANKING_DIR/word-pairs.tsv" ]; then
   ranking_args+=(--ranking-pairs "$RANKING_DIR/word-pairs.tsv")
 fi

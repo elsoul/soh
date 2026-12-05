@@ -19,6 +19,7 @@ use crate::context::{
 use crate::dict::{Dictionary, IndexKind, View};
 use crate::generate::{word_of, LatticeGenerator, ScriptFormGenerator, MAX_READING_CHARS};
 use crate::lattice::{Lattice, Node, NodeKind};
+use crate::learner::PERSONAL_OOV_COST;
 use crate::ranking::PairRanker;
 use crate::romaji::RomajiTable;
 use crate::text::{is_emoji_surface, to_katakana};
@@ -362,7 +363,12 @@ impl Engine {
         } else {
             needs.sentence_paths
         };
-        let lattice = Lattice::build(view, text, IndexKind::Reading);
+        let extra_words = bias
+            .as_deref()
+            .filter(|b| b.has_ranking_bias())
+            .map(|b| b.personal_oov_words(view, text, false))
+            .unwrap_or_default();
+        let lattice = Lattice::build_with_extras(view, text, IndexKind::Reading, &extra_words);
         let forward = lattice.forward(Some(specials.bos_right));
         let sentence_end = Some(specials.eos_left);
 
@@ -478,6 +484,7 @@ impl Engine {
                         let extra = active_bias.sentence_bonus(
                             view,
                             text,
+                            &paths[base_chosen],
                             path,
                             &base_spans,
                             &base_transitions,
@@ -497,6 +504,7 @@ impl Engine {
                                 break;
                             }
                             if active_bias.path_has_contextualized_override(
+                                view,
                                 text,
                                 &paths[base_chosen],
                                 &paths[idx],
@@ -729,6 +737,7 @@ impl Engine {
                         && is_plausible_override(
                             view,
                             active_bias,
+                            prev,
                             seg_reading,
                             adapted,
                             ADAPTATION_BONUS,
@@ -739,6 +748,8 @@ impl Engine {
                         )
                         && !segment_override_vetoed_by_lm(
                             veto_reranker,
+                            view,
+                            prev,
                             lm_left_context,
                             active_bias,
                             &segments,
@@ -764,6 +775,7 @@ impl Engine {
                         && is_plausible_override(
                             view,
                             active_bias,
+                            prev,
                             seg_reading,
                             preferred,
                             max_bonus,
@@ -775,6 +787,8 @@ impl Engine {
                         && (is_pair
                             || !segment_override_vetoed_by_lm(
                                 veto_reranker,
+                                view,
+                                prev,
                                 lm_left_context,
                                 active_bias,
                                 &segments,
@@ -1182,6 +1196,7 @@ impl Engine {
                             && is_plausible_override(
                                 view,
                                 active_bias,
+                                prev,
                                 seg_reading,
                                 adapted,
                                 ADAPTATION_BONUS,
@@ -1201,6 +1216,7 @@ impl Engine {
                             && is_plausible_override(
                                 view,
                                 active_bias,
+                                prev,
                                 seg_reading,
                                 preferred,
                                 max_bonus,
@@ -1890,6 +1906,7 @@ impl Engine {
         if let Some(bias) = bias {
             EphemeralVocabularyGenerator::new(bias.ephemeral_entries())
                 .generate(request, &mut generated);
+            bias.generate_personal_oov_candidates(self.dictionary.view(), request, &mut generated);
         }
 
         let mut unique = merge_duplicates(generated);
@@ -2224,6 +2241,8 @@ fn lm_check_override(
 #[allow(clippy::too_many_arguments)]
 fn segment_override_vetoed_by_lm(
     veto_reranker: Option<&dyn SentenceReranker>,
+    view: View<'_>,
+    prev_surface: Option<&str>,
     left_context: Option<&str>,
     bias: &ConversionBias,
     segments: &[SegmentPlan],
@@ -2236,7 +2255,10 @@ fn segment_override_vetoed_by_lm(
     let Some(reranker) = veto_reranker else {
         return false;
     };
-    if *lm_veto_timed_out || bias.is_ephemeral(seg_reading, override_surface) {
+    if *lm_veto_timed_out
+        || bias.is_ephemeral(seg_reading, override_surface)
+        || bias.is_personal_oov_for(view, prev_surface, seg_reading, override_surface)
+    {
         return false;
     }
     if *lm_veto_checks >= MAX_LM_BIAS_VETO_CHECKS {
@@ -2521,6 +2543,7 @@ fn apply_lm_rerank_factorized(
 fn is_plausible_override(
     view: View<'_>,
     bias: &ConversionBias,
+    prev_surface: Option<&str>,
     seg_reading: &str,
     preferred: &str,
     max_bonus: i64,
@@ -2539,11 +2562,21 @@ fn is_plausible_override(
     if is_emoji_surface(preferred) {
         return false;
     }
-    let Some(key) = view.find(IndexKind::Reading, seg_reading) else {
-        return false;
-    };
     let eos_left = view.specials().eos_left;
     let has_internal_right = right_context.is_some_and(|r| r != eos_left);
+    let is_personal_oov = bias.is_personal_oov_for(view, prev_surface, seg_reading, preferred);
+    let Some(key) = view.find(IndexKind::Reading, seg_reading) else {
+        if !is_personal_oov {
+            return false;
+        }
+        let unknown = view.specials().unknown_kana;
+        let rc = right_context.map_or(0, |r| i64::from(view.connection(unknown.right, r)));
+        let clashes_right = check_right_clash
+            && has_internal_right
+            && base_right_conn
+                .is_some_and(|base_rc| rc.saturating_sub(base_rc) > RIGHT_CONN_CLASH_THRESHOLD);
+        return !clashes_right;
+    };
     let mut best_non_emoji = i64::MAX;
     let mut preferred_cost = None;
     view.for_each_entry(IndexKind::Reading, key, &mut |entry| {
@@ -2567,6 +2600,21 @@ fn is_plausible_override(
             }
         }
     });
+    if preferred_cost.is_none() && is_personal_oov {
+        let unknown = view.specials().unknown_kana;
+        let lc = left_context.map_or(0, |l| i64::from(view.connection(l, unknown.left)));
+        let rc = right_context.map_or(0, |r| i64::from(view.connection(unknown.right, r)));
+        let clashes_right = check_right_clash
+            && has_internal_right
+            && base_right_conn
+                .is_some_and(|base_rc| rc.saturating_sub(base_rc) > RIGHT_CONN_CLASH_THRESHOLD);
+        if !clashes_right {
+            preferred_cost = Some(
+                lc.saturating_add(i64::from(PERSONAL_OOV_COST))
+                    .saturating_add(rc),
+            );
+        }
+    }
     match preferred_cost {
         Some(cost) if best_non_emoji < i64::MAX => cost.saturating_sub(best_non_emoji) < max_bonus,
         Some(_) => true,
@@ -4362,5 +4410,241 @@ row 2  0 500 500
         let to_plan = engine.plan_with_lm(&r, 0..r.len(), Some(&lm_to));
         let to_str: String = to_plan.segments.iter().map(|s| s.shown.as_str()).collect();
         assert_eq!(to_str, "同じに使用");
+    }
+
+    #[test]
+    fn personal_learning_oov_lattice_injection_bunsetsu_head_and_compound_fusion() {
+        use crate::dict::compile::{compile, Source};
+        use crate::key::Modifiers;
+        use crate::learner::PersonalLearner;
+        use crate::{Image, Key, KeyEvent, Session, SessionFeatures};
+
+        // Synthetic dictionary where `みたつ -> 未達` is strictly OOV:
+        // POS ids: 0=BOS/EOS, 1=noun/unknown_kana, 2=verb, 3=particle/aux, 4=prefix.
+        // Bunsetsu boundary: noun(1) -> particle(3) stays ONE segment (`0`),
+        // noun(1) -> noun(1) starts a new segment (`1`).
+        let meta = "label\tm4-oov-test\nbos_right_id\t0\neos_left_id\t0\n\
+            unknown_kana\t1\t1\t9000\t2000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+        let connection = "5 5\n* * 500\n1 3 100\n3 1 100\n";
+        let boundary = "* * 1\n1 3 0\n";
+        let entries = "\
+            み\t見\t1\t1\t1500\n\
+            み\t未\t4\t4\t4200\n\
+            たつ\t立つ\t2\t2\t1500\n\
+            たつ\t達\t1\t1\t4200\n\
+            みた\t見た\t2\t2\t1200\n\
+            つか\t柄\t1\t1\t1200\n\
+            なにが\t何が\t3\t3\t1000\n\
+            か\tか\t3\t3\t1000\n\
+            か\t禍\t1\t1\t5000\n\
+            です\tです\t3\t3\t1000\n\
+            です\tデス\t1\t1\t5000\n\
+            みなみたつみ\t南巽\t1\t1\t1500\n";
+        let bytes = compile(&Source {
+            meta,
+            entries: &[entries],
+            connection,
+            boundary,
+        })
+        .expect("compile m4 oov test dict")
+        .image;
+        let dict = Dictionary::from_image(Image::new(bytes)).expect("open m4 oov test dict");
+        let engine = Arc::new(Engine::with_dictionary(dict));
+
+        let type_str = |s: &mut Session, text: &str| {
+            for ch in text.chars() {
+                s.handle_key(KeyEvent::plain(Key::Char(ch)));
+            }
+        };
+        let pick_cand = |s: &mut Session, target: &str| -> String {
+            let (lid, cnt) = {
+                let r = s.handle_key(KeyEvent::plain(Key::Space));
+                (r.candidate_list_id, r.candidate_count as usize)
+            };
+            let cid = (0..cnt)
+                .filter_map(|i| s.candidate(i))
+                .find(|c| c.text == target)
+                .unwrap_or_else(|| panic!("candidate {target:?} missing"))
+                .id;
+            s.choose_candidate(lid, cid)
+                .expect("choose candidate")
+                .commit
+                .to_owned()
+        };
+        let convert_fresh =
+            |learner: &Arc<PersonalLearner>, features: SessionFeatures, input: &str| {
+                let mut s = Session::new(Arc::clone(&engine));
+                s.set_features(features);
+                s.set_learner(Some(Arc::clone(learner)));
+                type_str(&mut s, input);
+                let out = s.handle_key(KeyEvent::plain(Key::Space)).preedit.to_owned();
+                s.cancel();
+                out
+            };
+
+        // 1. Baseline without learning splits `みたつ` and `なにがみたつか`.
+        let learner = Arc::new(PersonalLearner::new());
+        assert_eq!(
+            convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mitatsu"),
+            "見立つ"
+        );
+        assert_eq!(
+            convert_fresh(
+                &learner,
+                SessionFeatures::PERSONAL_LEARNING,
+                "nanigamitatsuka"
+            ),
+            "何が見た柄"
+        );
+
+        // 2. Fixing adjacent 1-char bound morphemes `見|立つ` -> `未` + `達`
+        //    fuses atomically into 1 unigram `みたつ -> 未達` (zero `み -> 未` pollution).
+        {
+            let mut s = Session::new(Arc::clone(&engine));
+            s.set_features(SessionFeatures::PERSONAL_LEARNING);
+            s.set_learner(Some(Arc::clone(&learner)));
+            type_str(&mut s, "mitatsu");
+            assert_eq!(s.handle_key(KeyEvent::plain(Key::Space)).preedit, "見立つ");
+            let _ = pick_cand(&mut s, "未");
+            assert_eq!(pick_cand(&mut s, "達"), "未達");
+        }
+        let st = learner.stats().expect("stats");
+        assert_eq!(st.unigram_count, 1);
+        assert_eq!(st.pair_count, 0);
+
+        // Recalls standalone, in-sentence bunsetsu (without breaking particles!),
+        // never splits longer base dictionary word `南巽`, and never pollutes `み`.
+        assert_eq!(
+            convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mitatsu"),
+            "未達"
+        );
+        assert_eq!(
+            convert_fresh(
+                &learner,
+                SessionFeatures::PERSONAL_LEARNING,
+                "nanigamitatsuka"
+            ),
+            "何が未達か"
+        );
+        assert_eq!(
+            convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mitatsudesu"),
+            "未達です"
+        );
+        assert_eq!(
+            convert_fresh(
+                &learner,
+                SessionFeatures::PERSONAL_LEARNING,
+                "minamitatsumi"
+            ),
+            "南巽"
+        );
+        assert_eq!(
+            convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mi"),
+            "見"
+        );
+
+        // 3. Disabling PERSONAL_LEARNING (e.g. secure input) disables OOV injection.
+        assert_eq!(
+            convert_fresh(&learner, SessionFeatures::NONE, "mitatsu"),
+            "見立つ"
+        );
+        assert_eq!(
+            convert_fresh(&learner, SessionFeatures::NONE, "nanigamitatsuka"),
+            "何が見た柄"
+        );
+
+        // 4. Single-segment candidate list exposes learned OOV as non-script Composed.
+        {
+            let mut s = Session::new(Arc::clone(&engine));
+            s.set_features(SessionFeatures::PERSONAL_LEARNING);
+            s.set_learner(Some(Arc::clone(&learner)));
+            type_str(&mut s, "mitatsu");
+            let r = s.handle_key(KeyEvent::plain(Key::Space));
+            assert_eq!(r.preedit, "未達");
+            let first = s.candidate(0).expect("first candidate");
+            assert_eq!(first.text, "未達");
+            assert_eq!(first.source, CandidateSource::Composed);
+        }
+
+        // 5. One `forget_last()` cleanly undoes the fused compound entry.
+        assert!(learner.forget_last().expect("forget_last"));
+        assert_eq!(learner.stats().expect("stats").unigram_count, 0);
+        assert_eq!(
+            convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mitatsu"),
+            "見立つ"
+        );
+        assert_eq!(
+            convert_fresh(
+                &learner,
+                SessionFeatures::PERSONAL_LEARNING,
+                "nanigamitatsuka"
+            ),
+            "何が見た柄"
+        );
+
+        // 6. Resizing `みたつ` to 1 segment and selecting composed `未達` also
+        //    learns and recalls identically across fresh sessions.
+        {
+            let mut s = Session::new(Arc::clone(&engine));
+            s.set_features(SessionFeatures::PERSONAL_LEARNING);
+            s.set_learner(Some(Arc::clone(&learner)));
+            type_str(&mut s, "mitatsu");
+            s.handle_key(KeyEvent::plain(Key::Space));
+            let shift_right = KeyEvent {
+                key: Key::Right,
+                modifiers: Modifiers {
+                    shift: true,
+                    ..Modifiers::NONE
+                },
+            };
+            s.handle_key(shift_right);
+            s.handle_key(shift_right);
+            assert_eq!(pick_cand(&mut s, "未達"), "未達");
+        }
+        assert_eq!(
+            convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mitatsu"),
+            "未達"
+        );
+        assert_eq!(
+            convert_fresh(
+                &learner,
+                SessionFeatures::PERSONAL_LEARNING,
+                "nanigamitatsuka"
+            ),
+            "何が未達か"
+        );
+
+        // 7. Accumulating >= MAX_EXTRA_LATTICE_WORDS (32) unrelated session
+        //    adaptations must NEVER crowd out matching persisted M4 OOV words
+        //    in either lattice injection or single-segment candidate listing.
+        {
+            let mut adapt_table = crate::context::AdaptationTable::default();
+            for i in 0..40usize {
+                adapt_table.record(&format!("むかんけい{i}"), &format!("無関係{i}"));
+            }
+            let empty_wc = crate::context::WorkContext::default();
+            let bias = ConversionBias::from_session(
+                SessionFeatures::SESSION_ADAPTATION | SessionFeatures::PERSONAL_LEARNING,
+                &empty_wc,
+                "",
+                &adapt_table,
+                Some(learner.as_ref()),
+                "なにがみたつか",
+            )
+            .expect("bias with adaptations + learner");
+            let oov = bias.personal_oov_words(engine.dictionary().view(), "なにがみたつか", false);
+            assert_eq!(oov.len(), 1);
+            assert_eq!(oov[0].reading, "みたつ");
+            assert_eq!(oov[0].surface, "未達");
+
+            let plan = engine.plan_with(
+                &Reading::untyped("なにがみたつか"),
+                0..7,
+                Some(Arc::new(bias)),
+                None,
+            );
+            let shown: String = plan.segments.iter().map(|s| s.shown.as_str()).collect();
+            assert_eq!(shown, "何が未達か");
+        }
     }
 }

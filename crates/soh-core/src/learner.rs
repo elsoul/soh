@@ -62,6 +62,10 @@ pub const PERSONAL_UNIGRAM_CROSS_BOUNDARY_BONUS: i64 = 1_400;
 /// Half-life constant (in recorded learning events) for smooth unigram decay.
 pub const PERSONAL_DECAY_HALF_EVENTS: u64 = 256;
 
+/// Base lattice-scale word cost assigned to a dynamic out-of-base-dictionary
+/// node injected from personal learning (matches `EPHEMERAL_CANDIDATE_COST`).
+pub const PERSONAL_OOV_COST: i32 = 4_500;
+
 /// Hard per-segment ceiling across all combined context/adaptation/personal
 /// biases so no candidate is ever banned or unboundedly boosted.
 pub const MAX_SEGMENT_BIAS: i64 = 6_000;
@@ -201,6 +205,14 @@ impl LearnerSnapshot {
             .iter()
             .find(|(r, _)| r == reading)
             .map(|(_, e)| e)
+    }
+
+    pub(crate) fn unigrams(&self) -> &[(String, UnigramEntry)] {
+        &self.unigrams
+    }
+
+    pub(crate) fn pairs(&self) -> &[(String, String, PairEntry)] {
+        &self.pairs
     }
 
     /// Computes the bounded single-segment unigram bonus with smooth
@@ -492,12 +504,20 @@ impl PersonalLearner {
                 unigrams.push((r.clone(), entry.clone()));
             }
         }
+        unigrams
+            .sort_by(|(ra, ea), (rb, eb)| eb.last_seq.cmp(&ea.last_seq).then_with(|| ra.cmp(rb)));
         let mut pairs = Vec::new();
         for ((prev, r), entry) in &state.pairs {
             if reading_text.contains(r.as_str()) {
                 pairs.push((prev.clone(), r.clone(), entry.clone()));
             }
         }
+        pairs.sort_by(|(pa, ra, ea), (pb, rb, eb)| {
+            eb.last_seq
+                .cmp(&ea.last_seq)
+                .then_with(|| ra.cmp(rb))
+                .then_with(|| pa.cmp(pb))
+        });
         if unigrams.is_empty() && pairs.is_empty() {
             return None;
         }

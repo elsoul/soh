@@ -250,6 +250,9 @@ pub struct Inputs {
     pub boundary: String,
     /// `None` leaves the manually maintained additions out.
     pub manual: Option<ManualWords>,
+    /// Optional Soh-maintained supplementary word lists (same `reading\tsurface\tpos`
+    /// schema as `manual`, resolved via `user_pos.def`).
+    pub extra_words: Option<ManualWords>,
     /// `None` leaves `emoji_data.tsv` out.
     pub emoji: Option<String>,
     /// `None` leaves `section::RANKING` empty.
@@ -275,6 +278,8 @@ pub enum InputFile {
     Boundary,
     /// The manual text at this position.
     Manual(usize),
+    /// The supplementary `--extra-words` text at this position.
+    ExtraWords(usize),
     Emoji,
     RankingPairs,
     RankingPreferences,
@@ -340,6 +345,8 @@ pub struct Report {
     pub aux_added: usize,
     pub manual_added: usize,
     pub manual_already_present: usize,
+    pub extra_words_added: usize,
+    pub extra_words_already_present: usize,
     pub emoji_added: usize,
     pub emoji_readings_skipped: usize,
     pub ranking_pair_rows: usize,
@@ -571,11 +578,12 @@ struct BaseWord<'a> {
 }
 
 struct ManualWord<'a> {
-    file: usize,
+    file: InputFile,
     line: usize,
     reading: &'a str,
     surface: &'a str,
     id: u16,
+    cost: Option<i16>,
 }
 
 /// The part-of-speech names of `user_pos.def` that stand for one part of
@@ -739,28 +747,50 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
         });
     }
 
+    type WordGroup<'a> = (&'a Option<ManualWords>, fn(usize) -> InputFile);
     let mut manual_words: Vec<ManualWord<'_>> = Vec::new();
-    if let Some(manual) = &inputs.manual {
-        let names = parse_user_pos(&manual.user_pos, &id_of);
-        for (file, text) in manual.files.iter().enumerate() {
+    let word_groups: [WordGroup<'_>; 2] = [
+        (&inputs.manual, InputFile::Manual),
+        (&inputs.extra_words, InputFile::ExtraWords),
+    ];
+    for (group_opt, make_file) in word_groups {
+        let Some(group) = group_opt else {
+            continue;
+        };
+        let names = parse_user_pos(&group.user_pos, &id_of);
+        for (file, text) in group.files.iter().enumerate() {
+            let input_file = make_file(file);
             for (index, raw) in text.lines().enumerate() {
                 let content = raw.trim_end();
                 if content.is_empty() || content.starts_with('#') {
                     continue;
                 }
                 let fields: Vec<&str> = content.split('\t').collect();
-                let [reading, surface, name] = fields.as_slice() else {
-                    return fail(InputFile::Manual(file), index + 1, FieldCount);
+                let (reading, surface, name, explicit_cost) = match fields.as_slice() {
+                    [reading, surface, name] => (*reading, *surface, *name, None),
+                    [reading, surface, name, cost_str]
+                        if matches!(input_file, InputFile::ExtraWords(_)) =>
+                    {
+                        let Ok(cost) = cost_str.parse::<i16>() else {
+                            return fail(input_file, index + 1, BadNumber);
+                        };
+                        if cost < 0 {
+                            return fail(input_file, index + 1, BadNumber);
+                        }
+                        (*reading, *surface, *name, Some(cost))
+                    }
+                    _ => return fail(input_file, index + 1, FieldCount),
                 };
                 let Some(&id) = names.get(name).or_else(|| id_of.get(name)) else {
-                    return fail(InputFile::Manual(file), index + 1, UnknownPartOfSpeech);
+                    return fail(input_file, index + 1, UnknownPartOfSpeech);
                 };
                 manual_words.push(ManualWord {
-                    file,
+                    file: input_file,
                     line: index + 1,
                     reading,
                     surface,
                     id,
+                    cost: explicit_cost,
                 });
             }
         }
@@ -907,16 +937,28 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
         costs.sort_unstable();
     }
     for word in &manual_words {
+        let is_extra = matches!(word.file, InputFile::ExtraWords(_));
         if in_base(word.reading, word.surface, word.id, word.id)
             || added.contains(&(word.reading, word.surface, word.id, word.id))
         {
-            report.manual_already_present += 1;
+            if is_extra {
+                report.extra_words_already_present += 1;
+            } else {
+                report.manual_already_present += 1;
+            }
             continue;
         }
-        // The median cost of the words of the same part of speech.
-        let costs = costs_of.get(&word.id).map_or(&[][..], Vec::as_slice);
-        let Some(&cost) = costs.get(costs.len().saturating_sub(1) / 2) else {
-            return fail(InputFile::Manual(word.file), word.line, UnknownPartOfSpeech);
+        // Explicit cost when given by `--extra-words`, otherwise the median
+        // cost of the words of the same part of speech.
+        let cost = match word.cost {
+            Some(c) => c,
+            None => {
+                let costs = costs_of.get(&word.id).map_or(&[][..], Vec::as_slice);
+                let Some(&median) = costs.get(costs.len().saturating_sub(1) / 2) else {
+                    return fail(word.file, word.line, UnknownPartOfSpeech);
+                };
+                median
+            }
         };
         entries.push(PartEntry {
             reading: typed_reading(word.reading, &mut report),
@@ -925,7 +967,12 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
             right: word.id,
             cost,
         });
-        report.manual_added += 1;
+        added.insert((word.reading, word.surface, word.id, word.id));
+        if is_extra {
+            report.extra_words_added += 1;
+        } else {
+            report.manual_added += 1;
+        }
     }
 
     if let Some(emoji) = &inputs.emoji {
@@ -1274,6 +1321,7 @@ mod tests {
                 user_pos: USER_POS.to_owned(),
                 files: vec![MANUAL.to_owned()],
             }),
+            extra_words: None,
             emoji: None,
             ranking: None,
         }
@@ -1920,6 +1968,53 @@ mod tests {
                 file: InputFile::RankingPairs,
                 line: 6,
                 kind: MozcErrorKind::BadKeyword,
+            })
+        );
+    }
+
+    #[test]
+    fn extra_words_supports_median_and_explicit_costs_and_rejects_bad_cost() {
+        let mut inp = inputs();
+        let user_pos = inp.manual.as_ref().unwrap().user_pos.clone();
+        inp.extra_words = Some(ManualWords {
+            user_pos: user_pos.clone(),
+            files: vec!["# Soh supplement test\n\
+                 みたつ\t未達\t名詞\t5200\n\
+                 ぬけもれ\t抜け漏れ\t名詞\n\
+                 みたつ\t未達\t名詞\t5200\n"
+                .to_owned()],
+        });
+        let (parts, report) = convert(&inp, "extra@test").unwrap();
+        assert_eq!(report.extra_words_added, 2);
+        assert_eq!(report.extra_words_already_present, 1);
+
+        let compiled = build(parts).unwrap();
+        let dictionary = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+        assert_eq!(dictionary.verify(), Ok(()));
+        let view = dictionary.view();
+        let key = view
+            .find(soh_core::dict::IndexKind::Reading, "みたつ")
+            .unwrap();
+        let mut found_cost = None;
+        view.for_each_entry(soh_core::dict::IndexKind::Reading, key, &mut |e| {
+            if view.entry_surface(e) == "未達" {
+                found_cost = Some(view.entry_class(e).unwrap().cost);
+            }
+        });
+        assert_eq!(found_cost, Some(5200));
+
+        // Negative explicit cost is rejected with InputFile::ExtraWords.
+        let mut bad = inputs();
+        bad.extra_words = Some(ManualWords {
+            user_pos,
+            files: vec!["みたつ\t未達\t名詞\t-1\n".to_owned()],
+        });
+        assert_eq!(
+            convert(&bad, "extra@bad").err(),
+            Some(MozcError {
+                file: InputFile::ExtraWords(0),
+                line: 1,
+                kind: MozcErrorKind::BadNumber,
             })
         );
     }

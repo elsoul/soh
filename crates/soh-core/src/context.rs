@@ -20,13 +20,14 @@ use crate::candidate::{
 };
 use crate::dict::{IndexKind, View};
 use crate::generate::MAX_READING_CHARS;
-use crate::lattice::{Lattice, NodeKind};
+use crate::lattice::{Lattice, LatticeExtraWord, NodeKind, MAX_EXTRA_LATTICE_WORDS};
 use crate::learner::{
-    LearnerSnapshot, PersonalLearner, MAX_SEGMENT_BIAS, PERSONAL_PAIR_BONUS,
+    LearnerSnapshot, PersonalLearner, MAX_SEGMENT_BIAS, PERSONAL_OOV_COST, PERSONAL_PAIR_BONUS,
     PERSONAL_PAIR_CROSS_BOUNDARY_BONUS,
 };
 use crate::text::{
-    has_hiragana, is_hiragana, is_japanese_symbol, is_katakana, to_hiragana, LONG_VOWEL_MARK,
+    has_hiragana, is_emoji_surface, is_hiragana, is_japanese_symbol, is_katakana, to_hiragana,
+    LONG_VOWEL_MARK,
 };
 
 /// Maximum UTF-8 byte length of a work-context snapshot kept for extraction.
@@ -510,18 +511,165 @@ impl ConversionBias {
             .any(|e| e.reading == reading && e.surface == surface)
     }
 
+    /// Collects bounded, deduplicated out-of-base-dictionary `(reading, surface)`
+    /// entries from active M3 session adaptation and M4 personal learning whose
+    /// `reading` actually occurs inside `text` (or equals `text` when
+    /// `exact_only` is true).
+    ///
+    /// Filtering against `text` before checking the base dictionary and before
+    /// enforcing [`MAX_EXTRA_LATTICE_WORDS`] guarantees that unrelated session
+    /// adaptations can never crowd out matching persisted M4 OOV entries.
+    /// Strictly excludes single-character readings, emoji surfaces, and entries
+    /// already present as exact `(reading, surface)` words in the base
+    /// dictionary.
+    pub(crate) fn personal_oov_words<'a>(
+        &'a self,
+        view: View<'_>,
+        text: &str,
+        exact_only: bool,
+    ) -> Vec<LatticeExtraWord<'a>> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<LatticeExtraWord<'a>> = Vec::new();
+        let mut push_if_oov = |reading: &'a str, surface: &'a str| {
+            if out.len() >= MAX_EXTRA_LATTICE_WORDS {
+                return;
+            }
+            if reading.chars().count() < 2
+                || surface.is_empty()
+                || (exact_only && reading != text)
+                || (!exact_only && !text.contains(reading))
+                || is_emoji_surface(surface)
+                || has_base_entry(view, reading, surface)
+            {
+                return;
+            }
+            if out
+                .iter()
+                .any(|existing| existing.reading == reading && existing.surface == surface)
+            {
+                return;
+            }
+            out.push(LatticeExtraWord {
+                reading,
+                surface,
+                cost: PERSONAL_OOV_COST,
+            });
+        };
+
+        for (reading, surface) in self.adaptations.iter().rev() {
+            push_if_oov(reading, surface);
+        }
+        if let Some(learner) = &self.learner {
+            for (reading, entry) in learner.unigrams() {
+                push_if_oov(reading, &entry.surface);
+            }
+            for (_prev, reading, entry) in learner.pairs() {
+                push_if_oov(reading, &entry.surface);
+            }
+        }
+        out
+    }
+
+    /// True when `(reading, surface)` is a learned out-of-base-dictionary word
+    /// preferred in `prev_surface` context by M3 session adaptation or M4
+    /// personal learning.
+    pub(crate) fn is_personal_oov_for(
+        &self,
+        view: View<'_>,
+        prev_surface: Option<&str>,
+        reading: &str,
+        surface: &str,
+    ) -> bool {
+        if reading.chars().count() < 2
+            || surface.is_empty()
+            || is_emoji_surface(surface)
+            || has_base_entry(view, reading, surface)
+        {
+            return false;
+        }
+        if self.adapted_surface(reading) == Some(surface) {
+            return true;
+        }
+        self.learner.as_ref().is_some_and(|l| {
+            l.preferred_for(prev_surface, reading)
+                .is_some_and(|(preferred, _)| preferred == surface)
+        })
+    }
+
+    /// Appends learned out-of-base-dictionary candidates matching
+    /// `request.reading` when not already listed as `BaseVocabulary`.
+    pub(crate) fn generate_personal_oov_candidates(
+        &self,
+        view: View<'_>,
+        request: &SegmentRequest<'_>,
+        out: &mut Vec<Candidate>,
+    ) {
+        if request.reading.chars().count() < 2 {
+            return;
+        }
+        let extras = self.personal_oov_words(view, request.reading, true);
+        if extras.is_empty() {
+            return;
+        }
+        let unknown = view.specials().unknown_kana;
+        let lc = request
+            .left_context
+            .map_or(0, |l| i64::from(view.connection(l, unknown.left)));
+        let rc = request
+            .right_context
+            .map_or(0, |r| i64::from(view.connection(unknown.right, r)));
+        for extra in extras {
+            if extra.reading != request.reading {
+                continue;
+            }
+            let already_base = out
+                .iter()
+                .any(|c| c.source == CandidateSource::BaseVocabulary && c.surface == extra.surface);
+            if already_base {
+                continue;
+            }
+            let cost = lc.saturating_add(i64::from(extra.cost)).saturating_add(rc);
+            let words = if request.with_words {
+                vec![Word {
+                    reading: request.reading.to_owned(),
+                    surface: extra.surface.to_owned(),
+                    left: unknown.left,
+                    right: unknown.right,
+                    cost: extra.cost,
+                    from_dictionary: false,
+                }]
+            } else {
+                Vec::new()
+            };
+            out.push(Candidate {
+                surface: extra.surface.to_owned(),
+                source: CandidateSource::Composed,
+                cost,
+                inner_boundaries: 0,
+                words,
+            });
+        }
+    }
+
     /// True when `cand_path` differs from `base_path` on at least one segment
-    /// promoted by an ephemeral OOV entry or an explicit `M4`
+    /// promoted by an ephemeral OOV entry, a learned M3/M4 OOV entry (not
+    /// splitting a longer base dictionary word), or an explicit `M4`
     /// `(prev_surface, reading) -> surface` context pair. Such promotions carry
     /// explicit out-of-vocabulary or pairwise context evidence and must not be
     /// vetoed by the uncontextualized-bias LM sanity guard.
     pub(crate) fn path_has_contextualized_override(
         &self,
+        view: View<'_>,
         reading: &str,
         base_path: &SentencePath,
         cand_path: &SentencePath,
     ) -> bool {
-        if self.ephemeral.is_empty() && self.learner.as_ref().is_none_or(|l| l.is_empty()) {
+        if self.ephemeral.is_empty()
+            && self.adaptations.is_empty()
+            && self.learner.as_ref().is_none_or(|l| l.is_empty())
+        {
             return false;
         }
         let mut base_segments: Vec<(usize, usize, String)> =
@@ -557,13 +705,31 @@ impl ConversionBias {
                 .iter()
                 .any(|(bs, be, bsurf)| *bs == start && *be == end && bsurf == &surface);
             if !matches_base {
+                let prev =
+                    (seg_idx > 0 && !prev_surface.is_empty()).then_some(prev_surface.as_str());
                 if self.is_ephemeral(seg_reading, &surface) {
                     return true;
                 }
-                if seg_idx > 0 && !prev_surface.is_empty() {
+                if self.is_personal_oov_for(view, prev, seg_reading, &surface)
+                    && !splits_single_base_word(reading, base_path, start, end)
+                {
+                    return true;
+                }
+                if let Some(words) = cand_path.words.get(seg.clone()) {
+                    if words.len() >= 2 {
+                        let head = &words[0];
+                        let head_end = start.saturating_add(head.reading.len()).min(end);
+                        if self.is_personal_oov_for(view, prev, &head.reading, &head.surface)
+                            && !splits_single_base_word(reading, base_path, start, head_end)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                if let Some(prev) = prev {
                     if let Some(learner) = &self.learner {
                         if learner
-                            .pair_entry(&prev_surface, seg_reading)
+                            .pair_entry(prev, seg_reading)
                             .is_some_and(|pair| pair.surface == surface)
                         {
                             return true;
@@ -721,6 +887,7 @@ impl ConversionBias {
         &self,
         view: View<'_>,
         reading: &str,
+        base_path: &SentencePath,
         path: &SentencePath,
         base_spans: &[(usize, usize)],
         base_transitions: &[BaseRightTransition],
@@ -739,8 +906,10 @@ impl ConversionBias {
             }
             let end = byte_pos.min(reading.len());
             let seg_reading = reading.get(start..end).unwrap_or("");
-            let same_boundaries = base_spans.contains(&(start, end));
             let prev = (seg_idx > 0 && !prev_surface.is_empty()).then_some(prev_surface.as_str());
+            let same_boundaries = base_spans.contains(&(start, end))
+                || (self.is_personal_oov_for(view, prev, seg_reading, &surface)
+                    && !splits_single_base_word(reading, base_path, start, end));
             let right_clash = if seg_idx + 1 < path.segments.len() {
                 let cand_last = seg_words.last();
                 let cand_next = path.words.get(path.segments[seg_idx + 1].start);
@@ -762,7 +931,7 @@ impl ConversionBias {
             } else {
                 false
             };
-            let bonus = self.segment_bonus_with_guard(
+            let mut bonus = self.segment_bonus_with_guard(
                 prev,
                 seg_reading,
                 &surface,
@@ -770,6 +939,29 @@ impl ConversionBias {
                 same_boundaries,
                 right_clash,
             );
+            // When a learned OOV noun heads a Japanese bunsetsu followed by
+            // attached particles/auxiliaries (`未達 + か`, `未達 + です`,
+            // `ELSOUL + です`), `seg_reading` includes the suffix while the
+            // learned key is `seg_words[0]`. Rewarding the head OOV word
+            // equally prevents a spurious split (`未達 | 禍`, `未達 | デス`)
+            // from stealing the bare-segment bonus over the natural bunsetsu.
+            if seg_words.len() >= 2 {
+                let head = &seg_words[0];
+                let head_end = start.saturating_add(head.reading.len()).min(end);
+                if self.is_personal_oov_for(view, prev, &head.reading, &head.surface) {
+                    let head_same = base_spans.contains(&(start, head_end))
+                        || !splits_single_base_word(reading, base_path, start, head_end);
+                    let head_bonus = self.segment_bonus_with_guard(
+                        prev,
+                        &head.reading,
+                        &head.surface,
+                        &seg_words[..1],
+                        head_same,
+                        right_clash,
+                    );
+                    bonus = bonus.max(head_bonus);
+                }
+            }
             total = total.saturating_add(bonus);
             prev_surface.clear();
             prev_surface.push_str(&surface);
@@ -1214,7 +1406,31 @@ fn collect_ephemeral_runs<'a>(chunk: &'a str, out: &mut Vec<(RunKind, &'a str)>)
     }
 }
 
-fn has_base_entry(view: View<'_>, reading: &str, surface: &str) -> bool {
+/// True when byte span `start..end` lies strictly inside one single
+/// `from_dictionary` word of `base_path` (for example, `みたつ` inside
+/// `みなみたつみ -> 南巽` or `もくひょうみたつ -> 目標未達`), so a learned OOV
+/// entry must not receive a full same-boundary bonus to split a real longer
+/// base dictionary word.
+fn splits_single_base_word(
+    reading: &str,
+    base_path: &SentencePath,
+    start: usize,
+    end: usize,
+) -> bool {
+    let mut byte_pos = 0usize;
+    for w in &base_path.words {
+        let w_start = byte_pos;
+        byte_pos = byte_pos.saturating_add(w.reading.len()).min(reading.len());
+        let w_end = byte_pos;
+        if w.from_dictionary && w_start <= start && end <= w_end && (w_start < start || end < w_end)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn has_base_entry(view: View<'_>, reading: &str, surface: &str) -> bool {
     let Some(key) = view.find(IndexKind::Reading, reading) else {
         return false;
     };

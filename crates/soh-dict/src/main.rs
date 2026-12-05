@@ -43,6 +43,7 @@ const USAGE: &str = "usage:
                    --connection FILE --boundary FILE --output FILE
   soh-dict from-mozc --source DIR --output FILE --label NAME \\
                      [--without-manual-words] [--without-emoji] \\
+                     [--extra-words FILE]... \\
                      [--ranking-pairs FILE] [--ranking-preferences FILE] \\
                      [--rerank-n N] [--pair-bonus B] [--pref-bonus P] \\
                      [--pair-window W] [--no-rerank-decompose] [--no-guard-te-aux] \\
@@ -321,6 +322,7 @@ fn read_external_input(path: &Path, role: &str, manifest: &mut String) -> Result
 fn describe_mozc(
     error: mozc::MozcError,
     with_manual: bool,
+    extra_words: &[PathBuf],
     ranking_pairs: Option<&Path>,
     ranking_prefs: Option<&Path>,
 ) -> String {
@@ -343,6 +345,9 @@ fn describe_mozc(
             .unwrap_or("?")
             .to_owned(),
         InputFile::Manual(_) => "?".to_owned(),
+        InputFile::ExtraWords(index) => extra_words
+            .get(index)
+            .map_or_else(|| "extra-words".to_owned(), |p| p.display().to_string()),
         InputFile::Emoji => mozc::EMOJI_DATA.to_owned(),
         InputFile::RankingPairs => {
             ranking_pairs.map_or_else(|| "ranking-pairs".to_owned(), |p| p.display().to_string())
@@ -371,6 +376,7 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
     let mut label: Option<String> = None;
     let mut with_manual = true;
     let mut with_emoji = true;
+    let mut extra_words_paths: Vec<PathBuf> = Vec::new();
     let mut ranking_pairs: Option<PathBuf> = None;
     let mut ranking_prefs: Option<PathBuf> = None;
     let mut rerank_n: Option<u32> = None;
@@ -413,6 +419,10 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
             "--source" => source.replace(PathBuf::from(value)).is_some(),
             "--output" => output.replace(PathBuf::from(value)).is_some(),
             "--label" => label.replace(value.clone()).is_some(),
+            "--extra-words" => {
+                extra_words_paths.push(PathBuf::from(value));
+                false
+            }
             "--ranking-pairs" => ranking_pairs.replace(PathBuf::from(value)).is_some(),
             "--ranking-preferences" => ranking_prefs.replace(PathBuf::from(value)).is_some(),
             "--rerank-n" => rerank_n.replace(parse_number(option, value)?).is_some(),
@@ -446,9 +456,12 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
     inputs.aux = read_input(&source, mozc::AUX, &mut manifest)?;
     inputs.segmenter = read_input(&source, mozc::SEGMENTER, &mut manifest)?;
     inputs.boundary = read_input(&source, mozc::BOUNDARY, &mut manifest)?;
+    let mut cached_user_pos: Option<String> = None;
     if with_manual {
+        let user_pos = read_input(&source, mozc::USER_POS, &mut manifest)?;
+        cached_user_pos = Some(user_pos.clone());
         let mut manual = mozc::ManualWords {
-            user_pos: read_input(&source, mozc::USER_POS, &mut manifest)?,
+            user_pos,
             files: Vec::new(),
         };
         for relative in mozc::MANUAL_FILES {
@@ -457,6 +470,17 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
                 .push(read_input(&source, relative, &mut manifest)?);
         }
         inputs.manual = Some(manual);
+    }
+    if !extra_words_paths.is_empty() {
+        let user_pos = match cached_user_pos {
+            Some(up) => up,
+            None => read_input(&source, mozc::USER_POS, &mut manifest)?,
+        };
+        let mut files = Vec::with_capacity(extra_words_paths.len());
+        for path in &extra_words_paths {
+            files.push(read_external_input(path, "extra-words", &mut manifest)?);
+        }
+        inputs.extra_words = Some(mozc::ManualWords { user_pos, files });
     }
     if with_emoji {
         inputs.emoji = Some(read_input(&source, mozc::EMOJI_DATA, &mut manifest)?);
@@ -524,6 +548,7 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
         Failure::Invalid(describe_mozc(
             error,
             with_manual,
+            &extra_words_paths,
             ranking_pairs.as_deref(),
             ranking_prefs.as_deref(),
         ))
@@ -545,6 +570,11 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
     println!(
         "dictionary_manual words already present: {}",
         report.manual_already_present
+    );
+    println!("added from extra-words: {}", report.extra_words_added);
+    println!(
+        "extra-words already present: {}",
+        report.extra_words_already_present
     );
     println!("added from emoji_data.tsv: {}", report.emoji_added);
     println!(

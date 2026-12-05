@@ -265,7 +265,7 @@ private:
         if (!nid.hIcon) {
             nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
         }
-        lstrcpynW(nid.szTip, L"Soh — 日本語入力 (v0.3.0)", ARRAYSIZE(nid.szTip));
+        lstrcpynW(nid.szTip, L"Soh — 日本語入力 (v0.3.1)", ARRAYSIZE(nid.szTip));
         tray_installed_ = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
     }
 
@@ -282,7 +282,7 @@ private:
     void ShowTrayMenu() {
         HMENU menu = CreatePopupMenu();
         if (!menu) return;
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Soh v0.3.0 (ELSOUL LABO B.V.)");
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Soh v0.3.1 (ELSOUL LABO B.V.)");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         UINT learn_flags = MF_STRING | (learner_.enabled() ? MF_CHECKED : MF_UNCHECKED);
         AppendMenuW(menu, learn_flags, kCmdToggleLearning, L"個人学習を有効にする");

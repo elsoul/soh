@@ -33,6 +33,19 @@ pub const MAX_NEXT_BEST_QUEUED: usize = 1 << 15;
 /// Limit 4096: dictionary entries taken as nodes at one position of the text, over all the readings that start there; the cheapest of each reading come first. It bounds the size of the lattice whatever the dictionary holds. Provisional, not measured.
 pub const MAX_ENTRY_NODES_PER_POSITION: usize = 4096;
 
+/// Limit 32: maximum distinct dynamic OOV words injected into one lattice from
+/// session adaptation or personal learning. Bounds lattice size strictly.
+pub const MAX_EXTRA_LATTICE_WORDS: usize = 32;
+
+/// One dynamic out-of-base-dictionary word injected into a reading lattice
+/// (e.g. from M3 session adaptation or M4 personal learning).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LatticeExtraWord<'a> {
+    pub reading: &'a str,
+    pub surface: &'a str,
+    pub cost: i32,
+}
+
 const NONE: u32 = u32::MAX;
 const UNREACHABLE: i64 = i64::MAX / 4;
 
@@ -41,6 +54,9 @@ const UNREACHABLE: i64 = i64::MAX / 4;
 pub(crate) enum NodeKind {
     /// A dictionary entry, by its number.
     Entry(u32),
+    /// A dynamic out-of-base-dictionary learned word, indexed into
+    /// `Lattice::extra_surfaces`.
+    Personal(u32),
     UnknownKana,
     /// Katakana rendering of an unknown loanword-like kana run (containing
     /// `ー` or foreign-loanword kana digraphs such as `ふぁ`/`てぃ`/`でぃ`).
@@ -105,6 +121,9 @@ pub(crate) struct Lattice<'a> {
     /// Byte offset of every scalar value, and of the end. Used only to
     /// slice `text`.
     offsets: Vec<usize>,
+    /// Surfaces for [`NodeKind::Personal`] nodes, empty unless extra words were
+    /// injected.
+    extra_surfaces: Vec<String>,
     nodes: Vec<Node>,
     /// Nodes that start, and nodes that end, at each position `0..=len`.
     starts: Vec<Vec<u32>>,
@@ -115,6 +134,18 @@ impl<'a> Lattice<'a> {
     /// Builds the lattice of `text`. With [`IndexKind::Reading`] the text is
     /// a reading; with [`IndexKind::Surface`] it is committed text.
     pub(crate) fn build(dictionary: View<'a>, text: &'a str, direction: IndexKind) -> Lattice<'a> {
+        Lattice::build_with_extras(dictionary, text, direction, &[])
+    }
+
+    /// Like [`Lattice::build`], also injecting bounded dynamic out-of-dictionary
+    /// words (for example, learned M4 OOV entries) as sahen-noun nodes when
+    /// `direction == IndexKind::Reading`.
+    pub(crate) fn build_with_extras(
+        dictionary: View<'a>,
+        text: &'a str,
+        direction: IndexKind,
+        extras: &[LatticeExtraWord<'_>],
+    ) -> Lattice<'a> {
         let chars: Vec<char> = text.chars().collect();
         let count = chars.len();
         let mut offsets: Vec<usize> = text.char_indices().map(|(offset, _)| offset).collect();
@@ -141,11 +172,30 @@ impl<'a> Lattice<'a> {
             text,
             direction,
             offsets,
+            extra_surfaces: Vec::new(),
             nodes: Vec::new(),
             starts: vec![Vec::new(); count + 1],
             ends: vec![Vec::new(); count + 1],
         };
         let specials = *dictionary.specials();
+        let prepared_extras: Vec<(&str, usize, i32, u32)> =
+            if direction == IndexKind::Reading && !extras.is_empty() {
+                let mut list = Vec::new();
+                for extra in extras.iter().take(MAX_EXTRA_LATTICE_WORDS) {
+                    let r_chars = extra.reading.chars().count();
+                    if r_chars == 0 || extra.surface.is_empty() {
+                        continue;
+                    }
+                    let Ok(surface_idx) = u32::try_from(lattice.extra_surfaces.len()) else {
+                        break;
+                    };
+                    lattice.extra_surfaces.push(extra.surface.to_owned());
+                    list.push((extra.reading, r_chars, extra.cost, surface_idx));
+                }
+                list
+            } else {
+                Vec::new()
+            };
         let unknown_kana_limit = match usize::try_from(specials.unknown_kana_max_chars) {
             Ok(0) | Err(_) => MAX_UNKNOWN_KANA_CHARS,
             Ok(limit) => limit.min(MAX_UNKNOWN_KANA_CHARS),
@@ -177,6 +227,18 @@ impl<'a> Lattice<'a> {
                         });
                     }
                 });
+            }
+            for &(reading, r_chars, cost, surface_idx) in &prepared_extras {
+                if start + r_chars <= count && tail.starts_with(reading) {
+                    lattice.push(Node {
+                        start,
+                        end: start + r_chars,
+                        left: specials.unknown_kana.left,
+                        right: specials.unknown_kana.right,
+                        cost,
+                        kind: NodeKind::Personal(surface_idx),
+                    });
+                }
             }
 
             let run = run_end.get(start).map_or(1, |&end| end - start);
@@ -281,6 +343,11 @@ impl<'a> Lattice<'a> {
             }
             (NodeKind::Entry(entry), IndexKind::Surface) => {
                 out.push_str(self.dictionary.entry_reading(entry));
+            }
+            (NodeKind::Personal(idx), IndexKind::Reading) => {
+                if let Some(surface) = self.extra_surfaces.get(idx as usize) {
+                    out.push_str(surface);
+                }
             }
             (NodeKind::UnknownKana, IndexKind::Surface)
             | (NodeKind::UnknownKatakana, IndexKind::Surface) => {

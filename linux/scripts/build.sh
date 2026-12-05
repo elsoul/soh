@@ -15,7 +15,7 @@ DATA_DIR="$OUT/share/soh"
 COMP_DIR="$OUT/share/ibus/component"
 LIB="$ROOT/target/release/libsoh_ffi.a"
 HEADER_DIR="$ROOT/include"
-VERSION="0.3.0"
+VERSION="0.3.1"
 ICON_SVG="$ROOT/assets/brand/logos/soh-symbol-ruby.svg"
 
 skip_core=0
