@@ -83,5 +83,5 @@ A build without fetched data still operates using Soh's small synthetic built-in
 ## Release verification checklist
 
 - Re-verify upstream license texts at every pinned revision before tagging a release.
-- Ensure verbatim notices for Apache-2.0, Mozc/IPAdic/Unicode CLDR, and the bundled LM (`llm-jp-3-Apache-2.0-LICENSE` + `soh-lm-v2-NOTICE.txt` for `Soh-LM v2`, or `rinna-LICENSE` + `soh-lm-v1-NOTICE.txt` for `--v1`) are installed and reachable by end users in `.dmg`/`.pkg` and `.deb` packages.
+- Ensure verbatim notices for Apache-2.0, Mozc/IPAdic/Unicode CLDR, and the bundled LM (`llm-jp-3-Apache-2.0-LICENSE` + `soh-lm-v2-NOTICE.txt` for `Soh-LM v2`, or `rinna-LICENSE` + `soh-lm-v1-NOTICE.txt` for `--v1`) are installed and reachable by end users in `.dmg`/`.pkg`, `.deb`, and Windows `x64-setup.exe` packages.
 - Have final commercial/distribution notice packaging reviewed by qualified counsel when needed.

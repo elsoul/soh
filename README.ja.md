@@ -3,21 +3,21 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/brand/soh-hero-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="assets/brand/soh-hero-light.png">
-  <img alt="Soh — 意図を読む、日本語入力。macOS・Linux対応。" src="assets/brand/soh-hero-light.png" width="100%">
+  <img alt="Soh — 意図を読む、日本語入力。macOS・Linux・Windows対応。" src="assets/brand/soh-hero-light.png" width="100%">
 </picture>
 
 > **言語 / Language:** [English](README.md) | **日本語**  
 > **Website:** https://soh.elsoul.nl &nbsp;·&nbsp; **ロードマップ:** [ROADMAP.md](ROADMAP.md) &nbsp;·&nbsp; **ライセンス:** [Apache-2.0](LICENSE)（[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
 
 **意図を読む、日本語入力。**  
-単一のメモリ安全な Rust 変換コア（`#![forbid(unsafe_code)]`）、オンデバイス量子化ローカル言語モデル（`v0.2.x` 既定 **102.4 MB・100% Apache-2.0 `Soh-LM v2`**、軽量版 **39.2 MB `Soh-LM v1`** も `--v1` で選択可）、誤学習で他文脈を壊さない個人学習を統合した、**完全オフライン・オープンソースの日本語 IME**（**macOS Apple Silicon / InputMethodKit** ・ **Ubuntu 26.04 / IBus** 対応）。
+単一のメモリ安全な Rust 変換コア（`#![forbid(unsafe_code)]`）、オンデバイス量子化ローカル言語モデル（既定 **102.4 MB・100% Apache-2.0 `Soh-LM v2`**、軽量版 **39.2 MB `Soh-LM v1`** も `--v1` で選択可）、誤学習で他文脈を壊さない個人学習を統合した、**完全オフライン・オープンソースの日本語 IME**（**macOS Apple Silicon / InputMethodKit** ・ **Ubuntu 26.04 / IBus** ・ **Windows 10/11 x64 / TSF** 対応）。
 
 ---
 
 ## Soh の特長
 
 1. **毎打鍵 `< 1 ms` ＋ 人間工学に基づく高速変換（80 ms コア予算）**: ローマ字→かな入力中は LM を一切呼ばず `< 1 ms` で追従。離散的な `Space` 変換は人間工学（HCI）の「即時応答」限界である **100 ms key-to-glass**（Miller 1968 / Card ら 1983 / Nielsen 1993 / Deber ら 2015）の内側に収まる **80 ms コア予算** で動作し、Apple Silicon で **約 11–21 ms**、Linux ゼロ依存 AVX2+FMA でも **アイドル時 25 ms（高負荷時 35 ms）** で完了します（超過時は即座に `< 1 ms` 辞書へフォールバック）。
-2. **読みに忠実な Rust 辞書ラティス＋ゼロ遅延 `Top-8` 再結合＋誤混入ローマ字子音の安全回復（`v0.2.2`）**: 独自の Rust ラティス（未知外来語カタカナノード込み）と軽量形態統語フィルタ、同品詞・品詞跨ぎ異読みガード、さらに追加推論ゼロの `Top-8` 単一文節再結合により、通常かな入力では読みに 100% 忠実な変換を行います（正当な単語の禁止は行いません）。さらに `v0.2.2` では、かな入力中にうっかり混入した孤立ローマ字子音（例: `tatoebaskonoyouni` → `たとえばsこのように` → **`例えばこのように`**、`kakuninshikmashita` → **`確認しました`**）を、単一 `K ≤ 8` パスの **`Soh-LM v2` 反実仮想スロット判定**で安全に回復します（通常入力への追加遅延 `+0.00 ms`、誤打鍵救済 **38/40 [95.0%]**、意図的な 1 文字英字 `p値`/`c言語`/`t検定`/`x軸`/`このlサイズ`/`変数j` 等の保護 **42/42 [100.0%, 誤削除 0 件]**、元表記を常に第 2 候補へ保持・`Escape` 無損失復元）。
+2. **読みに忠実な Rust 辞書ラティス＋ゼロ遅延 `Top-8` 再結合＋誤混入ローマ字子音の安全回復＋無句点文末の述語・名詞識別（`v0.3.0`）**: 独自の Rust ラティス（未知外来語カタカナノード込み）と軽量形態統語フィルタ、同品詞・品詞跨ぎ異読みガード、追加推論ゼロの `Top-8` 単一文節再結合により、通常かな入力では読みに 100% 忠実な変換を行います（正当な単語の禁止は行いません）。かな入力中にうっかり混入した孤立ローマ字子音（例: `tatoebaskonoyouni` → `たとえばsこのように` → **`例えばこのように`**、`kakuninshikmashita` → **`確認しました`**）は単一 `K ≤ 8` パスの **`Soh-LM v2` 反実仮想スロット判定**で安全に回復します（通常入力への追加遅延 `+0.00 ms`、誤打鍵救済 **38/40 [95.0%]**、意図的な 1 文字英字 `p値`/`c言語`/`t検定`/`x軸`/`このlサイズ`/`変数j` 等の保護 **42/42 [100.0%, 誤削除 0 件]**、元表記を常に第 2 候補へ保持・`Escape` 無損失復元）。さらに `v0.3.0` では、辞書接続コストに基づく**無句点文末・仮想句点判定**により、`Skeetと同じに使用` → **`Skeetと同じにしよう`**、`それに使用` → **`それにしよう`**、`テストを使用` → **`テストをしよう`** といった文末「しよう→使用」誤変換を `使用`/`仕様` を禁止せず単一パスで解消しました。
 3. **文脈を読むオンデバイス LM（`Soh-LM v1` / `v2`）＋ `Soh 英数` の二重メリット**: 上位 8 候補を直前段落（最大 48 文字）ごと 1 本のプレフィックス木に束ねて通信ゼロで推論します。**英数入力に macOS 標準の ABC ではなく `Soh 英数` を使うと、直前の英語・コード文脈を保持して直後の日本語変換精度が上がるだけでなく（例: `main に追いついて`）、意図的な英字入力の誤補正除外も 100% 保証されます。**
 4. **誤学習で壊れない、制御できる個人学習**: 明示的な候補選択のみを学習し、文脈依存ペアと単独語の分離＋複文節 LM サニティ拒否ガードにより他文脈への誤汚染を防止。メニューから **ON/OFF・直前の学習を 1 ステップ取消・全リセット** が可能です。
 
@@ -25,7 +25,7 @@
 
 ## プライバシーとセキュリティ設計
 
-- **通信ゼロ・テレメトリゼロ・テキストログゼロ**: 毎ビルド時に静的バイナリ・シンボル監査（`macos/scripts/check.sh`、`linux/scripts/check.sh`）で検証。
+- **通信ゼロ・テレメトリゼロ・テキストログゼロ**: 毎ビルド時に静的バイナリ・シンボル／インポート監査（`macos/scripts/check.sh`、`linux/scripts/check.sh`、`windows/scripts/build.ps1`）で検証。
 - **アクセシビリティ権限・画面収録権限は不要**: 標準の IME テキスト入力 API のみを使用します。
 - **セキュア入力欄の自動遮断**: パスワード欄では文脈参照・適応・LM 再順位付け・個人学習をすべて自動停止します。
 - **端末内完結の個人学習**: ローカル専用ファイル（`0700` ディレクトリ / `0600` ファイル）のみに保存し、いつでも取消・消去できます。
@@ -34,7 +34,7 @@
 
 ## インストールとビルド
 
-ビルド済みインストーラー（macOS Apple Silicon 用 **Apple Developer ID 署名・公証済み `.dmg` / `.pkg`** および Ubuntu Linux 用 **ゼロ依存 AVX2+FMA `.deb`**）は [GitHub Releases](https://github.com/elsoul/soh/releases) および https://soh.elsoul.nl/download から入手できます。
+ビルド済みインストーラー（macOS Apple Silicon 用 **Apple Developer ID 署名・公証済み `.dmg` / `.pkg`** および Ubuntu Linux 用 **ゼロ依存 AVX2+FMA `.deb`**；**Windows 10/11 x64 用公式署名 `.exe`** は Microsoft Azure Artifact Signing 審査完了次第 `v0.3.0` へ追加）は [GitHub Releases](https://github.com/elsoul/soh/releases) および https://soh.elsoul.nl/download から入手できます。
 
 ### macOS（Apple Silicon / macOS 12+）
 
@@ -51,7 +51,7 @@
 導入後、**システム設定 → キーボード → テキスト入力 → 入力ソース → 編集… → + → 日本語** から **`Soh` と `Soh 英数` の両方** を追加してください。  
 > **活用のコツ:** 英数字の入力に macOS の `ABC` ではなく **`Soh 英数`** を使うと、Soh 内の揮発バッファ（直前最大 48 文字）に英語・コード文脈がそのまま残るため、直後に続く日本語の変換精度がさらに上がります。
 
-**配布用 `.pkg` / `.dmg` インストーラーのビルド（`target/packages/Soh-0.2.2-arm64.{pkg,dmg}`）：**
+**配布用 `.pkg` / `.dmg` インストーラーのビルド（`target/packages/Soh-0.3.0-arm64.{pkg,dmg}`）：**
 
 ```bash
 ./macos/scripts/package-pkg.sh
@@ -73,11 +73,27 @@ ibus write-cache && ibus restart
 
 Ubuntu の **設定 → キーボード → 入力ソース → + → 日本語 → Soh** を追加してください。詳細は [linux/README.md](linux/README.md) と [docs/architecture/linux-ibus.md](docs/architecture/linux-ibus.md) を参照してください。
 
-**配布用 `.deb` パッケージのビルド（`target/packages/soh-ibus_0.2.2_<arch>.deb`）：**
+**配布用 `.deb` パッケージのビルド（`target/packages/soh-ibus_0.3.0_<arch>.deb`）：**
 
 ```bash
 ./linux/scripts/package-deb.sh
 ```
+
+### Windows 10/11（x64 / TSF）
+
+> **公開状況（`v0.3.0`）:** Windows 10/11（x64）ネイティブ TSF 実装・CI 検証・Inno Setup 梱包一式は `v0.3.0` に収録済みです。ビルド済みの **`ELSOUL LABO B.V.` 公式 Authenticode 署名版 `Soh-0.3.0-x64-setup.exe`** は Microsoft Azure Artifact Signing 審査完了次第 `v0.3.0` リリースへ追加添付します（ソースからのローカルビルドは今すぐ利用可能です）。
+
+公開後は [GitHub Releases](https://github.com/elsoul/soh/releases) から **`Soh-0.3.0-x64-setup.exe`** をダウンロードして実行するだけで導入できます（`soh_tsf.dll`、静的 CRT の `soh-server.exe`［VC++ 再頒布パッケージ不要］、`system.sohdict`、`Soh-LM v2` を同梱）。導入後は `Win + Space` で **日本語（Soh）** を選択してください。
+
+**Windows x64 でのソースビルド＆パッケージング（MSVC Build Tools + Rust + Inno Setup 6）：**
+
+```powershell
+bash -lc "./scripts/fetch-dictionary.sh && ./scripts/build-dictionary.sh && ./scripts/build-lm.sh --fetch"
+pwsh -File windows/scripts/build.ps1
+pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.0
+```
+
+詳細は [windows/README.md](windows/README.md) と [docs/architecture/windows-tsf.md](docs/architecture/windows-tsf.md) を参照してください。
 
 ---
 
@@ -98,9 +114,10 @@ Ubuntu の **設定 → キーボード → 入力ソース → + → 日本語 
 | Soh `v0.2.0`（`Soh-LM v2` 102.4 MB Apache-2.0, `+B3`） | 68.5% (137/200) | 76.0% | 61.0% | `0.0453` (`0.0365`) | `22.31 / 60.18 ms` |
 | Soh `v0.2.0`（`Soh-LM v2` ＋ 左文脈・フル） | 75.0% (150/200) | 76.0% | 74.0% | `0.0330` (`0.0313`) | `25.03 / 62.12 ms` |
 | Soh `v0.2.1` / `v0.2.2`（`Soh-LM v2` ＋ ゼロ遅延デコーダ, `+B3`） | 71.0% (142/200) | **79.0%** | 63.0% | `0.0423` (`0.0327`) | `22.3 ms`* |
-| **Soh `v0.2.1` / `v0.2.2`（`Soh-LM v2` ＋ ゼロ遅延デコーダ・フル）** | **77.5% (155/200)** | **79.0%** | **76.0%** | **`0.0297` (`0.0271`)** | **`25.0 ms`*** |
+| Soh `v0.2.1` / `v0.2.2`（`Soh-LM v2` ＋ ゼロ遅延デコーダ・フル） | **77.5% (155/200)** | **79.0%** | **76.0%** | `0.0297` (`0.0271`) | `25.0 ms`* |
+| **Soh `v0.3.0`（`Soh-LM v2` ＋ 無句点文末識別・フル）** | **77.5% (155/200)** | **79.0%** | **76.0%** | **`0.0293` (`0.0268`)** | **`25.0 ms`*** |
 
-*Apple M2 Max（`VECLIB_MAXIMUM_THREADS=1`、公式 `AJIMEE-Bench` `Acc@1` / `MinCER`）で計測（\*`v0.2.1`/`v0.2.2` は通常かな入力で `Soh-LM v2` 重みと厳格 `K=8` プレフィックス木を完全維持し理論追加遅延 `+0.00 ms` — M2 Max `measured` 610 件 `conv_p50 = 19.94 ms` / `p99 = 41.23 ms`、アイドル時 Linux Ryzen 9 5950X ゼロ依存 L1 タイル `3×4` AVX2+FMA 1T でも日常 51 文 `lm_p50 = 25.01 ms` / `p95 = 37.46 ms`・`0/51` タイムアウト）。**出荷版 `v0.2.2`** は `v0.2.1`（未知外来語カタカナ格子ノード・ゼロ遅延 `Top-8` 単一文節再結合・`LM_RERANK_ALPHA = 280`）の基盤上に、**反実仮想スロット判定付きノイズチャネル孤立ローマ字誤打鍵回復**（`cargo run --release -p soh-lm --example eval_stray_typo` で再現可能: 誤打鍵救済 **38/40 [95.0%]** [語中 20/20・境界 18/20]、意図的 1 文字英字保護 **42/42 [100.0%, 誤削除 0]**、複合・由来保護 5/5、第 2 候補元表記復元 38/38、単一 `K ≤ 8` パス `27.7 ms` p50 Linux / `27.9 ms` Mac）を追加しつつ、`AJIMEE-Bench` **77.5%（155/200, MinCER `0.0297`, 対 Mozc −56.2% [`+54/-3`, `p = 4.29e-13`]）**、未閲覧一般 `measured` **98.5%（601/610）**、独立ブラインド `work-context` **95.0%（38/40, `p = 0.0313` vs `B2`）**、誤文脈非汚染 **100%（30/30）** を完全維持しています。軽量 **39.2 MB `Soh-LM v1`（`--v1`）** も `11.45 ms` p50（73.0%, MinCER `0.0339`, 対 Mozc −50.0%）で引き続き利用可能です。なお `rinna`・`llm-jp-3-150m` いずれの初期重みも事前学習に日本語 Wikipedia を含むため、非 Wikipedia ブラインド評価と併記しています。*
+*Apple M2 Max（`VECLIB_MAXIMUM_THREADS=1`、公式 `AJIMEE-Bench` `Acc@1` / `MinCER`）で計測（\*`v0.2.1`〜`v0.3.0` は通常かな入力で `Soh-LM v2` 重みと厳格 `K=8` プレフィックス木を完全維持し理論追加遅延 `+0.00 ms` — M2 Max `measured` 610 件 `conv_p50 = 19.94 ms` / `p99 = 41.23 ms`、アイドル時 Linux Ryzen 9 5950X ゼロ依存 L1 タイル `3×4` AVX2+FMA 1T でも日常 51 文 `lm_p50 = 25.01 ms` / `p95 = 37.46 ms`・`0/51` タイムアウト）。**出荷版 `v0.3.0`** は **Windows 10/11（x64）ネイティブ TSF IME・ワンクリックインストーラー** と、正当語を禁止せず無句点文末の「しよう→使用」誤変換を解消する**辞書接続コスト基盤・仮想句点判定**（`AJIMEE-Bench` **77.5% [155/200], MinCER `0.0293` [`Micro 0.0268`], 対 Mozc −56.8%**）を追加しつつ、`v0.2.2` の**反実仮想スロット判定付き誤混入ローマ字子音回復**（`eval_stray_typo`: 誤打鍵救済 **38/40 [95.0%]**、意図的 1 文字英字保護 **42/42 [100.0%, 誤削除 0]**、複合・由来保護 5/5、第 2 候補復元 38/38）、独立ブラインド `work-context` **95.0%（38/40）**、誤文脈非汚染 **100%（30/30）** を完全維持しています。軽量 **39.2 MB `Soh-LM v1`（`--v1`）** も `11.45 ms` p50（73.0%, MinCER `0.0339`, 対 Mozc −50.0%）で引き続き利用可能です。なお `rinna`・`llm-jp-3-150m` いずれの初期重みも事前学習に日本語 Wikipedia を含むため、非 Wikipedia ブラインド評価と併記しています。*
 
 ### 実機エンドツーエンド評価（786 件、Apple M2 Max、`v0.1.0-rinna` 基準）
 
@@ -112,7 +129,7 @@ Ubuntu の **設定 → キーボード → 入力ソース → + → 日本語 
 
 ## ロードマップ
 
-Soh はユーザー価値の高い順に、macOS `.pkg`・Ubuntu `.deb`・**`Soh-LM v1`**（39.2 MB）を含むローカル IME（`v0.1.0`）、100% Apache-2.0 の 102.4 MB Llama モデル **`Soh-LM v2`** と Apple 公証 `.dmg`/`.pkg`・ゼロ依存 AVX2 Ubuntu `.deb`（`v0.2.0`）、ゼロ遅延デコーダ改善（`v0.2.1`）、反実仮想スロット判定付き誤混入ローマ字子音回復（`v0.2.2` 出荷済み）を経て、ローカル音声入力の N-best 再順位付け＆組み込み SDK（`v0.3`）、iOS キーボード（`v0.4+`）へと段階的に拡張します。
+Soh はユーザー価値の高い順に、macOS `.pkg`・Ubuntu `.deb`・**`Soh-LM v1`**（39.2 MB）を含むローカル IME（`v0.1.0`）、100% Apache-2.0 の 102.4 MB Llama モデル **`Soh-LM v2`** と Apple 公証 `.dmg`/`.pkg`・ゼロ依存 AVX2 Ubuntu `.deb`（`v0.2.0`）、ゼロ遅延デコーダ＆誤混入ローマ字子音回復（`v0.2.1`〜`v0.2.2`）、そして **Windows 10/11（x64）ネイティブ TSF IME・無句点文末識別（`v0.3.0`・3 OS 対応）** を経て、ローカル音声入力の N-best 再順位付け＆組み込み SDK（`v0.4`）、iOS キーボード（`v0.5+`）へと段階的に拡張します。
 
 詳細は **[ROADMAP.md](ROADMAP.md)** を参照してください。
 

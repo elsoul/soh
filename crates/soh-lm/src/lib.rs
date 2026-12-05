@@ -1011,9 +1011,9 @@ mod tests {
         let dict_bytes = std::fs::read(&dict_path).expect("read system.sohdict");
         let dict = Dictionary::from_image(Image::new(dict_bytes)).expect("open system.sohdict");
         let engine = Arc::new(Engine::with_dictionary(dict));
-        let lm = Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
+        let lm = std::sync::Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
 
-        struct GenerousLm(Arc<SohLm>);
+        struct GenerousLm(std::sync::Arc<SohLm>);
         impl SentenceReranker for GenerousLm {
             fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
                 self.0.score_candidates(surfaces, 5_000)
@@ -1369,6 +1369,99 @@ mod tests {
                 got.contains(expected_letter),
                 "false deletion on protected keys={keys}: got={got}"
             );
+        }
+    }
+
+    #[test]
+    fn real_soh_lm_v2_unpunctuated_clause_final_disambiguation() {
+        let dict_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dict/system.sohdict");
+        let lm_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/lm/system.sohlm");
+        if !dict_path.is_file() || !lm_path.is_file() {
+            return;
+        }
+        let dict_bytes = std::fs::read(&dict_path).expect("read system.sohdict");
+        let dict = soh_core::Dictionary::from_image(soh_core::Image::new(dict_bytes))
+            .expect("open system.sohdict");
+        let engine = soh_core::Engine::with_dictionary(dict);
+        let lm = std::sync::Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
+
+        struct GenerousLm(std::sync::Arc<SohLm>);
+        impl SentenceReranker for GenerousLm {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                self.0.score_candidates(surfaces, 5_000)
+            }
+            fn score_candidates_with_context(
+                &self,
+                left_context: &str,
+                surfaces: &[&str],
+                _budget_ms: u32,
+            ) -> Option<Vec<f32>> {
+                self.0
+                    .score_candidates_with_context(left_context, surfaces, 5_000)
+            }
+            fn label(&self) -> &str {
+                self.0.label()
+            }
+        }
+        let glm = GenerousLm(lm);
+
+        let convert = |ctx: Option<&str>, reading_str: &str| -> String {
+            let reading = soh_core::Reading::untyped(reading_str);
+            let plan = match ctx {
+                Some(c) => {
+                    engine.plan_with_context_and_lm(&reading, 0..reading.len(), Some(c), Some(&glm))
+                }
+                None => engine.plan_with_lm(&reading, 0..reading.len(), Some(&glm)),
+            };
+            plan.segments.iter().map(|s| s.shown.as_str()).collect()
+        };
+
+        // 1. Unpunctuated clause-final verb predicates rescued from phantom-`する` noun bias.
+        for (ctx, reading, expected) in [
+            (Some("Skeet"), "とおなじにしよう", "と同じにしよう"),
+            (Some("Skeetと"), "おなじにしよう", "同じにしよう"),
+            (None, "おなじにしよう", "同じにしよう"),
+            (None, "それにしよう", "それにしよう"),
+            (None, "これにしよう", "これにしよう"),
+            (None, "べつにしよう", "別にしよう"),
+            (None, "そのままにしよう", "そのままにしよう"),
+            (None, "いっしょにしよう", "一緒にしよう"),
+            (None, "ほんばんにしよう", "本番にしよう"),
+            (None, "かわりにしよう", "代わりにしよう"),
+            (None, "めもにしよう", "メモにしよう"),
+            (None, "ちゅうしにしよう", "中止にしよう"),
+            (None, "ひかえめにしよう", "控えめにしよう"),
+            (None, "きほんにしよう", "基本にしよう"),
+            (None, "テストをしよう", "テストをしよう"),
+            (None, "かいぎをしよう", "会議をしよう"),
+            (None, "あとでしよう", "後でしよう"),
+            (None, "いましよう", "今しよう"),
+            (None, "それにしそう", "それにしそう"),
+        ] {
+            let got = convert(ctx, reading);
+            assert_eq!(got, expected, "ctx={ctx:?} reading={reading}");
+        }
+
+        // 2. Legitimate noun/headline/compound `使用` and `仕様` phrases stay intact.
+        for (reading, expected) in [
+            ("しよう", "使用"),
+            ("しようする", "使用する"),
+            ("しようほうほう", "使用方法"),
+            ("しようをへんこうする", "仕様を変更する"),
+            ("かいぎしつをしようする", "会議室を使用する"),
+            ("かいぎしつをしよう", "会議室を使用"),
+            ("このツールをしよう", "このツールを使用"),
+            ("ほんばんかんきょうでしよう", "本番環境で使用"),
+            ("きほんしよう", "基本仕様"),
+            ("きのうしよう", "機能仕様"),
+            ("せいひんしよう", "製品仕様"),
+            ("ひょうじゅんしよう", "標準仕様"),
+            ("かれは", "彼は"),
+            ("きのうのてんき", "昨日の天気"),
+        ] {
+            let got = convert(None, reading);
+            assert_eq!(got, expected, "protected reading={reading}");
         }
     }
 }

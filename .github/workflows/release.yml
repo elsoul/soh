@@ -7,15 +7,51 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 0.2.2)"
+        description: "Release version without leading v (e.g. 0.3.0)"
         required: true
-        default: "0.2.2"
+        default: "0.3.0"
+      publish_windows_only:
+        description: "Build, Authenticode-sign, and attach Windows installer to existing GitHub Release v<version>"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  check-windows-signing:
+    runs-on: ubuntu-latest
+    environment: release
+    outputs:
+      enabled: ${{ steps.az_sign.outputs.enabled }}
+    steps:
+      - name: Check Azure Artifact Signing configuration
+        id: az_sign
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          PUBLISH_WINDOWS_ONLY: ${{ inputs.publish_windows_only }}
+        run: |
+          if [ -n "${AZURE_CLIENT_ID:-}" ] && [ -n "${AZURE_TENANT_ID:-}" ] && \
+             [ -n "${AZURE_SUBSCRIPTION_ID:-}" ] && [ -n "${AZURE_SIGNING_ENDPOINT:-}" ] && \
+             [ -n "${AZURE_SIGNING_ACCOUNT:-}" ] && [ -n "${AZURE_SIGNING_PROFILE:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            if [ "${PUBLISH_WINDOWS_ONLY:-false}" = "true" ]; then
+              echo "::error::All 6 Azure Artifact Signing secrets (incl. AZURE_SIGNING_PROFILE) must be configured before running publish_windows_only=true."
+              exit 1
+            fi
+            echo "Azure Artifact Signing profile not configured; windows-x64 tag publishing will be skipped."
+          fi
+
   macos-pkg:
+    if: github.event_name != 'workflow_dispatch' || !inputs.publish_windows_only
     runs-on: macos-26
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -135,6 +171,7 @@ jobs:
             target/packages/Soh-*-arm64.pkg.sha256
 
   ubuntu-deb:
+    if: github.event_name != 'workflow_dispatch' || !inputs.publish_windows_only
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -178,9 +215,151 @@ jobs:
             target/packages/soh-ibus_*_amd64.deb
             target/packages/soh-ibus_*_amd64.deb.sha256
 
+  windows-x64:
+    needs: [check-windows-signing]
+    if: needs.check-windows-signing.outputs.enabled == 'true' || (github.event_name == 'workflow_dispatch' && !inputs.publish_windows_only)
+    runs-on: ${{ github.repository == 'elsoul/soh' && 'elsoul-windows' || 'windows-2022' }}
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Configure Git LF line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf input
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust toolchain (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Determine version
+        id: ver
+        env:
+          GH_EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          GH_REF_NAME: ${{ github.ref_name }}
+        shell: pwsh
+        run: |
+          if ($env:GH_EVENT_NAME -eq "workflow_dispatch") {
+            "version=$env:INPUT_VERSION" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            $v = $env:GH_REF_NAME.TrimStart("v")
+            "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iscc = @(
+            (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install innosetup -y --no-progress
+            } elseif (Get-Command winget -ErrorAction SilentlyContinue) {
+              winget install --id JRSoftware.InnoSetup --silent --accept-package-agreements --accept-source-agreements
+            } else {
+              throw "Inno Setup 6 not found and neither choco nor winget is installed"
+            }
+          }
+
+      - name: Build dictionary & fetch verified Soh-LM v2
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/fetch-dictionary.sh
+          ./scripts/build-dictionary.sh
+          ./scripts/build-lm.sh --fetch
+
+      - name: Run Rust workspace tests & build Windows TSF host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test --release --workspace -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\windows\scripts\build.ps1
+
+      - name: Azure OIDC login (when Azure Artifact Signing profile is configured)
+        if: needs.check-windows-signing.outputs.enabled == 'true'
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign soh_tsf.dll and soh-server.exe with Azure Artifact Signing
+        if: needs.check-windows-signing.outputs.enabled == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files: |
+            ${{ github.workspace }}\target\windows\soh_tsf.dll
+            ${{ github.workspace }}\target\windows\soh-server.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Package Windows one-click installer (.exe)
+        shell: pwsh
+        run: |
+          & .\windows\scripts\package-installer.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: Sign Windows installer with Azure Artifact Signing & refresh SHA-256
+        if: needs.check-windows-signing.outputs.enabled == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files: |
+            ${{ github.workspace }}\target\packages\Soh-${{ steps.ver.outputs.version }}-x64-setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Refresh signed Windows installer SHA-256 & verify Authenticode signature
+        if: needs.check-windows-signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "target\packages\Soh-${{ steps.ver.outputs.version }}-x64-setup.exe"
+          $sig = Get-AuthenticodeSignature -FilePath $exe
+          Write-Host "Installer Authenticode status: $($sig.Status) | Subject: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne "Valid") { throw "Expected Valid Authenticode signature, got $($sig.Status)" }
+          $hash = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $name = Split-Path -Leaf $exe
+          "$hash  $name" | Out-File -FilePath "$exe.sha256" -Encoding ascii -NoNewline
+          Add-Content -Path "$exe.sha256" -Value ""
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-x64
+          path: |
+            target/packages/Soh-*-x64-setup.exe
+            target/packages/Soh-*-x64-setup.exe.sha256
+
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [macos-pkg, ubuntu-deb]
+    if: |
+      always() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.macos-pkg.result == 'success' &&
+      needs.ubuntu-deb.result == 'success' &&
+      (needs.windows-x64.result == 'success' || needs.windows-x64.result == 'skipped')
+    needs: [macos-pkg, ubuntu-deb, windows-x64]
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -192,3 +371,28 @@ jobs:
         with:
           files: dist/**/*
           generate_release_notes: true
+
+  attach-windows-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_windows_only
+    needs: [check-windows-signing, windows-x64]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-x64
+          path: dist
+
+      - name: Attach signed Windows installer to existing GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_VERSION: ${{ inputs.version }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="v${REL_VERSION}"
+          EXE="dist/Soh-${REL_VERSION}-x64-setup.exe"
+          SHA="dist/Soh-${REL_VERSION}-x64-setup.exe.sha256"
+          test -f "$EXE" && test -f "$SHA"
+          gh release upload "$TAG" "$EXE" "$SHA" --repo "$GH_REPO" --clobber

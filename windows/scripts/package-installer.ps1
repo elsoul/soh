@@ -1,0 +1,72 @@
+<#
+.SYNOPSIS
+  Packages Soh for Windows x64 into a bilingual one-click Inno Setup installer
+  (`target/packages/Soh-<Version>-x64-setup.exe`) + `.sha256`.
+#>
+[CmdletBinding()]
+param(
+    [string]$Version = "0.3.0",
+    [string]$BuildDir = "",
+    [string]$DictPath = "",
+    [string]$LmPath = "",
+    [string]$OutputDir = ""
+)
+
+$ErrorActionPreference = "Stop"
+$Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+if (-not $BuildDir) { $BuildDir = Join-Path $Root "target\windows" }
+if (-not $DictPath) { $DictPath = Join-Path $Root "target\dict\system.sohdict" }
+if (-not $LmPath) { $LmPath = Join-Path $Root "target\lm\system.sohlm" }
+if (-not $OutputDir) { $OutputDir = Join-Path $Root "target\packages" }
+
+New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+
+$DictNoticesDir = Join-Path (Split-Path -Parent $DictPath) "notices"
+$LmNoticesDir = Join-Path (Split-Path -Parent $LmPath) "notices"
+
+foreach ($req in @((Join-Path $BuildDir "soh_tsf.dll"), (Join-Path $BuildDir "soh-server.exe"), $DictPath, $LmPath, $DictNoticesDir, $LmNoticesDir)) {
+    if (-not (Test-Path $req)) {
+        throw "Required packaging input missing: $req"
+    }
+}
+
+$Iscc = $null
+$Candidates = @(
+    (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+)
+foreach ($c in $Candidates) {
+    if ($c -and (Test-Path $c)) {
+        $Iscc = $c
+        break
+    }
+}
+if (-not $Iscc) {
+    throw "Inno Setup 6 (ISCC.exe) not found. Install via 'choco install innosetup -y' or 'winget install JRSoftware.InnoSetup'."
+}
+
+$IssFile = Join-Path $Root "windows\installer\soh.iss"
+Write-Host "== Building Inno Setup installer with $Iscc"
+& $Iscc `
+    "/DAppVersion=$Version" `
+    "/DBuildDir=$BuildDir" `
+    "/DDictFile=$DictPath" `
+    "/DDictNoticesDir=$DictNoticesDir" `
+    "/DLmFile=$LmPath" `
+    "/DLmNoticesDir=$LmNoticesDir" `
+    "/DOutputDir=$OutputDir" `
+    $IssFile
+if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed" }
+
+$SetupExe = Join-Path $OutputDir "Soh-$Version-x64-setup.exe"
+if (-not (Test-Path $SetupExe)) {
+    throw "Expected installer not produced: $SetupExe"
+}
+
+$Hash = (Get-FileHash -Path $SetupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$FileName = Split-Path -Leaf $SetupExe
+"$Hash  $FileName" | Out-File -FilePath "$SetupExe.sha256" -Encoding ascii -NoNewline
+Add-Content -Path "$SetupExe.sha256" -Value ""
+Write-Host "== Packaged: $SetupExe ($((Get-Item $SetupExe).Length) bytes, sha256=$Hash)"

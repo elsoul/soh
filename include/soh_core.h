@@ -219,11 +219,16 @@ typedef struct SohCandidate {
 } SohCandidate;
 
 #if UINTPTR_MAX == 0xffffffffffffffffu
-_Static_assert(sizeof(SohKeyEvent) == 12, "SohKeyEvent layout");
-_Static_assert(sizeof(SohStr) == 16, "SohStr layout");
-_Static_assert(sizeof(SohResponse) == 96, "SohResponse layout");
-_Static_assert(sizeof(SohSegment) == 40, "SohSegment layout");
-_Static_assert(sizeof(SohCandidate) == 48, "SohCandidate layout");
+#ifdef __cplusplus
+#define SOH_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SOH_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+SOH_STATIC_ASSERT(sizeof(SohKeyEvent) == 12, "SohKeyEvent layout");
+SOH_STATIC_ASSERT(sizeof(SohStr) == 16, "SohStr layout");
+SOH_STATIC_ASSERT(sizeof(SohResponse) == 96, "SohResponse layout");
+SOH_STATIC_ASSERT(sizeof(SohSegment) == 40, "SohSegment layout");
+SOH_STATIC_ASSERT(sizeof(SohCandidate) == 48, "SohCandidate layout");
 #endif
 
 typedef struct SohEngine SohEngine;   /* dictionary and tables; immutable */
@@ -239,7 +244,7 @@ typedef struct SohLearnerStats {
 } SohLearnerStats;
 
 #if UINTPTR_MAX == 0xffffffffffffffffu
-_Static_assert(sizeof(SohLearnerStats) == 16, "SohLearnerStats layout");
+SOH_STATIC_ASSERT(sizeof(SohLearnerStats) == 16, "SohLearnerStats layout");
 #endif
 
 /* Returns SOH_ABI_VERSION of the linked core. Never fails. */

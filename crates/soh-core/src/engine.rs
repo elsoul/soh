@@ -85,6 +85,19 @@ const LM_CTX_VETO_SUSPECT_NATS: f64 = 4.0;
 /// verifying uncontextualized bias overrides per conversion.
 const MAX_LM_BIAS_VETO_CHECKS: usize = 2;
 
+/// Minimum `conn(r, 。) - conn(r, EOS)` connection-cost gap identifying a
+/// clause-final kanji noun (e.g. `使用` +1,791, `仕様` +1,393, `思想` +1,918,
+/// `以降` +2,398) that strongly dislikes terminating a Japanese sentence before
+/// `。` despite Mozc's query-biased cheap `EOS` transition (`300`).
+const UNPUNCTUATED_NOUN_PERIOD_GAP_MIN: i64 = 1_300;
+
+/// Maximum `conn(r, 。) - conn(r, EOS)` connection-cost gap identifying a
+/// finite hiragana predicate/auxiliary ending (e.g. `ます` -108, `です` +30,
+/// `た` +437, `う` in `しよう`/`行こう` +589, `ない` +839, `そう` +907)
+/// that cleanly terminates a Japanese clause while excluding incomplete
+/// particles (`に` +2,648, `は` +3,379, `を` +3,409, `の` +12,828).
+const UNPUNCTUATED_PREDICATE_PERIOD_GAP_MAX: i64 = 1_000;
+
 /// Maximum number of isolated orphaned Hiragana romaji consonants inspected
 /// per conversion range by the noisy-channel stray-consonant recovery pass.
 /// More than two suggests garbled or non-Japanese input and is left untouched.
@@ -2053,6 +2066,115 @@ fn splits_kana_word_into_secondary_heteronym(
     false
 }
 
+fn is_kanji_char(ch: char) -> bool {
+    matches!(ch, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '々')
+}
+
+fn is_hiragana_char(ch: char) -> bool {
+    matches!(ch, '\u{3041}'..='\u{3096}' | 'ー')
+}
+
+fn is_sentence_closing_punct(ch: char) -> bool {
+    matches!(
+        ch,
+        '。' | '、'
+            | '！'
+            | '？'
+            | '．'
+            | '，'
+            | '.'
+            | ','
+            | '!'
+            | '?'
+            | '…'
+            | '」'
+            | '』'
+            | '）'
+            | ')'
+            | '】'
+            | ']'
+    )
+}
+
+/// Looks up the dictionary's lowest-cost left-context ID for the Japanese
+/// sentence-final period (`。`). Returns `None` on minimal synthetic
+/// dictionaries that contain no `。` entry.
+fn lookup_period_left_id(view: View<'_>) -> Option<u16> {
+    let key = view.find(IndexKind::Reading, "。")?;
+    let mut best: Option<(i32, u16)> = None;
+    view.for_each_entry(IndexKind::Reading, key, &mut |entry| {
+        if view.entry_surface(entry) == "。" {
+            if let Some(cls) = view.entry_class(entry) {
+                if best.is_none_or(|(best_cost, _)| cls.cost < best_cost) {
+                    best = Some((cls.cost, cls.left));
+                }
+            }
+        }
+    });
+    best.map(|(_, left)| left)
+}
+
+fn period_vs_eos_gap(view: View<'_>, right: u16, period_left: u16) -> i64 {
+    let eos_left = view.specials().eos_left;
+    i64::from(view.connection(right, period_left)) - i64::from(view.connection(right, eos_left))
+}
+
+/// Returns the dictionary's left-context ID for `。` when an unpunctuated
+/// multi-word conversion exhibits the classic Japanese IME clause-final trap:
+/// - the base lattice winner (`top_k[0]`) ends in a dictionary kanji noun whose
+///   `conn(r, 。) - conn(r, EOS)` gap is high (`>= 1_300`, e.g. bare sahen noun
+///   `使用`/`思想`/`以降` that expects `する`/`される`/`できる` to follow), AND
+/// - at least one competing multi-word path inside `top_k` ends in a dictionary
+///   hiragana finite predicate/auxiliary (`gap <= 1_000`, e.g. `しよ+う`,
+///   `し+そう`, `行こ+う`).
+///
+/// Standalone 1-word lookups (`しよう -> 使用`), already-punctuated sentences,
+/// particle-ending fragments (`彼は`, `今日の`), and readings whose base winner
+/// is already a predicate (`きのうしよう`) return `None` with zero extra work.
+fn unpunctuated_clause_final_period_id(
+    view: View<'_>,
+    paths: &[SentencePath],
+    top_k: &[usize],
+) -> Option<u16> {
+    let base_path = &paths[top_k[0]];
+    if base_path.words.len() < 2 {
+        return None;
+    }
+    let base_last = base_path.words.last()?;
+    if !base_last.from_dictionary {
+        return None;
+    }
+    let base_last_char = base_last.surface.chars().next_back()?;
+    if is_sentence_closing_punct(base_last_char) {
+        return None;
+    }
+    if !base_last.surface.chars().any(is_kanji_char) {
+        return None;
+    }
+
+    let period_left = lookup_period_left_id(view)?;
+    if period_vs_eos_gap(view, base_last.right, period_left) < UNPUNCTUATED_NOUN_PERIOD_GAP_MIN {
+        return None;
+    }
+
+    let has_competing_predicate = top_k.iter().skip(1).any(|&idx| {
+        let p = &paths[idx];
+        if p.words.len() < 2 {
+            return false;
+        }
+        let Some(last) = p.words.last() else {
+            return false;
+        };
+        last.from_dictionary
+            && !last.surface.is_empty()
+            && last.surface.chars().all(is_hiragana_char)
+            && period_vs_eos_gap(view, last.right, period_left)
+                <= UNPUNCTUATED_PREDICATE_PERIOD_GAP_MAX
+    });
+
+    has_competing_predicate.then_some(period_left)
+}
+
 enum LmRerankOutcome {
     Skipped,
     TimedOut,
@@ -2212,9 +2334,29 @@ fn apply_lm_rerank_factorized(
     let base_idx = top_k[0];
     let base_path = &paths[base_idx];
 
-    let orig_base_costs: Vec<i64> = top_k.iter().map(|&idx| base_costs[idx]).collect();
+    let mut orig_base_costs: Vec<i64> = top_k.iter().map(|&idx| base_costs[idx]).collect();
     let owned_surfaces: Vec<String> = top_k.iter().map(|&idx| paths[idx].surface()).collect();
-    let surface_refs: Vec<&str> = owned_surfaces.iter().map(String::as_str).collect();
+
+    // When an unpunctuated multi-word clause pits a base-rank-1 non-final kanji
+    // noun (e.g. `と同じに使用` / `それに使用` / `会議を使用`) against a competing
+    // finite hiragana predicate (`と同じにしよう` / `それにしよう` / `会議をしよう`),
+    // both the dictionary's `EOS` cost and an autoregressive LM without a
+    // sentence-end token suffer from phantom-continuation bias (`〜使用する`).
+    // Evaluating the same single `K <= 8` LM batch with a virtual trailing `。`
+    // and replacing each path's `EOS` edge with its relative `。` edge removes
+    // both distortions with zero extra LM calls while keeping legitimate noun
+    // clauses (`会議室を使用`, `このツールを使用`, `基本仕様`) intact.
+    let virtual_period = unpunctuated_clause_final_period_id(view, paths, top_k);
+    let scoring_surfaces: Vec<String> = if virtual_period.is_some() {
+        owned_surfaces.iter().map(|s| format!("{s}。")).collect()
+    } else {
+        Vec::new()
+    };
+    let surface_refs: Vec<&str> = if virtual_period.is_some() {
+        scoring_surfaces.iter().map(String::as_str).collect()
+    } else {
+        owned_surfaces.iter().map(String::as_str).collect()
+    };
     let (scores, alpha) = match left_context {
         Some(ctx) if !ctx.is_empty() => (
             reranker.score_candidates_with_context(ctx, &surface_refs, LM_RERANK_BUDGET_MS),
@@ -2230,6 +2372,24 @@ fn apply_lm_rerank_factorized(
     };
     if scores.len() != k || !scores.iter().all(|s| s.is_finite()) {
         return (LmRerankOutcome::TimedOut, None);
+    }
+
+    if let Some(period_left) = virtual_period {
+        let gaps: Vec<i64> = top_k
+            .iter()
+            .map(|&idx| {
+                paths[idx]
+                    .words
+                    .last()
+                    .map_or(0, |w| period_vs_eos_gap(view, w.right, period_left))
+            })
+            .collect();
+        let min_gap = gaps.iter().copied().min().unwrap_or(0);
+        for (rank, (&idx, &gap)) in top_k.iter().zip(gaps.iter()).enumerate() {
+            let delta = gap.saturating_sub(min_gap).max(0);
+            base_costs[idx] = base_costs[idx].saturating_add(delta);
+            orig_base_costs[rank] = base_costs[idx];
+        }
     }
 
     let mut adjusted_scores: Vec<f64> = top_k
@@ -4067,5 +4227,140 @@ row 2  0 500 500
                 .collect::<String>(),
             "例えばsこのように"
         );
+    }
+
+    #[test]
+    fn unpunctuated_clause_final_virtual_period_disambiguates_noun_vs_predicate() {
+        // Synthetic dictionary reproducing Mozc's EOS-vs-period distortion:
+        // - `使用` (id 2): cheap EOS (300), expensive `。` (2091) -> gap = +1,791
+        // - `しよ` (id 3) + `う` (id 4): EOS (259), `。` (848) -> gap = +589
+        // - `おなじに` (id 1): connects cheaper to `使用` (3199) than `しよ` (3629)
+        //   so without `。`, base lattice puts `同じに使用` ahead by 389 points.
+        use crate::dict::compile::{compile, Source};
+        use crate::dict::Image;
+
+        let meta = "label\tclause-final-test\nbos_right_id\t0\neos_left_id\t0\n\
+            unknown_kana\t1\t1\t15000\t500\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+        let entries = "\
+            おなじに\t同じに\t1\t1\t0\n\
+            しよう\t使用\t2\t2\t0\n\
+            しよ\tしよ\t3\t3\t26\n\
+            う\tう\t4\t4\t0\n\
+            。\t。\t5\t5\t0\n";
+        let connection = "\
+            6 6\n\
+            * * 9000\n\
+            0 1 1000\n\
+            0 2 1000\n\
+            0 3 1200\n\
+            1 2 3199\n\
+            1 3 3629\n\
+            3 4 0\n\
+            2 0 300\n\
+            2 5 2091\n\
+            4 0 259\n\
+            4 5 848\n\
+            5 0 0\n";
+        let boundary = "* * 1\n3 4 0\n";
+        let bytes = compile(&Source {
+            meta,
+            entries: &[entries],
+            connection,
+            boundary,
+        })
+        .expect("compile clause-final dict")
+        .image;
+        let dict = Dictionary::from_image(Image::new(bytes)).expect("open clause-final dict");
+        let engine = Engine::with_dictionary(dict);
+
+        struct PeriodAwareLm {
+            seen_surfaces: std::sync::Mutex<Vec<String>>,
+            timeout: bool,
+        }
+        impl SentenceReranker for PeriodAwareLm {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                *self.seen_surfaces.lock().unwrap() =
+                    surfaces.iter().map(|s| (*s).to_owned()).collect();
+                if self.timeout {
+                    return None;
+                }
+                // Bare prefix suffers phantom-`する` bias (`同じに使用` > `同じにしよう`),
+                // while virtual period flips decisively to `同じにしよう。`.
+                Some(
+                    surfaces
+                        .iter()
+                        .map(|&s| match s {
+                            "同じに使用" => -20.0,
+                            "同じにしよう" => -21.0,
+                            "同じに使用。" => -28.0,
+                            "同じにしよう。" => -24.0,
+                            "使用" => -7.0,
+                            "しよう" => -17.0,
+                            _ => -40.0,
+                        })
+                        .collect(),
+                )
+            }
+            fn label(&self) -> &str {
+                "period-aware-mock"
+            }
+        }
+
+        // 1. Base lattice (no LM) still prefers `同じに使用` due to EOS bias.
+        let r = Reading::untyped("おなじにしよう");
+        let base_plan = engine.plan(&r, 0..r.len());
+        let base_str: String = base_plan
+            .segments
+            .iter()
+            .map(|s| s.shown.as_str())
+            .collect();
+        assert_eq!(base_str, "同じに使用");
+
+        // 2. With LM, virtual `。` is passed to the single LM call and rescues `同じにしよう`.
+        let lm = PeriodAwareLm {
+            seen_surfaces: std::sync::Mutex::new(Vec::new()),
+            timeout: false,
+        };
+        let lm_plan = engine.plan_with_lm(&r, 0..r.len(), Some(&lm));
+        let lm_str: String = lm_plan.segments.iter().map(|s| s.shown.as_str()).collect();
+        assert_eq!(lm_str, "同じにしよう");
+        let seen = lm.seen_surfaces.lock().unwrap().clone();
+        assert!(
+            seen.iter().all(|s| s.ends_with('。')),
+            "expected virtual trailing period on scored surfaces, got {seen:?}"
+        );
+
+        // 3. Standalone 1-word lookup (`しよう`) must NOT trigger virtual `。` and stays `使用`.
+        let solo = Reading::untyped("しよう");
+        let solo_plan = engine.plan_with_lm(&solo, 0..solo.len(), Some(&lm));
+        let solo_str: String = solo_plan
+            .segments
+            .iter()
+            .map(|s| s.shown.as_str())
+            .collect();
+        assert_eq!(solo_str, "使用");
+        let solo_seen = lm.seen_surfaces.lock().unwrap().clone();
+        assert!(
+            solo_seen.iter().all(|s| !s.ends_with('。')),
+            "standalone 1-word lookup must stay unpunctuated, got {solo_seen:?}"
+        );
+
+        // 4. Already-punctuated reading (`おなじにしよう。`) must NOT double-append `。`.
+        let punct = Reading::untyped("おなじにしよう。");
+        let _ = engine.plan_with_lm(&punct, 0..punct.len(), Some(&lm));
+        let punct_seen = lm.seen_surfaces.lock().unwrap().clone();
+        assert!(
+            punct_seen.iter().all(|s| !s.ends_with("。。")),
+            "already-punctuated reading must never double-append period: {punct_seen:?}"
+        );
+
+        // 5. LM timeout fails closed cleanly to base lattice without mutating base costs.
+        let lm_to = PeriodAwareLm {
+            seen_surfaces: std::sync::Mutex::new(Vec::new()),
+            timeout: true,
+        };
+        let to_plan = engine.plan_with_lm(&r, 0..r.len(), Some(&lm_to));
+        let to_str: String = to_plan.segments.iter().map(|s| s.shown.as_str()).collect();
+        assert_eq!(to_str, "同じに使用");
     }
 }

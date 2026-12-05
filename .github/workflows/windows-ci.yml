@@ -1,0 +1,110 @@
+name: Windows TSF CI
+
+on:
+  push:
+    branches:
+      - "feat/windows-*"
+      - "main"
+    paths:
+      - "windows/**"
+      - "include/soh_core.h"
+      - "crates/**"
+      - ".github/workflows/windows-ci.yml"
+  pull_request:
+    paths:
+      - "windows/**"
+      - "include/soh_core.h"
+      - "crates/**"
+      - ".github/workflows/windows-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: ${{ github.repository == 'elsoul/soh' && 'elsoul-windows' || 'windows-2022' }}
+    steps:
+      - name: Configure Git LF line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf input
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust toolchain (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Check runner toolchain & ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Write-Host "OS: $([System.Environment]::OSVersion.VersionString)"
+          rustc --version
+          cargo --version
+          $iscc = @(
+            (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install innosetup -y --no-progress
+            } elseif (Get-Command winget -ErrorAction SilentlyContinue) {
+              winget install --id JRSoftware.InnoSetup --silent --accept-package-agreements --accept-source-agreements
+            } else {
+              throw "Inno Setup 6 not found and neither choco nor winget is installed"
+            }
+          }
+
+      - name: Build system dictionary & fetch verified Soh-LM v2
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/fetch-dictionary.sh
+          ./scripts/build-dictionary.sh
+          ./scripts/build-lm.sh --fetch
+
+      - name: Run Rust workspace release tests on Windows x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test --release --workspace -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build soh-server.exe, soh_tsf.dll & run headless Windows harness
+        shell: pwsh
+        run: |
+          & .\windows\scripts\build.ps1
+
+      - name: Verify TSF COM DLL registration & clean unregistration
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dll = (Resolve-Path "target\windows\soh_tsf.dll").Path
+          $reg = Start-Process -FilePath "regsvr32.exe" -ArgumentList "/s `"$dll`"" -Wait -PassThru
+          if ($reg.ExitCode -ne 0) { throw "regsvr32 /s failed with exit code $($reg.ExitCode)" }
+          $clsidPath = "Registry::HKEY_CLASSES_ROOT\CLSID\{CFC74F58-1A45-440F-98A9-0026F1D0A428}\InprocServer32"
+          if (-not (Test-Path $clsidPath)) { throw "CLSID not registered at $clsidPath" }
+          Write-Host "Registered CLSID InprocServer32: $((Get-ItemProperty $clsidPath).'(default)')"
+          $unreg = Start-Process -FilePath "regsvr32.exe" -ArgumentList "/u /s `"$dll`"" -Wait -PassThru
+          if ($unreg.ExitCode -ne 0) { throw "regsvr32 /u /s failed with exit code $($unreg.ExitCode)" }
+          if (Test-Path $clsidPath) { throw "CLSID was not cleaned up by DllUnregisterServer" }
+          Write-Host "TSF COM register + unregister verified cleanly."
+
+      - name: Package Inno Setup one-click installer
+        shell: pwsh
+        run: |
+          & .\windows\scripts\package-installer.ps1 -Version "0.3.0"
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-x64-ci
+          path: |
+            target/packages/Soh-*-x64-setup.exe
+            target/packages/Soh-*-x64-setup.exe.sha256
