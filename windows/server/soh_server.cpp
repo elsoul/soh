@@ -37,7 +37,7 @@
 #define SOH_VERSION_STR SOH_WIDEN(SOH_STR(SOH_VERSION))
 #endif
 #ifndef SOH_VERSION_STR
-#define SOH_VERSION_STR L"0.3.3"
+#define SOH_VERSION_STR L"0.3.4"
 #endif
 
 namespace {

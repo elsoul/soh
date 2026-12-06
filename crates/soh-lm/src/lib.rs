@@ -1466,4 +1466,266 @@ mod tests {
             assert_eq!(got, expected, "protected reading={reading}");
         }
     }
+
+    #[test]
+    fn real_soh_lm_v2_v034_kidou_prompt_and_dev_lexicon() {
+        let dict_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dict/system.sohdict");
+        let lm_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/lm/system.sohlm");
+        if !dict_path.is_file() || !lm_path.is_file() {
+            return;
+        }
+        let dict_bytes = std::fs::read(&dict_path).expect("read system.sohdict");
+        let dict = soh_core::Dictionary::from_image(soh_core::Image::new(dict_bytes))
+            .expect("open system.sohdict");
+        let engine = soh_core::Engine::with_dictionary(dict);
+        let lm = std::sync::Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
+
+        struct GenerousLm(std::sync::Arc<SohLm>);
+        impl SentenceReranker for GenerousLm {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                self.0.score_candidates(surfaces, 5_000)
+            }
+            fn score_candidates_with_context(
+                &self,
+                left_context: &str,
+                surfaces: &[&str],
+                _budget_ms: u32,
+            ) -> Option<Vec<f32>> {
+                self.0
+                    .score_candidates_with_context(left_context, surfaces, 5_000)
+            }
+            fn label(&self) -> &str {
+                self.0.label()
+            }
+        }
+        let glm = GenerousLm(lm);
+
+        let convert = |ctx: Option<&str>, reading_str: &str| -> String {
+            let reading = soh_core::Reading::untyped(reading_str);
+            let plan = match ctx {
+                Some(c) => {
+                    engine.plan_with_context_and_lm(&reading, 0..reading.len(), Some(c), Some(&glm))
+                }
+                None => engine.plan_with_lm(&reading, 0..reading.len(), Some(&glm)),
+            };
+            plan.segments.iter().map(|s| s.shown.as_str()).collect()
+        };
+
+        // 1. 起動 (startup) software/AI cues win over 軌道 (orbit), with and without left context.
+        for (ctx, reading, expected) in [
+            (None, "きどうぷろんぷと", "起動プロンプト"),
+            (Some("エージェントの"), "きどうぷろんぷと", "起動プロンプト"),
+            (None, "きどうぷろんぷとをさくせい", "起動プロンプトを作成"),
+            (
+                Some("まずは"),
+                "きどうぷろんぷとをさくせい",
+                "起動プロンプトを作成",
+            ),
+            (None, "きどうぷろんぷとをかく", "起動プロンプトを書く"),
+            (None, "きどうぷろんぷとをつくる", "起動プロンプトを作る"),
+            (None, "きどうぷろんぷとをしゅうせい", "起動プロンプトを修正"),
+            (
+                Some("新しい"),
+                "きどうぷろんぷとをしゅうせい",
+                "起動プロンプトを修正",
+            ),
+            (None, "きどうぷろんぷとのしゅうせい", "起動プロンプトの修正"),
+            (
+                Some("今回は"),
+                "きどうぷろんぷとのしゅうせい",
+                "起動プロンプトの修正",
+            ),
+            (None, "きどうぷろんぷとをへんこう", "起動プロンプトを変更"),
+            (
+                Some("まずは"),
+                "きどうぷろんぷとをへんこう",
+                "起動プロンプトを変更",
+            ),
+            (None, "きどうせっていをしゅうせい", "起動設定を修正"),
+            (None, "きどうせっていのへんこう", "起動設定の変更"),
+            (None, "きどうしょりをしゅうせい", "起動処理を修正"),
+            (None, "きどうすくりぷとをしゅうせい", "起動スクリプトを修正"),
+            (None, "きどうかくにん", "起動確認"),
+            (None, "きどうえらー", "起動エラー"),
+            (None, "じどうきどう", "自動起動"),
+            (None, "きどうふぁいる", "起動ファイル"),
+            (None, "えーじぇんとのきどう", "エージェントの起動"),
+            (None, "せっしょんのきどう", "セッションの起動"),
+            (None, "こんてなのきどう", "コンテナの起動"),
+            // 軌道 / 機動 / 気道 protections remain intact (including compound status/action phrases).
+            (None, "きどうしゅうせい", "軌道修正"),
+            (Some("方針の"), "きどうしゅうせい", "軌道修正"),
+            (None, "きどうをしゅうせいする", "軌道を修正する"),
+            (None, "きどうにのる", "軌道に乗る"),
+            (None, "きどうにのせる", "軌道に乗せる"),
+            (None, "えいせいのきどう", "衛星の軌道"),
+            (None, "えいせいのきどうしゅうせい", "衛星の軌道修正"),
+            (None, "えいせいのきどうえらー", "衛星の軌道エラー"),
+            (None, "ろけっとのきどうせってい", "ロケットの軌道設定"),
+            (Some("衛星の"), "きどうせってい", "軌道設定"),
+            (None, "じぎょうのきどうしゅうせい", "事業の軌道修正"),
+            (None, "きどうけいさん", "軌道計算"),
+            (None, "きどうけいさんのかくにん", "軌道計算の確認"),
+            (None, "きどうけいさんがかんりょう", "軌道計算が完了"),
+            (None, "きどうけいさんにしっぱい", "軌道計算に失敗"),
+            (None, "きどうけいさんのえらー", "軌道計算のエラー"),
+            (None, "きどうけいさんのぱらめーた", "軌道計算のパラメータ"),
+            (None, "きどうけいさんのふぁいる", "軌道計算のファイル"),
+            (None, "きどうけいさんのしょり", "軌道計算の処理"),
+            (None, "じどうきどうけいさん", "自動軌道計算"),
+            (None, "きどうへんこう", "軌道変更"),
+            (None, "きどうへんこうのかくにん", "軌道変更の確認"),
+            (None, "きどうへんこうのてじゅん", "軌道変更の手順"),
+            (None, "きどうへんこうがかんりょう", "軌道変更が完了"),
+            (None, "きどうへんこうにしっぱい", "軌道変更に失敗"),
+            (None, "きどうへんこうのえらー", "軌道変更のエラー"),
+            (None, "きどうへんこうちょくご", "軌道変更直後"),
+            (None, "きどうへんこうのぱらめーた", "軌道変更のパラメータ"),
+            (None, "きどうぶたい", "機動部隊"),
+            (None, "きどうかくほ", "気道確保"),
+        ] {
+            let got = convert(ctx, reading);
+            assert_eq!(got, expected, "ctx={ctx:?} reading={reading}");
+        }
+
+        // 2. Modern developer lexicon direct conversions.
+        for (reading, expected) in [
+            ("じゃばすくりぷと", "JavaScript"),
+            ("じぇいえす", "JS"),
+            ("ぱいそん", "Python"),
+            ("すうぃふと", "Swift"),
+            ("ことりん", "Kotlin"),
+            ("じゃば", "Java"),
+            ("らすとげんご", "Rust言語"),
+            ("ごーげんご", "Go言語"),
+            ("しーしゃーぷ", "C#"),
+            ("しーぷらすぷらす", "C++"),
+            ("しーぷらぷら", "C++"),
+            ("ぴーえいちぴー", "PHP"),
+            ("えいちてぃーえむえる", "HTML"),
+            ("しーえすえす", "CSS"),
+            ("のーどじぇいえす", "Node.js"),
+            ("うぇぶあせんぶり", "WebAssembly"),
+            ("わすむ", "Wasm"),
+            ("わずむ", "Wasm"),
+            ("えすきゅーらいと", "SQLite"),
+            ("えすきゅーえるらいと", "SQLite"),
+            ("ぽすとぐれす", "PostgreSQL"),
+            ("だっくでぃーびー", "DuckDB"),
+            ("ぷろとばふ", "Protobuf"),
+            ("とむる", "TOML"),
+            ("りあくと", "React"),
+            ("びゅーじぇいえす", "Vue.js"),
+            ("なっくすと", "Nuxt"),
+            ("あんぎゅらー", "Angular"),
+            ("ふらったー", "Flutter"),
+            ("てーるうぃんど", "Tailwind"),
+            ("うぇぶぱっく", "Webpack"),
+            ("ぷれいらいと", "Playwright"),
+            ("ぎっと", "Git"),
+            ("ぎっとらぶ", "GitLab"),
+            ("びっとばけっと", "Bitbucket"),
+            ("ぶいえすこーど", "VS Code"),
+            ("ずぃーしぇる", "Zsh"),
+            ("ぜっどしぇる", "Zsh"),
+            ("じら", "Jira"),
+            ("ふぃぐま", "Figma"),
+            ("でぃすこーど", "Discord"),
+            ("のーしょん", "Notion"),
+            ("くらうどふれあ", "Cloudflare"),
+            ("ばーせる", "Vercel"),
+            ("すぱべーす", "Supabase"),
+            ("すーぱーべーす", "Supabase"),
+            ("ふぁいあべーす", "Firebase"),
+            ("ふぁいやべーす", "Firebase"),
+            ("じーしーぴー", "GCP"),
+            ("あじゅーる", "Azure"),
+            ("くりっくはうす", "ClickHouse"),
+            ("まいえすきゅーえる", "MySQL"),
+            ("もんごでぃーびー", "MongoDB"),
+            ("えぬじんえっくす", "Nginx"),
+            ("ぽっどまん", "Podman"),
+            ("だたどっぐ", "Datadog"),
+            ("でーたどっぐ", "Datadog"),
+            ("えむしーぴー", "MCP"),
+            ("じーぴーてぃー", "GPT"),
+            ("おーぷんえーあい", "OpenAI"),
+            ("あんすろぴっく", "Anthropic"),
+            ("きゅーうぇん", "Qwen"),
+            ("でぃーぷしーく", "DeepSeek"),
+            ("こぱいろっと", "Copilot"),
+            ("ぱいとーち", "PyTorch"),
+            ("てんそるふろー", "TensorFlow"),
+            ("はぎんぐふぇいす", "Hugging Face"),
+            ("はぎんぐふぇーす", "Hugging Face"),
+            ("くーだ", "CUDA"),
+            ("てぃーぴーゆー", "TPU"),
+            ("えぬぴーゆー", "NPU"),
+            ("うぇぶそけっと", "WebSocket"),
+            ("おーおーす", "OAuth"),
+            ("じぇいだぶりゅーてぃー", "JWT"),
+            ("えすえすえいち", "SSH"),
+            ("でぃーえぬえす", "DNS"),
+            ("てぃーえるえす", "TLS"),
+            ("えすえすえる", "SSL"),
+            ("あいえーえむ", "IAM"),
+            ("えすえすおー", "SSO"),
+            ("えいちてぃーてぃーぴー", "HTTP"),
+            ("えいちてぃーてぃーぴーえす", "HTTPS"),
+            ("ゆーあい", "UI"),
+            ("でぃーえっくす", "DX"),
+            ("れすとえーぴーあい", "REST API"),
+            ("しーでぃーえぬ", "CDN"),
+            ("ぶいぴーしー", "VPC"),
+            ("あーるぴーしー", "RPC"),
+            ("ふぇいるおーぷん", "フェイルオープン"),
+            ("ふぇいるくろーず", "フェイルクローズ"),
+        ] {
+            let got = convert(None, reading);
+            assert_eq!(got, expected, "dev lexicon reading={reading}");
+        }
+
+        // 3. Normal Japanese homophones remain #1 while developer terms are selectable candidates.
+        for (reading, expected_top, expected_cand) in [
+            ("らすと", "ラスト", Some("Rust")),
+            ("すべると", "滑ると", Some("Svelte")),
+            ("るびー", "ルビー", Some("Ruby")),
+            ("ばっしゅ", "バッシュ", Some("Bash")),
+            ("かふか", "カフカ", Some("Kafka")),
+            ("こーでっくす", "コーデックス", Some("Codex")),
+            ("くろーど", "クロード", Some("Claude")),
+            ("じぇみに", "双子座", Some("Gemini")),
+            ("じぇいそん", "ジェイソン", Some("JSON")),
+            ("れでぃす", "レディス", Some("Redis")),
+            ("らぐ", "ラグ", Some("RAG")),
+            ("ぷろめてうす", "プロメテウス", Some("Prometheus")),
+            ("まーくだうん", "マークダウン", Some("Markdown")),
+            ("えれくとろん", "エレクトロン", Some("Electron")),
+            ("すらっく", "スラック", Some("Slack")),
+            ("あんそろぴっく", "アンソロピック", Some("Anthropic")),
+            ("そらな", "ソラナ", Some("Solana")),
+            ("ぱいそんがら", "パイソン柄", None),
+        ] {
+            let r = soh_core::Reading::untyped(reading);
+            let segs = engine.convert_with_lm(&r, 0..r.len(), Some(&glm));
+            let got: String = segs
+                .iter()
+                .map(|s| s.candidates[0].surface.as_str())
+                .collect();
+            assert_eq!(got, expected_top, "homophone protection reading={reading}");
+            if let Some(cand) = expected_cand {
+                let cands = &segs[0].candidates;
+                assert!(
+                    cands.iter().any(|c| c.surface == cand),
+                    "expected selectable candidate {cand:?} for reading={reading}, got {:?}",
+                    cands
+                        .iter()
+                        .take(6)
+                        .map(|c| c.surface.as_str())
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
 }

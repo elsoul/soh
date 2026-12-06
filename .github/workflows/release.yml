@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 0.3.3)"
+        description: "Release version without leading v (e.g. 0.3.4)"
         required: true
-        default: "0.3.3"
+        default: "0.3.4"
       publish_windows_only:
         description: "Build, Authenticode-sign, and attach Windows installer to existing GitHub Release v<version>"
         required: false
