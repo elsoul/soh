@@ -12,7 +12,7 @@ BIN_SRC="$STAGE/libexec/ibus-engine-soh"
 DATA_SRC="$STAGE/share/soh"
 XML_TMPL="$ROOT/linux/ibus/soh.xml.in"
 ICON_SRC="$ROOT/assets/brand/logos/soh-symbol-ruby.svg"
-VERSION="0.3.4"
+VERSION="0.3.5"
 
 mode="system"
 for arg in "$@"; do

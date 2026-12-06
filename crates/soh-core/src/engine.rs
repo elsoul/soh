@@ -65,22 +65,33 @@ const MOZC_COST_SCALE: f64 = 500.0;
 /// context wins (`名誉を汚しそう`) and avoiding CRF feature over-sharpening.
 const LM_HETERONYM_PRIOR_GAMMA: f64 = 0.5;
 
-/// Maximum LM log-likelihood drop (natural log, `s_cand - s_base < -9.0`,
-/// over 8,100x less probable) tolerated when an uncontextualized `B2`
-/// work-context, `M3` session-adaptation, or `M4` personal-unigram bias tries
-/// to override the LM-approved baseline on a multi-segment sentence.
+/// Maximum LM log-likelihood drop tolerated when an uncontextualized `M3`
+/// session-adaptation or `M4` personal-unigram override (`reading -> surface`,
+/// not an explicit `(prev_surface, reading)` pair and not an OOV/ephemeral
+/// entry) tries to override the LM-approved baseline in a multi-segment
+/// sentence or after an unfinished left-context clause.
 ///
-/// Blocks catastrophic cross-POS overrides (e.g. `そう感じましたか？` ->
-/// `沿う感じましたか？` at `-9.5..-17.9 nats` or `書き終えてる` -> `下記終えてる`
-/// at `-10.3..-11.4 nats`) while preserving legitimate same-POS homophones
-/// (`-0.9..-7.6 nats`), ephemeral OOV entries, and explicit `M4` pairs.
-const LM_BIAS_OVERRIDE_VETO_NATS: f64 = 9.0;
+/// Set to `5.5 nats` (~245x less probable): stops uncontextualized unigrams
+/// learned in isolation (e.g. `よんで -> 呼んで`, `おく -> 置く`,
+/// `いきたい -> 生きたい`, `こうせき -> 鉱石`) from hijacking clear
+/// sentence/clause continuations (`論文も読んでもらっておく？` `-6.27`,
+/// `読んでもらって` + `おく？` `-6.14`, `進めて` + `いきたい` `-7.48`,
+/// `進めて` + `いきたいです。` `-8.87`, `大きな功績を残す` `-6.31`) while
+/// preserving standalone empty-context unigrams, explicit `M4` pairs,
+/// OOV/ephemeral terms, and legitimate domain homophones (`>= -4.0 nats`).
+const LM_UNIGRAM_OVERRIDE_VETO_NATS: f64 = 5.5;
 
 /// Suspicious context-conditioned log-likelihood drop (`-4.0 nats`, ~55x less
 /// probable even with left context) above which an uncontextualized override
-/// is re-checked context-free to defeat induction-head repetition from bare
-/// context words without adding a second LM pass on normal homophone wins.
+/// is re-checked against the stripped clause/context-free baseline to defeat
+/// induction-head repetition without adding a second LM pass on normal wins.
 const LM_CTX_VETO_SUSPECT_NATS: f64 = 4.0;
+
+/// Tighter suspect threshold (`-2.0 nats`, ~7.4x less probable) used when
+/// `left_context` contains a preceding completed sentence before an unfinished
+/// current clause (e.g. `進めて生きたいです。進めて`), because cross-sentence
+/// induction heads can compress an `-8.9 nat` grammatical drop up to `-3.0 nats`.
+const LM_PRECEDING_SENTENCE_VETO_SUSPECT_NATS: f64 = 2.0;
 
 /// Maximum number of out-of-top-K 2-candidate LM sanity checks run when
 /// verifying uncontextualized bias overrides per conversion.
@@ -574,6 +585,7 @@ impl Engine {
                     .collect();
                 scored.sort_by_key(|&(effective, index, _)| (effective, index));
                 let mut best_index = base_chosen;
+                let clause_left_ctx = current_clause_left_context(lm_left_context);
                 if let (
                     Some(reranker),
                     LmRerankOutcome::Scored {
@@ -582,8 +594,13 @@ impl Engine {
                     },
                 ) = (lm, &lm_outcome)
                 {
-                    if paths[base_chosen].segments.len() >= 2 {
+                    if paths[base_chosen].segments.len() >= 2 || clause_left_ctx.is_some() {
                         let mut base_surface_cache: Option<(String, f64)> = None;
+                        let recheck_ctx = veto_recheck_left_context(
+                            paths[base_chosen].segments.len(),
+                            lm_left_context,
+                            clause_left_ctx,
+                        );
                         for (effective, idx, is_passive_b2_only) in scored {
                             if idx == base_chosen {
                                 chosen_effective_cost = effective;
@@ -610,9 +627,13 @@ impl Engine {
                                     LM_B2_SAME_POS_VETO_NATS
                                 }
                             } else {
-                                LM_BIAS_OVERRIDE_VETO_NATS
+                                LM_UNIGRAM_OVERRIDE_VETO_NATS
                             };
-                            let suspect_nats = if is_passive_b2_only && cross_pos {
+                            let has_preceding_sentence = recheck_ctx.is_some()
+                                && recheck_ctx != lm_left_context.map(str::trim);
+                            let suspect_nats = if has_preceding_sentence {
+                                LM_PRECEDING_SENTENCE_VETO_SUSPECT_NATS
+                            } else if is_passive_b2_only && cross_pos {
                                 LM_B2_CROSS_POS_CTX_SUSPECT_NATS
                             } else {
                                 LM_CTX_VETO_SUSPECT_NATS
@@ -626,13 +647,22 @@ impl Engine {
                             };
                             let vetoed = match cached_delta {
                                 Some(delta) if delta < -veto_nats => true,
-                                Some(delta) if !left_ctx_active || delta >= -suspect_nats => false,
+                                Some(delta)
+                                    if !left_ctx_active
+                                        || delta >= -suspect_nats
+                                        || recheck_ctx == lm_left_context.map(str::trim) =>
+                                {
+                                    false
+                                }
                                 // Either the candidate was outside top-K or a context-conditioned
                                 // score dropped below `-suspect_nats`, where a stronger LM's
-                                // induction head can mask a catastrophic grammatical break
-                                // (`沿う感じましたか？` at -7.14 with ctx vs -16.84 without, or
-                                // `こうなってたけど兵器？` under ctx="こうなってたけど兵器？").
-                                // Re-check grammatical sanity context-free (`None`).
+                                // induction head can mask a grammatical break (`沿う感じましたか？`,
+                                // `こうなってたけど兵器？`, or previous-sentence `進めて生きたいです。`
+                                // followed by `進めて` + `いきたいです。`).
+                                // First-time evaluation of an unscored M3/M4 unigram override
+                                // (`cached_delta.is_none() && !is_passive_b2_only`) preserves the
+                                // active unfinished clause (`clause_left_ctx`); suspect re-checks
+                                // and passive-B2 out-of-top-K checks use `recheck_ctx`.
                                 _ => {
                                     if lm_veto_timed_out {
                                         false
@@ -662,9 +692,15 @@ impl Engine {
                                         }
                                         let cand_prior =
                                             heteronym_log_reading_prior(view, &paths[idx]);
+                                        let eval_ctx =
+                                            if cached_delta.is_none() && !is_passive_b2_only {
+                                                clause_left_ctx
+                                            } else {
+                                                recheck_ctx
+                                            };
                                         match lm_check_override_with_threshold(
                                             reranker,
-                                            None,
+                                            eval_ctx,
                                             base_surf,
                                             &cand_surf,
                                             *base_prior,
@@ -827,7 +863,8 @@ impl Engine {
         // paths.
         if let Some(active_bias) = bias.as_deref().filter(|b| b.has_ranking_bias()) {
             let chosen_path = paths.get(effective_path_idx);
-            let veto_reranker = lm.filter(|_| segments.len() >= 2);
+            let clause_left_ctx = current_clause_left_context(lm_left_context);
+            let veto_reranker = lm.filter(|_| segments.len() >= 2 || clause_left_ctx.is_some());
             let mut prev_shown: Option<String> = None;
             for seg_idx in 0..segments.len() {
                 let seg_range = segments[seg_idx].range.clone();
@@ -2391,6 +2428,63 @@ fn path_changes_segment_pos(base: &SentencePath, cand: &SentencePath) -> bool {
     false
 }
 
+/// Returns the trailing unfinished clause after the last sentence terminator
+/// (`。`, `！`, `？`, `!`, `?`, `\n`, `\r`), trimmed of surrounding whitespace
+/// (including Unicode spaces such as `\u{3000}` and `\u{00A0}`) and any closing
+/// quote/bracket immediately following a sentence terminator. Returns `None`
+/// when `left_context` is absent, empty, or already ends with a sentence
+/// terminator.
+fn current_clause_left_context(left_context: Option<&str>) -> Option<&str> {
+    let ctx =
+        left_context?.trim_end_matches(|c: char| c.is_whitespace() && !matches!(c, '\n' | '\r'));
+    if ctx.is_empty() {
+        return None;
+    }
+    let trimmed = match ctx.rfind(['。', '！', '？', '!', '?', '\n', '\r']) {
+        Some(pos) => {
+            let after = pos + ctx[pos..].chars().next().map_or(1, char::len_utf8);
+            ctx[after..].trim_start_matches(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '」' | '』' | '）' | ')' | '】' | '》' | '”' | '"' | '’' | '\'' | ']'
+                    )
+            })
+        }
+        None => ctx.trim_start(),
+    };
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// Chooses the left context used for a secondary induction-head / out-of-top-K
+/// LM sanity re-check:
+/// - Single-segment continuations (`segments_len == 1`) require `clause_left_ctx`
+///   because standalone words have no internal syntactic conflict.
+/// - Multi-segment conversions with a preceding completed sentence before an
+///   unfinished clause (`clause_left_ctx != left_context`, e.g.
+///   `"進めて生きたいです。進めて"` -> `Some("進めて")`) strip the preceding
+///   sentence to defeat induction-head repetition while preserving clause attachment.
+/// - Multi-segment conversions whose context is a single unfinished phrase or
+///   already ends at a sentence boundary re-check context-free (`None`),
+///   defeating same-clause bare-word repetition (`"沿う"` -> `"沿う感じましたか？"`).
+fn veto_recheck_left_context<'a>(
+    segments_len: usize,
+    left_context: Option<&'a str>,
+    clause_left_ctx: Option<&'a str>,
+) -> Option<&'a str> {
+    if segments_len <= 1 {
+        return clause_left_ctx;
+    }
+    match (left_context.map(str::trim), clause_left_ctx) {
+        (Some(full), Some(tail)) if full != tail => Some(tail),
+        _ => None,
+    }
+}
+
 /// Evaluates whether the local LM decisively vetoes replacing `base_surface`
 /// with `cand_surface` (`adjusted_cand - adjusted_base < -veto_nats`).
 /// Reports [`LmVetoCheck::TimedOut`] on timeout or non-finite scores so callers
@@ -2474,15 +2568,15 @@ fn segment_override_vetoed_by_lm(
         return false;
     };
     *lm_veto_checks += 1;
-    let _ = left_context;
+    let clause_ctx = current_clause_left_context(left_context);
     match lm_check_override_with_threshold(
         reranker,
-        None,
+        clause_ctx,
         &base_sentence,
         &cand_sentence,
         0.0,
         0.0,
-        LM_BIAS_OVERRIDE_VETO_NATS,
+        LM_UNIGRAM_OVERRIDE_VETO_NATS,
         budget_ms,
     ) {
         LmVetoCheck::Veto => true,
@@ -4167,8 +4261,8 @@ mod tests {
         );
 
         // (a2) Explicit M4 unigram with -7.0 nat drop under left context
-        // (< -LM_CTX_VETO_SUSPECT_NATS, >= -LM_BIAS_OVERRIDE_VETO_NATS) triggers
-        // one context-free check (-16.0 < -9.0) and vetoes the ungrammatical override.
+        // (< -LM_UNIGRAM_OVERRIDE_VETO_NATS) is rejected immediately from the
+        // primary Stage 4 LM score with zero extra LM calls.
         let learner = Arc::new(crate::learner::PersonalLearner::new());
         learner
             .record_explicit_choice(None, "そう", "沿う")
@@ -4189,8 +4283,8 @@ mod tests {
         );
         assert_eq!(
             mock.ctx_free_calls.load(Ordering::Relaxed),
-            1,
-            "suspicious -7.0 nat M4 drop under left context must run one context-free check"
+            0,
+            "decisive -7.0 nat M4 drop (< -5.5 nats) should be vetoed directly from cached score"
         );
 
         // (b) Context-conditioned -3.0 nats (>= -LM_CTX_VETO_SUSPECT_NATS) skips the
@@ -4210,6 +4304,300 @@ mod tests {
             0,
             "normal -3.0 nat homophone must not trigger a second LM pass"
         );
+    }
+
+    #[test]
+    fn v035_unigram_veto_clause_recheck_and_single_segment_boundaries() {
+        use crate::dict::compile::{compile, Source};
+        use crate::{Image, Key, KeyEvent, Session, SessionFeatures};
+        use std::sync::Mutex;
+
+        let meta = "label\tv035-veto-test\nbos_right_id\t0\neos_left_id\t0\n\
+            path_cost_margin\t4000\n\
+            unknown_kana\t1\t1\t5000\t1000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+        let connection = "3 3\n* * 100\n";
+        let boundary = "* * 1\n";
+        let entries = "よんで\t読んで\t1\t1\t1000\n\
+            よんで\t呼んで\t1\t1\t1200\n\
+            いきたい\tいきたい\t1\t1\t1000\n\
+            いきたい\t生きたい\t1\t1\t1500\n\
+            いきたい\t活きたい\t1\t1\t5500\n\
+            そう\tそう\t1\t1\t1000\n\
+            そう\t沿う\t2\t2\t2000\n\
+            かんじ\t感じ\t1\t1\t1000\n\
+            ため\tため\t1\t1\t1000\n\
+            ため\t為\t1\t1\t1010\n\
+            ため\t溜め\t1\t1\t1020\n\
+            ため\t矯め\t1\t1\t1030\n\
+            ため\t溜\t1\t1\t1040\n\
+            ため\t貯め\t1\t1\t1050\n\
+            ため\t田目\t1\t1\t1060\n\
+            ため\t多目\t1\t1\t1070\n";
+        let bytes = compile(&Source {
+            meta,
+            entries: &[entries],
+            connection,
+            boundary,
+        })
+        .expect("compile v035 veto test dict")
+        .image;
+        let dict = Dictionary::from_image(Image::new(bytes)).expect("open v035 veto test dict");
+        let engine = Arc::new(Engine::with_dictionary(dict));
+
+        // Pure helper unit assertions (including Unicode whitespace & quoted sentence boundaries).
+        assert_eq!(current_clause_left_context(None), None);
+        assert_eq!(
+            current_clause_left_context(Some("   \u{3000}\u{00A0}")),
+            None
+        );
+        assert_eq!(current_clause_left_context(Some("確認した。")), None);
+        assert_eq!(current_clause_left_context(Some("質問？\n\u{3000}")), None);
+        assert_eq!(current_clause_left_context(Some("「確認した。」")), None);
+        assert_eq!(
+            current_clause_left_context(Some("「確認した。」\u{3000}")),
+            None
+        );
+        assert_eq!(
+            current_clause_left_context(Some("「確認した。」進めて\u{3000}")),
+            Some("進めて")
+        );
+        assert_eq!(
+            current_clause_left_context(Some("論文も\u{3000}")),
+            Some("論文も")
+        );
+        assert_eq!(
+            current_clause_left_context(Some("論文も\u{00A0}")),
+            Some("論文も")
+        );
+        assert_eq!(
+            current_clause_left_context(Some("進めて生きたいです。進めて\u{3000}")),
+            Some("進めて")
+        );
+        assert_eq!(
+            veto_recheck_left_context(1, Some("論文も\u{3000}"), Some("論文も")),
+            Some("論文も")
+        );
+        assert_eq!(
+            veto_recheck_left_context(
+                1,
+                Some("進めて生きたいです。進めて\u{3000}"),
+                Some("進めて")
+            ),
+            Some("進めて")
+        );
+        assert_eq!(
+            veto_recheck_left_context(2, Some("進めて生きたいです。進めて"), Some("進めて")),
+            Some("進めて")
+        );
+        assert_eq!(
+            veto_recheck_left_context(2, Some("沿う\u{3000}"), Some("沿う")),
+            None
+        );
+        assert_eq!(
+            veto_recheck_left_context(2, Some("沿う\u{00A0}"), Some("沿う")),
+            None
+        );
+
+        struct ClauseMockLm {
+            calls: Mutex<Vec<Option<String>>>,
+        }
+        impl SentenceReranker for ClauseMockLm {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                self.calls.lock().unwrap().push(None);
+                Some(
+                    surfaces
+                        .iter()
+                        .map(|&s| match s {
+                            "そう感じ" => -10.0,
+                            // Context-free drop is -8.0 nats (< -5.5 veto).
+                            "沿う感じ" => -18.0,
+                            // Context-free gives +1.0 nats so stripping "進めて" -> None would fail!
+                            "いきたいため" => -10.0,
+                            s if s.starts_with("生きたい") || s.starts_with("活きたい") => {
+                                -9.0
+                            }
+                            _ => -10.0,
+                        })
+                        .collect(),
+                )
+            }
+            fn score_candidates_with_context(
+                &self,
+                left_context: &str,
+                surfaces: &[&str],
+                _budget_ms: u32,
+            ) -> Option<Vec<f32>> {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(Some(left_context.to_string()));
+                Some(
+                    surfaces
+                        .iter()
+                        .map(|&s| match (left_context, s) {
+                            // Multi-segment induction-head: -4.5 nats under ctx (suspect), -8.0 context-free.
+                            ("沿う", "そう感じ") | ("沿う\u{3000}", "そう感じ") => {
+                                -10.0
+                            }
+                            ("沿う", "沿う感じ") | ("沿う\u{3000}", "沿う感じ") => {
+                                -14.5
+                            }
+                            // Single-segment unfinished clause: -6.5 nats -> vetoed directly.
+                            ("論文も", "読んで") => -10.0,
+                            ("論文も", "呼んで") => -16.5,
+                            // Single-segment unfinished clause with -4.5 nats (same ctx): must NOT re-check redundantly.
+                            ("名前も", "読んで") | ("名前も\u{3000}", "読んで") => {
+                                -10.0
+                            }
+                            ("名前も", "呼んで") | ("名前も\u{3000}", "呼んで") => {
+                                -14.5
+                            }
+                            // Unscored multi-segment M4 override (Stage 5 out-of-top-K & Stage 7)
+                            // after single unfinished clause: -8.0 nats under "進めて",
+                            // +1.0 context-free -> must keep "進めて" and veto!
+                            ("進めて", "いきたいため") => -10.0,
+                            ("進めて", s)
+                                if s.starts_with("生きたい") || s.starts_with("活きたい") =>
+                            {
+                                -18.0
+                            }
+                            // Cross-sentence induction head: -4.5 nats under full ctx, -7.5 nats under stripped "進めて".
+                            ("進めて生きたいです。進めて", "いきたい") => -10.0,
+                            ("進めて生きたいです。進めて", "生きたい") => -14.5,
+                            ("進めて", "いきたい") => -10.0,
+                            ("進めて", "生きたい") => -17.5,
+                            // Sentence-terminated context: standalone unigram must stay unvetoed.
+                            ("確認した。", "読んで") => -10.0,
+                            ("確認した。", "呼んで") => -18.0,
+                            _ => -10.0,
+                        })
+                        .collect(),
+                )
+            }
+            fn label(&self) -> &str {
+                "v035-clause-mock"
+            }
+        }
+
+        let mock = Arc::new(ClauseMockLm {
+            calls: Mutex::new(Vec::new()),
+        });
+        let lm: Arc<dyn SentenceReranker> = Arc::clone(&mock) as Arc<dyn SentenceReranker>;
+        let learner = Arc::new(crate::learner::PersonalLearner::new());
+        learner
+            .record_explicit_choice(None, "そう", "沿う")
+            .expect("record そう->沿う");
+        learner
+            .record_explicit_choice(None, "よんで", "呼んで")
+            .expect("record よんで->呼んで");
+        learner
+            .record_explicit_choice(None, "いきたい", "生きたい")
+            .expect("record いきたい->生きたい");
+
+        let type_str = |s: &mut Session, text: &str| {
+            for ch in text.chars() {
+                s.handle_key(KeyEvent::plain(Key::Char(ch)));
+            }
+        };
+        let run = |ctx: Option<&str>, input: &str| -> (String, Vec<Option<String>>) {
+            mock.calls.lock().unwrap().clear();
+            let mut s = Session::new(Arc::clone(&engine));
+            s.set_lm(Some(Arc::clone(&lm)));
+            s.set_learner(Some(Arc::clone(&learner)));
+            s.set_features(
+                SessionFeatures::WORK_CONTEXT
+                    | SessionFeatures::LM_RERANK
+                    | SessionFeatures::PERSONAL_LEARNING,
+            );
+            if let Some(c) = ctx {
+                s.set_context(1, c);
+            }
+            type_str(&mut s, input);
+            let preedit = s
+                .handle_key(KeyEvent::plain(Key::Space))
+                .preedit
+                .to_string();
+            let calls = mock.calls.lock().unwrap().clone();
+            (preedit, calls)
+        };
+
+        // 1. Multi-segment -4.5 nat suspect drop triggers 1 context-free recheck and vetoes
+        //    (including with trailing Unicode fullwidth space U+3000).
+        let (out, calls) = run(Some("沿う"), "soukanji");
+        assert_eq!(out, "そう感じ");
+        assert_eq!(calls, vec![Some("沿う".to_string()), None]);
+
+        let (out, calls) = run(Some("沿う\u{3000}"), "soukanji");
+        assert_eq!(out, "そう感じ");
+        assert_eq!(calls, vec![Some("沿う\u{3000}".to_string()), None]);
+
+        // 2. Single-segment unfinished clause with -6.5 nat drop vetoes immediately (1 LM call).
+        let (out, calls) = run(Some("論文も"), "yonnde");
+        assert_eq!(out, "読んで");
+        assert_eq!(calls, vec![Some("論文も".to_string())]);
+
+        // 3. Single-segment unfinished clause with -4.5 nat drop does NOT re-call LM with identical ctx
+        //    (including when trailing fullwidth space U+3000 is present).
+        let (out, calls) = run(Some("名前も"), "yonnde");
+        assert_eq!(out, "呼んで");
+        assert_eq!(calls, vec![Some("名前も".to_string())]);
+
+        let (out, calls) = run(Some("名前も\u{3000}"), "yonnde");
+        assert_eq!(out, "呼んで");
+        assert_eq!(calls, vec![Some("名前も\u{3000}".to_string())]);
+
+        // 3b. Stage 5 out-of-top-K (cached_delta == None) multi-segment M4 override after a
+        //     single unfinished clause ("進めて") preserves clause_left_ctx rather than stripping
+        //     to None (where context-free delta is +1.0 and would erroneously allow).
+        let (out, calls) = run(Some("進めて"), "ikitaitame");
+        assert_eq!(out, "いきたいため");
+        assert!(calls.len() >= 2 && calls.iter().all(|c| c.as_deref() == Some("進めて")));
+
+        // 3c. Stage 7 (outside lattice path margin -> segment_override_vetoed_by_lm) also
+        //     preserves clause_left_ctx ("進めて") on multi-segment M4 unigram overrides.
+        let stage7_learner = Arc::new(crate::learner::PersonalLearner::new());
+        stage7_learner
+            .record_explicit_choice(None, "いきたい", "活きたい")
+            .expect("record いきたい->活きたい");
+        mock.calls.lock().unwrap().clear();
+        let mut s_stage7 = Session::new(Arc::clone(&engine));
+        s_stage7.set_lm(Some(Arc::clone(&lm)));
+        s_stage7.set_learner(Some(stage7_learner));
+        s_stage7.set_features(
+            SessionFeatures::WORK_CONTEXT
+                | SessionFeatures::LM_RERANK
+                | SessionFeatures::PERSONAL_LEARNING,
+        );
+        s_stage7.set_context(1, "進めて");
+        type_str(&mut s_stage7, "ikitaitame");
+        assert_eq!(
+            s_stage7.handle_key(KeyEvent::plain(Key::Space)).preedit,
+            "いきたいため"
+        );
+        assert_eq!(
+            *mock.calls.lock().unwrap(),
+            vec![Some("進めて".to_string()), Some("進めて".to_string())]
+        );
+
+        // 4. Cross-sentence induction head re-checks against stripped trailing clause "進めて" and vetoes.
+        let (out, calls) = run(Some("進めて生きたいです。進めて"), "ikitai");
+        assert_eq!(out, "いきたい");
+        assert_eq!(
+            calls,
+            vec![
+                Some("進めて生きたいです。進めて".to_string()),
+                Some("進めて".to_string()),
+            ]
+        );
+
+        // 5. Standalone empty context, sentence-terminated, and quoted sentence-terminated contexts
+        //    still honor learned unigrams.
+        let (out, _) = run(None, "yonnde");
+        assert_eq!(out, "呼んで");
+        let (out, _) = run(Some("確認した。"), "yonnde");
+        assert_eq!(out, "呼んで");
+        let (out, _) = run(Some("「確認した。」"), "yonnde");
+        assert_eq!(out, "呼んで");
     }
 
     #[test]

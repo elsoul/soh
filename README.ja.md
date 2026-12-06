@@ -51,7 +51,7 @@
 導入後、**システム設定 → キーボード → テキスト入力 → 入力ソース → 編集… → + → 日本語** から **`Soh` と `Soh 英数` の両方** を追加してください。  
 > **活用のコツ:** 英数字の入力に macOS の `ABC` ではなく **`Soh 英数`** を使うと、Soh 内の揮発バッファ（直前最大 48 文字）に英語・コード文脈がそのまま残るため、直後に続く日本語の変換精度がさらに上がります。
 
-**配布用 `.pkg` / `.dmg` インストーラーのビルド（`target/packages/Soh-0.3.4-arm64.{pkg,dmg}`）：**
+**配布用 `.pkg` / `.dmg` インストーラーのビルド（`target/packages/Soh-0.3.5-arm64.{pkg,dmg}`）：**
 
 ```bash
 ./macos/scripts/package-pkg.sh
@@ -73,7 +73,7 @@ ibus write-cache && ibus restart
 
 Ubuntu の **設定 → キーボード → 入力ソース → + → 日本語 → Soh** を追加してください。詳細は [linux/README.md](linux/README.md) と [docs/architecture/linux-ibus.md](docs/architecture/linux-ibus.md) を参照してください。
 
-**配布用 `.deb` パッケージのビルド（`target/packages/soh-ibus_0.3.4_<arch>.deb`）：**
+**配布用 `.deb` パッケージのビルド（`target/packages/soh-ibus_0.3.5_<arch>.deb`）：**
 
 ```bash
 ./linux/scripts/package-deb.sh
@@ -81,16 +81,16 @@ Ubuntu の **設定 → キーボード → 入力ソース → + → 日本語 
 
 ### Windows 10/11（x64 / TSF）
 
-> **公開状況（`v0.3.4`）:** Windows 10/11（x64）ネイティブ TSF 実装・CI 検証・Inno Setup 梱包一式は `v0.3.4` に収録済みです。ビルド済みの **`ELSOUL LABO B.V.` 公式 Authenticode 署名版 `Soh-0.3.4-x64-setup.exe`** は Microsoft Azure Artifact Signing 審査完了次第 GitHub Release へ追加添付します（ソースからのローカルビルドは今すぐ利用可能です）。
+> **公開状況（`v0.3.5`）:** Windows 10/11（x64）ネイティブ TSF 実装・CI 検証・Inno Setup 梱包一式は `v0.3.5` に収録済みです。ビルド済みの **`ELSOUL LABO B.V.` 公式 Authenticode 署名版 `Soh-0.3.5-x64-setup.exe`** は Microsoft Azure Artifact Signing 審査完了次第 GitHub Release へ追加添付します（ソースからのローカルビルドは今すぐ利用可能です）。
 
-公開後は [GitHub Releases](https://github.com/elsoul/soh/releases) から **`Soh-0.3.4-x64-setup.exe`** をダウンロードして実行するだけで導入できます（`soh_tsf.dll`、静的 CRT の `soh-server.exe`［VC++ 再頒布パッケージ不要］、`system.sohdict`、`Soh-LM v2` を同梱）。導入後は `Win + Space` で **日本語（Soh）** を選択してください。
+公開後は [GitHub Releases](https://github.com/elsoul/soh/releases) から **`Soh-0.3.5-x64-setup.exe`** をダウンロードして実行するだけで導入できます（`soh_tsf.dll`、静的 CRT の `soh-server.exe`［VC++ 再頒布パッケージ不要］、`system.sohdict`、`Soh-LM v2` を同梱）。導入後は `Win + Space` で **日本語（Soh）** を選択してください。
 
 **Windows x64 でのソースビルド＆パッケージング（MSVC Build Tools + Rust + Inno Setup 6）：**
 
 ```powershell
 bash -lc "./scripts/fetch-dictionary.sh && ./scripts/build-dictionary.sh && ./scripts/build-lm.sh --fetch"
 pwsh -File windows/scripts/build.ps1
-pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.4
+pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.5
 ```
 
 詳細は [windows/README.md](windows/README.md) と [docs/architecture/windows-tsf.md](docs/architecture/windows-tsf.md) を参照してください。
@@ -115,9 +115,9 @@ pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.4
 | Soh `v0.2.0`（`Soh-LM v2` ＋ 左文脈・フル） | 75.0% (150/200) | 76.0% | 74.0% | `0.0330` (`0.0313`) | `25.03 / 62.12 ms` |
 | Soh `v0.2.1` / `v0.2.2`（`Soh-LM v2` ＋ ゼロ遅延デコーダ, `+B3`） | 71.0% (142/200) | **79.0%** | 63.0% | `0.0423` (`0.0327`) | `22.3 ms`* |
 | Soh `v0.2.1` / `v0.2.2`（`Soh-LM v2` ＋ ゼロ遅延デコーダ・フル） | **77.5% (155/200)** | **79.0%** | **76.0%** | `0.0297` (`0.0271`) | `25.0 ms`* |
-| **Soh `v0.3.0`–`v0.3.4`（`Soh-LM v2` ＋ 無句点文末識別・フル）** | **77.5% (155/200)** | **79.0%** | **76.0%** | **`0.0293` (`0.0268`)** | **`25.0 ms`*** |
+| **Soh `v0.3.0`–`v0.3.5`（`Soh-LM v2` ＋ 無句点文末識別・フル）** | **77.5% (155/200)** | **79.0%** | **76.0%** | **`0.0293` (`0.0268`)** | **`25.0 ms`*** |
 
-*Apple M2 Max（`VECLIB_MAXIMUM_THREADS=1`、公式 `AJIMEE-Bench` `Acc@1` / `MinCER`）で計測（\*`v0.2.1`〜`v0.3.4` は通常かな入力で `Soh-LM v2` 重みと厳格 `K=8` プレフィックス木を完全維持し理論追加遅延 `+0.00 ms` — M2 Max `measured` 610 件 `conv_p50 = 19.94 ms` / `p99 = 41.23 ms`；Linux Ryzen 9 5950X では `v0.3.2` のゼロ依存 4 スレッド AVX2+FMA プールにより `bench_k8` が `44.66 ms` から **アイドル時 `13.65 ms` p50 / `20.28 ms` p95 / `21.03 ms` p99**、16 スレッド CPU 飽和時でも **`23.46 ms` p50 / `35.14 ms` max（タイムアウト `0/100`）** に短縮）。**`v0.3.4`** は Apache-2.0 の現代開発・AI 補助語彙（`data/dictionary/supplement.tsv`、+107 語・計 159 語）を拡充し、主要プログラミング言語・ランタイム（`JavaScript`, `JS`, `Python`, `Swift`, `Kotlin`, `Java`, `Ruby`, `Rust`, `Rust言語`, `Go言語`, `C#`, `C++`, `PHP`, `HTML`, `CSS`, `Node.js`, `WebAssembly`, `Wasm`, `SQLite`, `PostgreSQL`, `DuckDB`, `Protobuf`, `JSON`, `TOML`, `Markdown`）、Web/UI・開発ツール（`React`, `Vue.js`, `Nuxt`, `Angular`, `Svelte`, `Flutter`, `Tailwind`, `Webpack`, `Playwright`, `Electron`, `Git`, `GitLab`, `Bitbucket`, `VS Code`, `Bash`, `Zsh`, `Jira`, `Figma`, `Slack`, `Discord`, `Notion`）、クラウド・DB・運用（`Cloudflare`, `Vercel`, `Supabase`, `Firebase`, `GCP`, `Azure`, `Prometheus`, `Redis`, `ClickHouse`, `MySQL`, `MongoDB`, `Nginx`, `Podman`, `Datadog`, `Kafka`, `Solana`）、AI/LLM・エージェント（`MCP`, `GPT`, `OpenAI`, `Anthropic`, `Claude`, `Gemini`, `Qwen`, `DeepSeek`, `Copilot`, `Codex`, `PyTorch`, `TensorFlow`, `Hugging Face`, `CUDA`, `RAG`, `TPU`, `NPU`）、プロトコル・セキュリティ（`WebSocket`, `OAuth`, `JWT`, `SSH`, `DNS`, `TLS`, `SSL`, `IAM`, `SSO`, `HTTP`, `HTTPS`, `REST API`, `CDN`, `VPC`, `RPC`, `UI`, `DX`, `フェイルオープン`, `フェイルクローズ`）に対応しつつ、一般日本語の同音語（`ラスト`, `滑ると`, `ルビー`, `バッシュ`, `クロード`, `双子座`, `ジェイソン`, `レディス`, `ラグ`, `マークダウン`, `パイソン柄`）を 1 位保護したまま開発語を候補選択可能に調整しました。あわせて `起動`/`修正` のソフトウェア・AI 共起と `軌道↔修正` のバランスを調整し、`起動プロンプト`・`起動プロンプトを作成/書く/修正/変更`・`起動設定を修正`・`エージェントの起動` を正確に解決しつつ `軌道修正`・`軌道変更`・`軌道計算`・`軌道に乗る` を完全維持しています。`v0.3.3` の 3 OS ホストセキュア入力・フォーカス遷移刷新、M4 個人学習安全化・有界 B2/LM 予算、`v0.3.2` の受動的 B2 単一語分断ガード・並列 AVX2+FMA、`v0.3.1` の辞書外語・複合語個人学習、`v0.3.0` の Windows TSF・無句点文末識別（`AJIMEE-Bench` **77.5% [155/200], MinCER `0.0293` [`Micro 0.0268`], 対 Mozc −56.8%**）、`v0.2.2` の誤混入ローマ字子音回復（`eval_stray_typo`: 誤打鍵救済 **38/40 [95.0%]**、意図的 1 文字英字保護 **42/42 [100.0%, 誤削除 0]**）、独立ブラインド `work-context` **95.0%（38/40）**・`personal-learning` **20/20**・誤文脈非汚染 **100%（30/30）** を完全維持しています。軽量 **39.2 MB `Soh-LM v1`（`--v1`）** も `11.45 ms` p50（73.0%, MinCER `0.0339`, 対 Mozc −50.0%）で引き続き利用可能です。なお `rinna`・`llm-jp-3-150m` いずれの初期重みも事前学習に日本語 Wikipedia を含むため、非 Wikipedia ブラインド評価と併記しています。*
+*Apple M2 Max（`VECLIB_MAXIMUM_THREADS=1`、公式 `AJIMEE-Bench` `Acc@1` / `MinCER`）で計測（\*`v0.2.1`〜`v0.3.5` は通常かな入力で `Soh-LM v2` 重みと厳格 `K=8` プレフィックス木を完全維持し理論追加遅延 `+0.00 ms` — M2 Max `measured` 610 件 `conv_p50 = 19.94 ms` / `p99 = 41.23 ms`；Linux Ryzen 9 5950X では `v0.3.2` のゼロ依存 4 スレッド AVX2+FMA プールにより `bench_k8` が `44.66 ms` から **アイドル時 `13.65 ms` p50 / `20.28 ms` p95 / `21.03 ms` p99**、16 スレッド CPU 飽和時でも **`23.46 ms` p50 / `35.14 ms` max（タイムアウト `0/100`）** に短縮）。**`v0.3.5`** は個人学習ユニグラムに対する LM 健全性 veto を強化（`LM_UNIGRAM_OVERRIDE_VETO_NATS = 5.5` nats）し、単体で学習された無文脈ユニグラム（`よんで→呼んで`, `おく→置く`, `いきたい→生きたい`, `こうせき→鉱石`）が複数文節や未完結左文脈の自然な後続（`論文も読んでもらっておく？`・`進めていきたいです。`・`やっておく`・`大きな功績を残す`）を上書きする事故を防止しました。あわせて直前完結文による induction-head 反復を抑える現在節ストリップ再検証（`-2.0` nat 疑義ガード、`進めて生きたいです。進めて` + `いきたいです。`）を導入しつつ、単体無文脈の個人学習・明示的 `M4` ペア・OOV/揮発語・正当な同音語（`名前を呼んで`・`机に置く`・`自由に生きたい`）は完全保護しています。さらに `読む` 向けの現代開発ドキュメント共起（`コード`・`仕様書`・`設計書`・`ドキュメント`・`ログ`・`プロンプト`）を追加し、独立ブラインド `adversarial-context` が **93.3%（28/30, 誤文脈非汚染 100% [30/30], Micro CER `0.0068`）** へ向上したほか、`work-context` **95.0%（38/40）**・`colloquial` **98.0%（49/50）**・`session-adaptation` **20/20**・`personal-learning` **20/20**・`AJIMEE-Bench` **77.5%（155/200, MinCER `0.0293`）** を完全維持しています。`v0.3.4` の現代開発・AI 補助語彙（`data/dictionary/supplement.tsv`、+107 語・計 159 語）＆ `起動`/`軌道` 共起調整、`v0.3.3` の 3 OS ホストセキュア入力・フォーカス遷移刷新、M4 個人学習安全化・有界 B2/LM 予算、`v0.3.2` の受動的 B2 単一語分断ガード・並列 AVX2+FMA、`v0.3.1` の辞書外語・複合語個人学習、`v0.3.0` の Windows TSF・無句点文末識別（`AJIMEE-Bench` **77.5% [155/200], MinCER `0.0293` [`Micro 0.0268`], 対 Mozc −56.8%**）、`v0.2.2` の誤混入ローマ字子音回復（`eval_stray_typo`: 誤打鍵救済 **38/40 [95.0%]**、意図的 1 文字英字保護 **42/42 [100.0%, 誤削除 0]**）を包含します。軽量 **39.2 MB `Soh-LM v1`（`--v1`）** も `11.45 ms` p50（73.0%, MinCER `0.0339`, 対 Mozc −50.0%）で引き続き利用可能です。なお `rinna`・`llm-jp-3-150m` いずれの初期重みも事前学習に日本語 Wikipedia を含むため、非 Wikipedia ブラインド評価と併記しています。*
 
 ### 実機エンドツーエンド評価（786 件、Apple M2 Max、`v0.1.0-rinna` 基準）
 

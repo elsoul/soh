@@ -1728,4 +1728,224 @@ mod tests {
             }
         }
     }
+
+    /// Real-model regression for v0.3.5:
+    /// 1. Uncontextualized M4 personal unigrams (`よんで -> 呼んで`, `おく -> 置く`,
+    ///    `いきたい -> 生きたい`, `いきたいです -> 生きたいです`, `こうせき -> 鉱石`)
+    ///    are vetoed when they strongly contradict multi-segment or unfinished
+    ///    left-context continuations (`論文も読んでもらっておく？`, `進めていきたいです。`,
+    ///    `大きな功績を残す`).
+    /// 2. Cross-sentence induction-head contamination (`進めて生きたいです。進めて` +
+    ///    `いきたいです。` / `いきたい`) is caught by clause-stripped LM re-check.
+    /// 3. Standalone empty-context unigrams, explicit M4 `(prev, reading)` pairs,
+    ///    and legitimate domain homophones remain intact.
+    /// 4. Modern developer document cues (`コード`, `仕様書`, `設計書`, `ドキュメント`,
+    ///    `ログ`, `プロンプト`) rank `読む` first.
+    #[test]
+    fn real_soh_lm_v2_v035_unigram_left_context_veto_and_yomu() {
+        use std::sync::Arc;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root");
+        let dict_path = root.join("target/dict/system.sohdict");
+        let lm_path = root.join("target/lm/system.sohlm");
+        if !dict_path.is_file() || !lm_path.is_file() {
+            eprintln!("skipping real_soh_lm_v2_v035_unigram_left_context_veto_and_yomu: dict or lm absent");
+            return;
+        }
+        let image = soh_core::Image::new(std::fs::read(&dict_path).expect("read dict image"));
+        let dict = soh_core::Dictionary::from_image(image).expect("open dict");
+        let engine = Arc::new(soh_core::Engine::with_dictionary(dict));
+        let lm = SohLm::open(&lm_path).expect("open lm");
+        struct GenerousLm(SohLm);
+        impl soh_core::SentenceReranker for GenerousLm {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                self.0.score_candidates(surfaces, 5_000)
+            }
+            fn score_candidates_with_context(
+                &self,
+                left_context: &str,
+                surfaces: &[&str],
+                _budget_ms: u32,
+            ) -> Option<Vec<f32>> {
+                self.0
+                    .score_candidates_with_context(left_context, surfaces, 5_000)
+            }
+            fn label(&self) -> &str {
+                self.0.label()
+            }
+        }
+        let reranker: Arc<dyn soh_core::SentenceReranker> = Arc::new(GenerousLm(lm));
+        let learner = Arc::new(soh_core::PersonalLearner::new());
+        for (reading, surface) in [
+            ("よんで", "呼んで"),
+            ("おく", "置く"),
+            ("いきたい", "生きたい"),
+            ("いきたいです", "生きたいです"),
+            ("こうせき", "鉱石"),
+        ] {
+            learner
+                .record_explicit_choice(None, reading, surface)
+                .expect("record unigram");
+        }
+
+        let type_str = |s: &mut soh_core::Session, text: &str| {
+            for ch in text.chars() {
+                s.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Char(ch)));
+            }
+        };
+        let run = |ctx: Option<&str>, keys: &str, use_learner: bool| -> String {
+            let mut s = soh_core::Session::new(Arc::clone(&engine));
+            s.set_lm(Some(Arc::clone(&reranker)));
+            let flags = if use_learner {
+                s.set_learner(Some(Arc::clone(&learner)));
+                soh_core::SessionFeatures::WORK_CONTEXT
+                    | soh_core::SessionFeatures::SESSION_ADAPTATION
+                    | soh_core::SessionFeatures::LM_RERANK
+                    | soh_core::SessionFeatures::PERSONAL_LEARNING
+            } else {
+                soh_core::SessionFeatures::WORK_CONTEXT
+                    | soh_core::SessionFeatures::SESSION_ADAPTATION
+                    | soh_core::SessionFeatures::LM_RERANK
+            };
+            s.set_features(flags);
+            if let Some(c) = ctx {
+                s.set_context(1, c);
+            }
+            type_str(&mut s, keys);
+            s.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space))
+                .preedit
+                .to_string()
+        };
+
+        // 1. M4 unigram vetoes on multi-segment and unfinished-clause continuations
+        //    (including out-of-top-K / Stage 7 multi-segment continuations).
+        for (ctx, keys, expected) in [
+            (
+                None,
+                "ronnbunnmoyonndemoratteoku?",
+                "論文も読んでもらっておく？",
+            ),
+            (Some("論文も"), "yonndemoratteoku?", "読んでもらっておく？"),
+            (Some("論文も"), "yonnde", "読んで"),
+            (Some("論文も"), "yonndeokitaidesu", "読んでおきたいです"),
+            (Some("論文も読んでもらって"), "oku?", "おく？"),
+            (Some("やって"), "oku", "おく"),
+            (Some("確認して"), "oku", "おく"),
+            (Some("進めて"), "ikitaidesu.", "いきたいです。"),
+            (Some("進めて"), "ikitai", "いきたい"),
+            (
+                Some("進めて"),
+                "ikitaitokanngaeteimasu",
+                "いきたいと考えています",
+            ),
+            (
+                Some("進めて"),
+                "ikitaitoomotteimasu",
+                "いきたいと思っています",
+            ),
+            (Some("進めて"), "ikitainode", "いきたいので"),
+            (None, "susumeteikitaidesu.", "進めていきたいです。"),
+            (None, "ookinakousekiwonokosu", "大きな功績を残す"),
+            (
+                Some("担当者に確認してもらいますか？\n"),
+                "ronnbunnmoyonndemoratteoku?",
+                "論文も読んでもらっておく？",
+            ),
+        ] {
+            assert_eq!(
+                run(ctx, keys, true),
+                expected,
+                "M4 unigram veto ctx={ctx:?} keys={keys}"
+            );
+        }
+
+        // 2. Cross-sentence induction-head & Unicode-whitespace contamination (B2-only and B2+M4).
+        for (ctx, keys, use_learner, expected) in [
+            (
+                Some("沿う\u{3000}"),
+                "soukannjimashitaka?",
+                false,
+                "そう感じましたか？",
+            ),
+            (
+                Some("進めて生きたいです。進めて"),
+                "ikitaidesu.",
+                false,
+                "いきたいです。",
+            ),
+            (
+                Some("進めて生きたいです。進めて"),
+                "ikitaidesu.",
+                true,
+                "いきたいです。",
+            ),
+            (
+                Some("進めて生きたいです。進めて"),
+                "ikitai",
+                false,
+                "いきたい",
+            ),
+            (
+                Some("進めて生きたいです。進めて"),
+                "ikitai",
+                true,
+                "いきたい",
+            ),
+        ] {
+            assert_eq!(
+                run(ctx, keys, use_learner),
+                expected,
+                "cross-sentence induction veto ctx={ctx:?} keys={keys} m4={use_learner}"
+            );
+        }
+
+        // 3. Protections: standalone empty-context unigrams, legitimate homophones, and explicit M4 pair.
+        for (ctx, keys, expected) in [
+            (None, "yonnde", "呼んで"),
+            (None, "oku", "置く"),
+            (None, "ikitai", "生きたい"),
+            (Some("名前を"), "yonnde", "呼んで"),
+            (Some("机に"), "oku", "置く"),
+            (Some("ここに"), "oku", "置く"),
+            (Some("自由に"), "ikitai", "生きたい"),
+        ] {
+            assert_eq!(
+                run(ctx, keys, true),
+                expected,
+                "protection ctx={ctx:?} keys={keys}"
+            );
+        }
+        let pair_learner = Arc::new(soh_core::PersonalLearner::new());
+        pair_learner
+            .record_explicit_choice(Some("論文も"), "よんで", "呼んで")
+            .expect("record explicit pair");
+        let mut s_pair = soh_core::Session::new(Arc::clone(&engine));
+        s_pair.set_lm(Some(Arc::clone(&reranker)));
+        s_pair.set_learner(Some(pair_learner));
+        s_pair.set_features(
+            soh_core::SessionFeatures::PERSONAL_LEARNING | soh_core::SessionFeatures::LM_RERANK,
+        );
+        type_str(&mut s_pair, "ronnbunnmoyonnde");
+        assert_eq!(
+            s_pair
+                .handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space))
+                .preedit,
+            "論文も呼んで",
+            "explicit M4 (prev_surface, reading) pair must not be vetoed"
+        );
+
+        // 4. Modern developer document cues for 読む.
+        for (keys, expected) in [
+            ("ko-dowoyomu", "コードを読む"),
+            ("shiyoushowoyonnde", "仕様書を読んで"),
+            ("sekkeishowoyomu", "設計書を読む"),
+            ("dokyumenntowoyonnde", "ドキュメントを読んで"),
+            ("roguwoyonnde", "ログを読んで"),
+            ("puronnputowoyomu", "プロンプトを読む"),
+        ] {
+            assert_eq!(run(None, keys, false), expected, "dev yomu cue keys={keys}");
+        }
+    }
 }

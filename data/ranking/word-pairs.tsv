@@ -4714,6 +4714,12 @@ target_surface	target_reading	cue_surface	cue_reading	position	weight	group
 読む	よむ	論文	ろんぶん	either	3	よむ
 読む	よむ	報告書	ほうこくしょ	either	3	よむ
 読む	よむ	資料	しりょう	either	3	よむ
+読む	よむ	コード	こーど	either	3	よむ
+読む	よむ	仕様書	しようしょ	either	3	よむ
+読む	よむ	設計書	せっけいしょ	either	3	よむ
+読む	よむ	ドキュメント	どきゅめんと	either	3	よむ
+読む	よむ	ログ	ろぐ	either	3	よむ
+読む	よむ	プロンプト	ぷろんぷと	either	3	よむ
 読む	よむ	漫画	まんが	either	3	よむ
 読む	よむ	絵本	えほん	either	3	よむ
 読む	よむ	台本	だいほん	either	3	よむ
