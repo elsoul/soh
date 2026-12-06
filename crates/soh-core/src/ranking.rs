@@ -73,6 +73,81 @@ impl PairRanker {
     }
 }
 
+/// Computes cross-segment `PairRanker` pair bonuses for a user-resized segment
+/// (`SegmentRequest::sentence == None`) given surrounding `(surface, reading)`
+/// neighbor segments from the active conversion. Returns `contextual - isolated`
+/// per candidate so standalone preferences and intra-segment pairs are never
+/// double-counted when combined with [`PairRanker::rank_with_bonuses`].
+pub(crate) fn neighbor_pair_bonuses(
+    dictionary: &Dictionary,
+    candidates: &[Candidate],
+    left_neighbors: &[(&str, &str)],
+    right_neighbors: &[(&str, &str)],
+) -> Vec<i64> {
+    if candidates.is_empty() || (left_neighbors.is_empty() && right_neighbors.is_empty()) {
+        return Vec::new();
+    }
+    let Some(ranking) = dictionary.ranking_view() else {
+        return Vec::new();
+    };
+    let window = usize::from(ranking.window());
+    if window == 0 || ranking.pair_bonus() == 0 || ranking.word_count() == 0 {
+        return Vec::new();
+    }
+    let left_start = left_neighbors.len().saturating_sub(window);
+    let left_before = (left_start > 0)
+        .then(|| left_neighbors.get(left_start - 1))
+        .flatten()
+        .copied();
+    let left_ctx = &left_neighbors[left_start..];
+    let right_end = right_neighbors.len().min(window);
+    let right_ctx = &right_neighbors[..right_end];
+
+    let dict_view = dictionary.view();
+    let mut cache: MatchCache<'_> = HashMap::new();
+    let mut local: Vec<(&str, &str)> = Vec::new();
+    let mut isolated_words: Vec<(&str, &str)> = Vec::new();
+    let mut out = Vec::with_capacity(candidates.len());
+
+    for cand in candidates {
+        if cand.cost == UNRANKED_COST || cand.words.is_empty() {
+            out.push(0);
+            continue;
+        }
+        isolated_words.clear();
+        isolated_words.extend(
+            cand.words
+                .iter()
+                .map(|w| (w.surface.as_str(), w.reading.as_str())),
+        );
+        let isolated = score_span(
+            dict_view,
+            ranking,
+            &isolated_words,
+            0..isolated_words.len(),
+            None,
+            &mut cache,
+        );
+
+        local.clear();
+        local.extend_from_slice(left_ctx);
+        let cand_start = local.len();
+        local.extend_from_slice(&isolated_words);
+        let cand_end = local.len();
+        local.extend_from_slice(right_ctx);
+        let contextual = score_span(
+            dict_view,
+            ranking,
+            &local,
+            cand_start..cand_end,
+            left_before,
+            &mut cache,
+        );
+        out.push(contextual.saturating_sub(isolated));
+    }
+    out
+}
+
 impl Ranker for PairRanker {
     fn needs(&self) -> RankerNeeds {
         let sentence_paths = self
@@ -116,7 +191,8 @@ impl Ranker for PairRanker {
             } else {
                 0
             };
-            let penalty = morphosyntax_penalty(ranking, path);
+            let penalty = morphosyntax_penalty(ranking, path)
+                .saturating_add(detached_kana_digit_path_penalty(dict_view, path));
             costs.push(path.cost.saturating_sub(bonus).saturating_add(penalty));
         }
         costs
@@ -357,6 +433,36 @@ pub(crate) fn morphosyntax_penalty(ranking: RankingView<'_>, path: &SentencePath
 /// `2本目`) intact while demoting unnatural 3-word parses (`2本語`, `2本後`,
 /// `2本人`, `2戦年`) when an exact non-digit word is much cheaper. Provisional.
 const HIGH_COST_DIGIT_COMPOSED_MARGIN: i64 = 3_000;
+
+/// Penalizes whole-sentence paths where a digit-free kana reading (e.g. `に`,
+/// `し`, `く`) is converted into a standalone ASCII digit (`2`, `4`, `9` with
+/// `specials.number`) detached by segment boundaries on both sides — i.e., not
+/// attached to any counter (`2人`, `3年`), numeral (`1万円`), or prefix (`第2`,
+/// `向こう3年間`). Prevents mid-sentence tail re-planning on `Shift+←` (such as
+/// shrinking `向こうに` to `向こう`, leaving `にお願い...`) from turning a
+/// leading particle `に` into `2` (`2お願い...`), while never banning `"2"`
+/// from the candidate list and leaving typed digits (`3nin`) and attached
+/// numeral+counter expressions completely untouched.
+fn detached_kana_digit_path_penalty(dict_view: View<'_>, path: &SentencePath) -> i64 {
+    let words = &path.words;
+    if words.len() < 2 {
+        return 0;
+    }
+    let number = dict_view.specials().number;
+    let mut penalty = 0i64;
+    for (i, word) in words.iter().enumerate() {
+        if !is_kana_to_number_word(word, number) {
+            continue;
+        }
+        let detached_left = i == 0 || dict_view.is_boundary(words[i - 1].right, word.left);
+        let detached_right =
+            i + 1 == words.len() || dict_view.is_boundary(word.right, words[i + 1].left);
+        if detached_left && detached_right {
+            penalty = penalty.saturating_add(HIGH_COST_DIGIT_COMPOSED_MARGIN);
+        }
+    }
+    penalty
+}
 
 /// True when `word` converts a digit-free reading into pure ASCII digits with
 /// the dictionary's number part-of-speech (`specials.number`).

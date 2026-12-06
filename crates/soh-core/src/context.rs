@@ -567,11 +567,25 @@ impl ConversionBias {
     /// left-context LM conditioning is active.
     pub(crate) fn with_appended_lm_left_context(&self, appended: &str) -> ConversionBias {
         let mut cloned = self.clone();
-        if !cloned.lm_left_context.is_empty() && !appended.is_empty() {
+        if !appended.is_empty() {
             cloned.lm_left_context.push_str(appended);
             cloned.lm_left_context = extract_lm_left_context(&cloned.lm_left_context);
         }
         cloned
+    }
+
+    /// Creates a passive bias carrying only an in-conversion LM left-context
+    /// prefix (`has_ranking_bias() == false`).
+    pub(crate) fn from_lm_left_context(prefix: &str) -> Option<ConversionBias> {
+        let lm_left_context = extract_lm_left_context(prefix);
+        (!lm_left_context.is_empty()).then_some(ConversionBias {
+            terms: Vec::new(),
+            stems: Vec::new(),
+            ephemeral: Vec::new(),
+            lm_left_context,
+            adaptations: Vec::new(),
+            learner: None,
+        })
     }
 
     pub(crate) fn ephemeral_entries(&self) -> &[EphemeralEntry] {

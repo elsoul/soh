@@ -51,7 +51,7 @@ Prebuilt installers (**Apple Developer ID signed & notarized `.dmg` / `.pkg`** f
 Then enable **both `Soh` and `Soh 英数`** in **System Settings → Keyboard → Text Input → Input Sources → Edit… → + → Japanese**.  
 > **Tip:** Using **`Soh 英数`** for alphanumeric input (instead of switching out to macOS `ABC`) keeps your preceding English/code tokens in Soh's ephemeral 48-character paragraph buffer, improving conversion accuracy on the Japanese phrase immediately following English text.
 
-**Build a distributable `.pkg` / `.dmg` installer (`target/packages/Soh-0.3.5-arm64.{pkg,dmg}`):**
+**Build a distributable `.pkg` / `.dmg` installer (`target/packages/Soh-0.3.6-arm64.{pkg,dmg}`):**
 
 ```bash
 ./macos/scripts/package-pkg.sh
@@ -73,7 +73,7 @@ ibus write-cache && ibus restart
 
 Then add **Japanese → Soh** in **Ubuntu Settings → Keyboard → Input Sources**. See [linux/README.md](linux/README.md) and [docs/architecture/linux-ibus.md](docs/architecture/linux-ibus.md).
 
-**Build an Ubuntu `.deb` package (`target/packages/soh-ibus_0.3.5_<arch>.deb`):**
+**Build an Ubuntu `.deb` package (`target/packages/soh-ibus_0.3.6_<arch>.deb`):**
 
 ```bash
 ./linux/scripts/package-deb.sh
@@ -81,16 +81,16 @@ Then add **Japanese → Soh** in **Ubuntu Settings → Keyboard → Input Source
 
 ### Windows 10/11 (x64 / TSF)
 
-> **Release status (`v0.3.5`):** Full native Windows 10/11 (x64) TSF source code, CI verification, and Inno Setup packaging are included in `v0.3.5`. The prebuilt Authenticode-signed **`Soh-0.3.5-x64-setup.exe`** (`ELSOUL LABO B.V.`) will be attached to the GitHub Release as soon as Microsoft Azure Artifact Signing identity validation completes; in the meantime you can build and package locally from source below.
+> **Release status (`v0.3.6`):** Full native Windows 10/11 (x64) TSF source code, CI verification, and Inno Setup packaging are included in `v0.3.6`. The prebuilt Authenticode-signed **`Soh-0.3.6-x64-setup.exe`** (`ELSOUL LABO B.V.`) will be attached to the GitHub Release as soon as Microsoft Azure Artifact Signing identity validation completes; in the meantime you can build and package locally from source below.
 
-Once published, run **`Soh-0.3.5-x64-setup.exe`** from [GitHub Releases](https://github.com/elsoul/soh/releases) (bundles `soh_tsf.dll`, `soh-server.exe` with static CRT / zero VC++ Redistributable required, `system.sohdict`, and `Soh-LM v2`), then switch to **日本語 (Soh)** via `Win + Space`.
+Once published, run **`Soh-0.3.6-x64-setup.exe`** from [GitHub Releases](https://github.com/elsoul/soh/releases) (bundles `soh_tsf.dll`, `soh-server.exe` with static CRT / zero VC++ Redistributable required, `system.sohdict`, and `Soh-LM v2`), then switch to **日本語 (Soh)** via `Win + Space`.
 
 **Build and package from source on Windows x64 (MSVC Build Tools + Rust + Inno Setup 6):**
 
 ```powershell
 bash -lc "./scripts/fetch-dictionary.sh && ./scripts/build-dictionary.sh && ./scripts/build-lm.sh --fetch"
 pwsh -File windows/scripts/build.ps1
-pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.5
+pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.6
 ```
 
 See [windows/README.md](windows/README.md) and [docs/architecture/windows-tsf.md](docs/architecture/windows-tsf.md).
@@ -115,9 +115,9 @@ All numbers below are measured with personal learning disabled (zero-learning ba
 | Soh `v0.2.0` (`Soh-LM v2` + Left Ctx, Full) | 75.0% (150/200) | 76.0% | 74.0% | `0.0330` (`0.0313`) | `25.03 / 62.12 ms` |
 | Soh `v0.2.1` / `v0.2.2` (`Soh-LM v2` + Zero-Lat Decoder, `+B3`) | 71.0% (142/200) | **79.0%** | 63.0% | `0.0423` (`0.0327`) | `22.3 ms`* |
 | Soh `v0.2.1` / `v0.2.2` (`Soh-LM v2` + Zero-Lat Decoder, Full) | **77.5% (155/200)** | **79.0%** | **76.0%** | `0.0297` (`0.0271`) | `25.0 ms`* |
-| **Soh `v0.3.0`–`v0.3.5` (`Soh-LM v2` + Clause-Final Disambiguation, Full)** | **77.5% (155/200)** | **79.0%** | **76.0%** | **`0.0293` (`0.0268`)** | **`25.0 ms`*** |
+| **Soh `v0.3.0`–`v0.3.6` (`Soh-LM v2` + Clause-Final Disambiguation, Full)** | **77.5% (155/200)** | **79.0%** | **76.0%** | **`0.0293` (`0.0268`)** | **`25.0 ms`*** |
 
-*Measured on Apple M2 Max (`VECLIB_MAXIMUM_THREADS=1`, official `AJIMEE-Bench` `Acc@1` / `MinCER`; \*`v0.2.1`–`v0.3.5` keep identical `Soh-LM v2` weights and strict `K = 8` prefix-tree batch with `+0.00 ms` algorithmic overhead on normal kana — M2 Max `measured` 610 `conv_p50 = 19.94 ms` / `p99 = 41.23 ms`; on Ryzen 9 5950X Linux, `v0.3.2`'s zero-dep bounded 4-thread AVX2+FMA pool cuts `bench_k8` latency from `44.66 ms` to **`13.65 ms` p50 / `20.28 ms` p95 / `21.03 ms` p99** idle and **`23.46 ms` p50 / `35.14 ms` max (`0/100` timeouts)** under 16-thread CPU saturation). **`v0.3.5`** upgrades the LM personal-learning sanity veto (`LM_UNIGRAM_OVERRIDE_VETO_NATS = 5.5` nats) so uncontextualized `M3`/`M4` unigrams learned in isolation (`よんで→呼んで`, `おく→置く`, `いきたい→生きたい`, `こうせき→鉱石`) no longer hijack multi-segment sentences or unfinished left-context continuations (`論文も読んでもらっておく？`, `進めていきたいです。`, `やっておく`, `大きな功績を残す`), adds clause-stripped cross-sentence re-checking (`-2.0` nat suspect guard when a preceding completed sentence can trigger induction-head repetition, e.g. `進めて生きたいです。進めて` + `いきたいです。`) while preserving standalone unigrams, explicit `M4` pairs, OOV/ephemeral terms, and legitimate domain homophones (`名前を呼んで`, `机に置く`, `自由に生きたい`), and adds modern developer document cues (`コード`, `仕様書`, `設計書`, `ドキュメント`, `ログ`, `プロンプト`) for `読む` — raising blind `adversarial-context` accuracy to **93.3% (28/30, 0% pollution 30/30, Micro CER `0.0068`)** while holding `work-context` **95.0% (38/40)**, `colloquial` **98.0% (49/50)**, `session-adaptation` **20/20**, `personal-learning` **20/20**, and `AJIMEE-Bench` **77.5% (155/200, MinCER `0.0293`)**. Builds on `v0.3.4` modern developer & AI lexicon (`data/dictionary/supplement.tsv`, +107 entries to 159 total) & `起動`/`軌道` collocation balancing, `v0.3.3` full-stack 3-OS host secure-field & focus lifecycle hardening, M4 personal-learning guards, and bounded passive `B2`/LM budgets, `v0.3.2` passive B2 split protection and multi-threaded AVX2+FMA `Soh-LM`, `v0.3.1` M4 OOV/compound learning, `v0.3.0` Windows TSF & clause-final disambiguation (`AJIMEE-Bench` **77.5%, 155/200, MinCER `0.0293` [`Micro 0.0268`], −56.8% MinCER vs Mozc**), and `v0.2.2` counterfactual-slot stray-consonant recovery (`eval_stray_typo`: **38/40 [95.0%]** typo rescue, **42/42 [100.0%, 0 false deletions]** protected 1-letter Latin tokens). Compact **`Soh-LM v1` (39.2 MB, `--v1`)** remains available at `11.45 ms` p50 (`73.0%`, MinCER `0.0339`, −50.0% vs Mozc). Both `rinna` and `llm-jp-3-150m` include Japanese Wikipedia in upstream pretraining, so we report both external benchmarks and non-Wikipedia blind holdouts together.*
+*Measured on Apple M2 Max (`VECLIB_MAXIMUM_THREADS=1`, official `AJIMEE-Bench` `Acc@1` / `MinCER`; \*`v0.2.1`–`v0.3.6` keep identical `Soh-LM v2` weights and strict `K = 8` prefix-tree batch with `+0.00 ms` algorithmic overhead on normal kana — M2 Max `measured` 610 `conv_p50 = 19.94 ms` / `p99 = 41.23 ms`; on Ryzen 9 5950X Linux, `v0.3.2`'s zero-dep bounded 4-thread AVX2+FMA pool cuts `bench_k8` latency from `44.66 ms` to **`13.65 ms` p50 / `20.28 ms` p95 / `21.03 ms` p99** idle and **`23.46 ms` p50 / `35.14 ms` max (`0/100` timeouts)** under 16-thread CPU saturation). **`v0.3.6`** modularizes the `soh-core` ranking engine (`engine/{mod,lm_rerank,veto,stray}`) and `soh-lm` GEMM kernels (`gemm/{mod,avx2}`), hardens Linux/Windows static zero-network symbol/import audits, adds Linux IBus executable-relative `/usr/share/soh` priority for `.deb` installs + multi-path `.sohdict`/`.sohlm` fallback (`273/273` host harness checks), adds interpersonal/communicative/directional collocations for `向こう` vs `無効` (`向こうにお願いすることある？`, `向こうに連絡する`, `向こうと調整する`, `21,456` pairs, `0` warnings), and unifies boundary invariants across English sentence-ending periods, intra-clause lexical repetition stripping (`方針を確認した。沿う` + `そう感じましたか？`), Stage 7 virtual-period + heteronym reading priors, `Shift+←/→` segment resize (preserving neighbor `PairRanker` collocations, in-conversion LM left-context prefixes, and detached kana-to-ASCII-digit demotion so particle `に` never corrupts into `2`), and stray-consonant personal OOV + 5.5-nat LM sanity veto recovery. **`v0.3.5`** upgrades the LM personal-learning sanity veto (`LM_UNIGRAM_OVERRIDE_VETO_NATS = 5.5` nats) so uncontextualized `M3`/`M4` unigrams learned in isolation (`よんで→呼んで`, `おく→置く`, `いきたい→生きたい`, `こうせき→鉱石`) no longer hijack multi-segment sentences or unfinished left-context continuations (`論文も読んでもらっておく？`, `進めていきたいです。`, `やっておく`, `大きな功績を残す`), adds clause-stripped cross-sentence re-checking (`-2.0` nat suspect guard when a preceding completed sentence can trigger induction-head repetition, e.g. `進めて生きたいです。進めて` + `いきたいです。`) while preserving standalone unigrams, explicit `M4` pairs, OOV/ephemeral terms, and legitimate domain homophones (`名前を呼んで`, `机に置く`, `自由に生きたい`), and adds modern developer document cues (`コード`, `仕様書`, `設計書`, `ドキュメント`, `ログ`, `プロンプト`) for `読む` — maintaining blind `adversarial-context` accuracy at **93.3% (28/30, 0% pollution 30/30, Micro CER `0.0068`)** while holding `work-context` **95.0% (38/40)**, `colloquial` **98.0% (49/50)**, `session-adaptation` **20/20**, `personal-learning` **20/20**, and `AJIMEE-Bench` **77.5% (155/200, MinCER `0.0293`)**. Builds on `v0.3.4` modern developer & AI lexicon (`data/dictionary/supplement.tsv`, +107 entries to 159 total) & `起動`/`軌道` collocation balancing, `v0.3.3` full-stack 3-OS host secure-field & focus lifecycle hardening, M4 personal-learning guards, and bounded passive `B2`/LM budgets, `v0.3.2` passive B2 split protection and multi-threaded AVX2+FMA `Soh-LM`, `v0.3.1` M4 OOV/compound learning, `v0.3.0` Windows TSF & clause-final disambiguation (`AJIMEE-Bench` **77.5%, 155/200, MinCER `0.0293` [`Micro 0.0268`], −56.8% MinCER vs Mozc**), and `v0.2.2` counterfactual-slot stray-consonant recovery (`eval_stray_typo`: **38/40 [95.0%]** typo rescue, **42/42 [100.0%, 0 false deletions]** protected 1-letter Latin tokens). Compact **`Soh-LM v1` (39.2 MB, `--v1`)** remains available at `11.45 ms` p50 (`73.0%`, MinCER `0.0339`, −50.0% vs Mozc). Both `rinna` and `llm-jp-3-150m` include Japanese Wikipedia in upstream pretraining, so we report both external benchmarks and non-Wikipedia blind holdouts together.*
 
 Reproduce locally:
 
@@ -132,8 +132,8 @@ VECLIB_MAXIMUM_THREADS=1 cargo run --release -p soh-lm --example eval_ajimee -- 
 
 ### Real-Mac End-to-End Evaluation (786 cases, Apple M2 Max, `v0.1.0-rinna` baseline)
 
-- **Overall Top-1 accuracy (0-learning):** **97.8% (769/786)** across general Japanese, colloquial segmentation, work-context, and adversarial-context suites (all 5 blind holdout suites independently verified at exact parity with `Soh-LM v1` at `Space p99 <= 19.9 ms`).
-- **Active end-to-end latency:** **15.4–18.8 ms** p50 on Apple M2 Max (`19.1–25.1 ms` p50 on AMD Ryzen 9 5950X / Ubuntu 26.04 Linux).
+- **Overall Top-1 accuracy (0-learning):** **97.8% (769/786)** across all 5 suites (**97.5% [676/693]** on the strictly unseen+blind 4-suite pool excluding developer-visible `cases-required`; all 5 blind holdout suites independently verified at exact parity with `Soh-LM v1` at `Space p99 <= 19.9 ms`).
+- **Active end-to-end GUI latency (`v0.1.0-rinna`):** **15.4–18.8 ms** p50 across the four active-session macOS GUI suites on Apple M2 Max (`23.4 ms` on `cases-measured`; on Ubuntu 26.04 / AMD Ryzen 9 5950X C-ABI harness, core conversion p50 is **`13.65 ms` idle / `23.46 ms` 16T-saturated** on 4-thread `Soh-LM v2` and `19.12 ms` on `Soh-LM v1`).
 - **Network traffic:** **0 bytes**.
 
 ---

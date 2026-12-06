@@ -836,7 +836,8 @@ impl Session {
             Action::Space { .. } => {
                 let reading = self.composer.reading();
                 let lm = self.current_lm();
-                let bias = self.current_bias_for(reading.slice(0..reading.len()));
+                let query = stray_aware_bias_query(&reading, 0..reading.len());
+                let bias = self.current_bias_for(&query);
                 let plan = self
                     .engine
                     .plan_with(&reading, 0..reading.len(), bias, lm.as_deref());
@@ -974,7 +975,16 @@ impl Session {
     /// 4.5). Segments before the focus keep their lists and selections.
     fn resize_focused(&mut self, grow: bool) {
         let lm = self.current_lm();
-        let (focus, start, new_end, total, tail_text, prev_focus_surface) = {
+        let (
+            focus,
+            start,
+            new_end,
+            total,
+            tail_text,
+            prev_focus_surface,
+            left_neighbors,
+            right_neighbors,
+        ) = {
             let Some(conversion) = &self.conversion else {
                 return;
             };
@@ -995,37 +1005,87 @@ impl Session {
                 }
                 end - 1
             };
-            let tail_text = conversion.reading.slice(start..total).to_owned();
+            let tail_text = stray_aware_bias_query(&conversion.reading, start..total).into_owned();
             let prev_focus_surface = focus
                 .checked_sub(1)
                 .and_then(|p| conversion.segments.get(p))
                 .map(|s| s.selected_surface().to_owned());
-            (focus, start, new_end, total, tail_text, prev_focus_surface)
+            let left_neighbors: Vec<(String, String)> = conversion.segments
+                [focus.saturating_sub(4)..focus]
+                .iter()
+                .map(|s| (s.selected_surface().to_owned(), s.reading.clone()))
+                .collect();
+            let mut right_neighbors: Vec<(String, String)> = Vec::new();
+            if new_end < end {
+                let rem = conversion.reading.slice(new_end..end).to_owned();
+                if !rem.is_empty() {
+                    right_neighbors.push((rem.clone(), rem));
+                }
+            }
+            for seg in conversion.segments.iter().skip(focus + 1) {
+                if right_neighbors.len() >= 4 {
+                    break;
+                }
+                if seg.end <= new_end {
+                    continue;
+                }
+                if seg.start < new_end {
+                    let rem = conversion.reading.slice(new_end..seg.end).to_owned();
+                    if !rem.is_empty() {
+                        right_neighbors.push((rem.clone(), rem));
+                    }
+                } else {
+                    right_neighbors.push((seg.selected_surface().to_owned(), seg.reading.clone()));
+                }
+            }
+            (
+                focus,
+                start,
+                new_end,
+                total,
+                tail_text,
+                prev_focus_surface,
+                left_neighbors,
+                right_neighbors,
+            )
         };
         let bias = self.current_bias_for(&tail_text);
+        let work_context_enabled = self.features.work_context();
         let Some(conversion) = &mut self.conversion else {
             return;
         };
-        let fixed = self.engine.convert_as_one_with(
+        let left_refs: Vec<(&str, &str)> = left_neighbors
+            .iter()
+            .map(|(s, r)| (s.as_str(), r.as_str()))
+            .collect();
+        let right_refs: Vec<(&str, &str)> = right_neighbors
+            .iter()
+            .map(|(s, r)| (s.as_str(), r.as_str()))
+            .collect();
+        let fixed = self.engine.convert_as_one_with_neighbors(
             &conversion.reading,
             start..new_end,
             prev_focus_surface.as_deref(),
+            &left_refs,
+            &right_refs,
             bias.clone(),
         );
-        let rest_bias = bias.as_ref().map(|b| {
-            if b.lm_left_context().is_some() {
-                let mut prefix = String::new();
-                for seg in &conversion.segments[..focus] {
-                    prefix.push_str(seg.selected_surface());
-                }
-                if let Some(first) = fixed.candidates.first() {
-                    prefix.push_str(&first.surface);
-                }
-                Arc::new(b.with_appended_lm_left_context(&prefix))
-            } else {
-                Arc::clone(b)
+        let rest_bias = if work_context_enabled {
+            let mut prefix = String::new();
+            for seg in &conversion.segments[..focus] {
+                prefix.push_str(seg.selected_surface());
             }
-        });
+            if let Some(first) = fixed.candidates.first() {
+                prefix.push_str(&first.surface);
+            }
+            match &bias {
+                Some(b) => Some(Arc::new(b.with_appended_lm_left_context(&prefix))),
+                None if lm.is_some() => ConversionBias::from_lm_left_context(&prefix).map(Arc::new),
+                None => None,
+            }
+        } else {
+            bias.clone()
+        };
         let rest = self.engine.plan_with(
             &conversion.reading,
             new_end..total,
@@ -1251,6 +1311,26 @@ impl Session {
         }
         response
     }
+}
+
+fn stray_aware_bias_query(
+    reading: &Reading,
+    range: std::ops::Range<usize>,
+) -> std::borrow::Cow<'_, str> {
+    let raw_slice = reading.slice(range.clone());
+    if reading.has_stray_romaji() {
+        let stray_indices = reading.stray_romaji_in(range);
+        if !stray_indices.is_empty() {
+            let clean_query: String = raw_slice
+                .chars()
+                .enumerate()
+                .filter(|(i, _)| !stray_indices.iter().any(|s| s.local_idx == *i))
+                .map(|(_, c)| c)
+                .collect();
+            return std::borrow::Cow::Owned(format!("{raw_slice}\0{clean_query}"));
+        }
+    }
+    std::borrow::Cow::Borrowed(raw_slice)
 }
 
 fn is_compound_morpheme_char(ch: char) -> bool {

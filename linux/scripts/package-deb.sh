@@ -4,7 +4,7 @@
 # Debian/Ubuntu binary package (`target/packages/soh-ibus_<version>_<arch>.deb`).
 #
 # Run `linux/scripts/build.sh` and `linux/scripts/check.sh` on Ubuntu first, then:
-#   linux/scripts/package-deb.sh [--version 0.3.5] [--arch amd64]
+#   linux/scripts/package-deb.sh [--version 0.3.6] [--arch amd64]
 #
 # Use `--stage-only` to stage and validate the package tree, control metadata,
 # icons, and legal files without invoking `dpkg-deb` (works on non-Linux hosts
@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE_SRC="$ROOT/target/linux"
 PKG_DIR="$ROOT/target/packages"
 WORK="$STAGE_SRC/deb-work"
-VERSION="0.3.5"
+VERSION="0.3.6"
 ARCH=""
 STAGE_ONLY=0
 ALLOW_MISSING_BIN=0
@@ -259,6 +259,13 @@ if [ "$1" = "configure" ]; then
   fi
   echo "  ibus write-cache && ibus restart"
   echo "  (or log out and back in)"
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    USER_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
+    if [ -n "$USER_HOME" ] && [ -f "$USER_HOME/.local/share/ibus/component/soh.xml" ]; then
+      echo "soh-ibus: note: detected manual user component $USER_HOME/.local/share/ibus/component/soh.xml"
+      echo "  remove it (and ~/.config/environment.d/60-soh-ibus.conf) so IBus uses /usr/libexec/ibus-engine-soh from this package."
+    fi
+  fi
 fi
 exit 0
 EOF

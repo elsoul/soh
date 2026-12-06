@@ -36,47 +36,25 @@ extern int openblas_get_num_threads(void);
 #endif
 
 #ifndef SOH_VERSION_STR
-#define SOH_VERSION_STR "0.3.5"
+#define SOH_VERSION_STR "0.3.6"
 #endif
 
 static SohSharedRuntime g_shared = {0};
 
-static char *resolve_data_file(const char *env_override, const char *filename) {
-    const char *override = getenv(env_override);
-    if (override != NULL && override[0] != '\0') {
-        return g_strdup(override);
+static void resolve_executable_path(const char *argv0,
+                                    char out_buf[SOH_IBUS_MAX_PATH_BYTES]) {
+    out_buf[0] = '\0';
+    ssize_t n = readlink("/proc/self/exe", out_buf, SOH_IBUS_MAX_PATH_BYTES - 1u);
+    if (n > 0 && (size_t)n < SOH_IBUS_MAX_PATH_BYTES) {
+        out_buf[n] = '\0';
+        return;
     }
-
-    const char *xdg = getenv("XDG_DATA_HOME");
-    if (xdg != NULL && xdg[0] != '\0') {
-        char *p = g_build_filename(xdg, "soh", filename, NULL);
-        if (g_file_test(p, G_FILE_TEST_IS_REGULAR)) {
-            return p;
-        }
-        g_free(p);
-    } else {
-        const char *home = getenv("HOME");
-        if (home != NULL && home[0] != '\0') {
-            char *p = g_build_filename(home, ".local", "share", "soh", filename, NULL);
-            if (g_file_test(p, G_FILE_TEST_IS_REGULAR)) {
-                return p;
-            }
-            g_free(p);
+    if (argv0 != NULL) {
+        const size_t len = strlen(argv0);
+        if (len > 0u && len < SOH_IBUS_MAX_PATH_BYTES) {
+            memcpy(out_buf, argv0, len + 1u);
         }
     }
-
-    char *sys_local = g_build_filename(SOH_DATADIR, filename, NULL);
-    if (g_file_test(sys_local, G_FILE_TEST_IS_REGULAR)) {
-        return sys_local;
-    }
-    g_free(sys_local);
-
-    char *sys_usr = g_build_filename("/usr/share/soh", filename, NULL);
-    if (g_file_test(sys_usr, G_FILE_TEST_IS_REGULAR)) {
-        return sys_usr;
-    }
-    g_free(sys_usr);
-    return NULL;
 }
 
 static char *resolve_learner_path(void) {
@@ -96,32 +74,31 @@ static char *resolve_learner_path(void) {
 }
 
 typedef struct LmLoadArgs {
-    char *path;
+    char paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES];
+    size_t path_count;
     SohSharedRuntime *runtime;
 } LmLoadArgs;
 
 static gpointer lm_loader_thread(gpointer data) {
     LmLoadArgs *args = (LmLoadArgs *)data;
-    if (args->path != NULL) {
+    if (args->path_count > 0u) {
         SohLm *lm = NULL;
-        int32_t st = soh_lm_open(SOH_ABI_VERSION,
-                                 (const uint8_t *)args->path,
-                                 strlen(args->path),
-                                 &lm);
+        size_t chosen_slot = 0u;
+        int32_t st = soh_ibus_open_lm_from_candidates(
+            args->paths, args->path_count, &lm, &chosen_slot);
         if (st == SOH_STATUS_OK && lm != NULL) {
             g_atomic_pointer_set(&args->runtime->lm_atomic, lm);
             if (args->runtime->debug_logging) {
                 SohStr label = {NULL, 0u};
                 if (soh_lm_label(lm, &label) == SOH_STATUS_OK && label.ptr != NULL) {
-                    fprintf(stderr, "soh-ibus: lm loaded (%.*s)\n",
-                            (int)label.len_bytes, (const char *)label.ptr);
+                    fprintf(stderr, "soh-ibus: lm loaded slot=%zu (%.*s)\n",
+                            chosen_slot, (int)label.len_bytes, (const char *)label.ptr);
                 }
             }
         } else if (args->runtime->debug_logging) {
-            fprintf(stderr, "soh-ibus: lm open skipped/failed status=%d\n", st);
+            fprintf(stderr, "soh-ibus: lm unavailable status=%d\n", st);
         }
     }
-    g_free(args->path);
     g_free(args);
     return NULL;
 }
@@ -195,17 +172,23 @@ int main(int argc, char **argv) {
 
     g_shared.debug_logging = debug;
 
-    /* 1. Open system dictionary (fallback to built-in synthetic dictionary). */
-    char *dict_path = resolve_data_file("SOH_DICT_PATH", "system.sohdict");
-    int32_t dict_st = SOH_STATUS_DICTIONARY;
-    if (dict_path != NULL) {
-        dict_st = soh_engine_new_with_dictionary(SOH_ABI_VERSION,
-                                                 (const uint8_t *)dict_path,
-                                                 strlen(dict_path),
-                                                 &g_shared.engine);
-        g_free(dict_path);
-    }
+    /* 1. Open system dictionary across prioritized candidate paths (falling
+     *    back to the minimal built-in synthetic dictionary only if all fail). */
+    char exe_path[SOH_IBUS_MAX_PATH_BYTES];
+    resolve_executable_path((argc > 0) ? argv[0] : NULL, exe_path);
+    const char *xdg_data = getenv("XDG_DATA_HOME");
+    const char *home_dir = getenv("HOME");
+
+    char dict_paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES];
+    const size_t dict_count = soh_ibus_build_data_candidates(
+        getenv("SOH_DICT_PATH"), exe_path, xdg_data, home_dir,
+        SOH_DATADIR, "system.sohdict", dict_paths);
+    size_t dict_slot = 0u;
+    const int32_t dict_st = soh_ibus_open_engine_from_candidates(
+        dict_paths, dict_count, &g_shared.engine, &dict_slot);
     if (dict_st != SOH_STATUS_OK || g_shared.engine == NULL) {
+        fprintf(stderr,
+                "ibus-engine-soh: warning: system.sohdict unavailable; using minimal built-in fallback dictionary\n");
         if (soh_engine_new(SOH_ABI_VERSION, &g_shared.engine) != SOH_STATUS_OK) {
             fprintf(stderr, "ibus-engine-soh: failed to initialize core engine\n");
             return 1;
@@ -215,8 +198,9 @@ int main(int argc, char **argv) {
         SohStr label = {NULL, 0u};
         if (soh_engine_dictionary_label(g_shared.engine, &label) == SOH_STATUS_OK &&
             label.ptr != NULL) {
-            fprintf(stderr, "soh-ibus: engine ready (abi=%u dict=%.*s)\n",
+            fprintf(stderr, "soh-ibus: engine ready (abi=%u slot=%zu dict=%.*s)\n",
                     (unsigned)soh_abi_version(),
+                    dict_slot,
                     (int)label.len_bytes,
                     (const char *)label.ptr);
         }
@@ -228,13 +212,16 @@ int main(int argc, char **argv) {
     g_free(learner_path);
 
     /* 3. Load local small LM off the main thread so startup never blocks typing. */
-    char *lm_path = resolve_data_file("SOH_LM_PATH", "system.sohlm");
+    LmLoadArgs *lm_args = g_new0(LmLoadArgs, 1);
+    lm_args->path_count = soh_ibus_build_data_candidates(
+        getenv("SOH_LM_PATH"), exe_path, xdg_data, home_dir,
+        SOH_DATADIR, "system.sohlm", lm_args->paths);
+    lm_args->runtime = &g_shared;
     GThread *lm_thread = NULL;
-    if (lm_path != NULL) {
-        LmLoadArgs *args = g_new0(LmLoadArgs, 1);
-        args->path = lm_path;
-        args->runtime = &g_shared;
-        lm_thread = g_thread_new("soh-lm-load", lm_loader_thread, args);
+    if (lm_args->path_count > 0u) {
+        lm_thread = g_thread_new("soh-lm-load", lm_loader_thread, lm_args);
+    } else {
+        g_free(lm_args);
     }
 
     soh_ibus_set_shared_runtime(&g_shared);

@@ -1,6 +1,6 @@
 # Third-party data, model weights, and notices
 
-Updated: 2026-12-04.
+Updated: 2026-12-06.
 
 Soh separates licenses across four distinct categories so that source code, dictionary data, language model weights, and optional native math libraries remain independently auditable and replaceable. No third-party source code, dictionary archive, model checkpoint, or external benchmark dataset is committed to this repository.
 
@@ -10,10 +10,10 @@ Soh separates licenses across four distinct categories so that source code, dict
 
 | Layer | Artifact | License | Source / Pin |
 | --- | --- | --- | --- |
-| **1. Source code** | Rust core (`soh-core`, `soh-dict`, `soh-lm`, `soh-ffi`), C ABI header, macOS Swift/IMKit host, Linux C11/IBus host, evaluation harnesses | **Apache-2.0** | `LICENSE` & `NOTICE` (Copyright 2026 ELSOUL LABO B.V.) |
+| **1. Source code** | Rust core (`soh-core`, `soh-dict`, `soh-lm`, `soh-ffi`), C ABI header, macOS Swift/IMKit host, Linux C11/IBus host, Windows C++17/TSF host (`soh_tsf.dll`, `soh-server.exe`), Apache-2.0 supplementary lexicon (`data/dictionary/supplement.tsv`, 159 entries), evaluation harnesses | **Apache-2.0** | `LICENSE` & `NOTICE` (Copyright 2026 ELSOUL LABO B.V.) |
 | **2. System dictionary data** | Compiled `system.sohdict` (from Mozc OSS dictionary data & segmentation rules; **data only**, Mozc C++ engine is not used) | **BSD-3-Clause** + IPAdic (NAIST / ICOT) + Okinawa (Public Domain) + Unicode CLDR (Unicode License v3) | [`scripts/dictionary/manifest.tsv`](scripts/dictionary/manifest.tsv) (`google/mozc@add20269`) |
 | **3. Local LM weights** | Quantized `system.sohlm`: default **`Soh-LM v2`** (`100.7M` params, Q8\_0, `102.4 MB`, `.sohlm` v2 Llama, 49,152 Japanese-pruned vocab, initialized from `llm-jp/llm-jp-3-150m` and distilled from Apache-2.0 8B teachers over permissive Japanese corpora); optional compact **`Soh-LM v1`** (`37.4M`, `39.2 MB`, `--v1`) or legacy `v0.1.0-rinna` baseline (`--baseline-rinna`) | **100% Apache-2.0** (`Soh-LM v2` weights + `llm-jp/llm-jp-3-150m` base & tokenizer; ODC-By-1.0 / Apache-2.0 / CC-BY-4.0 / CC-BY-2.5 distillation corpora); `Soh-LM v1` uses Apache-2.0 + **MIT** (`rinna/japanese-gpt2-xsmall`) | [`scripts/lm/manifest.tsv`](scripts/lm/manifest.tsv) (`soh-lm-v2`) / [`scripts/lm/manifest-soh-lm-v1.tsv`](scripts/lm/manifest-soh-lm-v1.tsv) (`soh-lm-v1`) / [`scripts/lm/manifest-rinna-v0.1.0.tsv`](scripts/lm/manifest-rinna-v0.1.0.tsv) (`8e91527b`) |
-| **4. Optional Linux BLAS** | Zero-dependency L1-tiled `3×4` AVX2+FMA Q8 GEMM is the Linux x86\_64 default; optional dynamic linkage to `libopenblas` when explicitly compiled with `--cblas` (`--features cblas`) | **BSD-3-Clause** (only when `--cblas` is enabled) | OS package (`libopenblas-dev` / `libopenblas0`) |
+| **4. Optional Linux BLAS** | Zero-dependency multi-threaded L1-tiled `3×4` AVX2+FMA Q8 GEMM (`LmPool`) is the x86\_64 default on Linux and Windows; optional dynamic linkage to `libopenblas` on Linux when explicitly compiled with `--cblas` (`--features cblas`) | **BSD-3-Clause** (only when `--cblas` is enabled) | OS package (`libopenblas-dev` / `libopenblas0`) |
 
 ---
 
@@ -25,8 +25,8 @@ Soh separates licenses across four distinct categories so that source code, dict
 | Upstream | https://github.com/google/mozc at the revision pinned in [`scripts/dictionary/manifest.tsv`](scripts/dictionary/manifest.tsv) (with exact file sizes and SHA-256 hashes). |
 | How it is obtained | `scripts/fetch-dictionary.sh` downloads the listed files into `downloads/` (gitignored) and verifies hashes. `scripts/build-dictionary.sh` compiles `target/dict/system.sohdict`. |
 | License terms, as read from upstream files | Google's portion (including `src/data/emoji/`): BSD-3-Clause. The vocabulary derives from IPAdic (NAIST / ICOT notice must accompany copies, modified or not). The Okinawa dictionary is declared public domain. Emoji readings in `emoji_data.tsv` incorporate Unicode CLDR readings (Unicode License v3). No share-alike or source-disclosure condition was found. |
-| Notices shipped with binaries | Upstream `LICENSE` and `src/data/dictionary_oss/README.txt`, copied unchanged by `scripts/build-dictionary.sh` into `target/dict/notices/` and bundled into macOS (`Soh.app`) and Linux (`ibus-engine-soh`) distributions. |
-| Changes made by Soh | Format conversion to `.sohdict` v2; duplicate entries merged; boundary penalties folded into the connection matrix; counter-segmentation rule added; U+FF5E readings normalized to U+301C; high-cost kana emoji entries appended; static `PairRanker` section (+686 KB) and 2.6 KB System A POS-class table appended. |
+| Notices shipped with binaries | Upstream `LICENSE` and `src/data/dictionary_oss/README.txt`, copied unchanged by `scripts/build-dictionary.sh` into `target/dict/notices/` and bundled into macOS (`Soh.app`), Linux (`ibus-engine-soh`), and Windows (`Soh-*-x64-setup.exe`) distributions. |
+| Changes made by Soh | Format conversion to `.sohdict` v2 (`rules 8`); duplicate entries merged; boundary penalties folded into the connection matrix; counter-segmentation and adnominal-to-prefix rules added; U+FF5E readings normalized to U+301C; fullwidth `？`/`！` POS mirrors and 159-entry Apache-2.0 `supplement.tsv` merged; high-cost kana emoji entries appended; static `PairRanker` section (+688 KB, 21,456 pairs) and 2.6 KB System A POS-class table appended. |
 | Naming | Mozc is not commercial Google Japanese Input and is not an officially supported Google product. Do not describe Soh as based on or endorsed by Google or Mozc. |
 
 A build without fetched data still operates using Soh's small synthetic built-in dictionary (`crates/soh-core/data/builtin/`), which contains zero third-party entries.
@@ -43,7 +43,7 @@ A build without fetched data still operates using Soh's small synthetic built-in
 | Base initialization | `llm-jp/llm-jp-3-150m` (**Apache License 2.0**, LLM-jp / NII; verbatim `notices/llm-jp-3-Apache-2.0-LICENSE` retained in all distributions). Upstream documents Japanese Wikipedia among pretraining corpora; Soh reports both external benchmarks and non-Wikipedia blind holdouts. |
 | Offline distillation teachers | `llm-jp/llm-jp-4-8b-base` (**Apache-2.0**) and `tokyotech-llm/Qwen3-Swallow-8B-CPT-v0.2` (**Apache-2.0**), combined via `centered_logprob (0.5, 0.5)` ensemble over 80,000 train / 8,000 val reading-constrained shortlists. |
 | Distillation corpora | 100% permissive sources (`108,902` deduplicated docs, zero CC-BY-SA / NC / Wikipedia / eval-set overlap): FineWeb-2 Japanese & FineWeb-2 Edu Japanese (**ODC-By-1.0**), synthetic colloquial & homophone corpus generated with `tokyotech-llm/Qwen3-Swallow-8B-RL-v0.2` (**Apache-2.0**), e-Gov Laws JP (**CC-BY-4.0**), and Wikinews JP (**CC-BY-2.5**). |
-| Notices shipped with binaries | Both `notices/llm-jp-3-Apache-2.0-LICENSE` (Apache-2.0) and `notices/soh-lm-v2-NOTICE.txt` (Soh-LM v2 provenance & attribution) are staged in `target/lm/notices/` and bundled into macOS (`Soh.app` / `SohDev.app`) and Linux (`ibus-engine-soh`) distributions. |
+| Notices shipped with binaries | Both `notices/llm-jp-3-Apache-2.0-LICENSE` (Apache-2.0) and `notices/soh-lm-v2-NOTICE.txt` (Soh-LM v2 provenance & attribution) are staged in `target/lm/notices/` and bundled into macOS (`Soh.app` / `SohDev.app`), Linux (`ibus-engine-soh`), and Windows (`Soh-*-x64-setup.exe`) distributions. |
 
 ### 2b. Compact `v0.1.0` model (`Soh-LM v1`, `soh-lm-v1-phase-b-s1b-ens+2b15850df006`, `--v1`)
 

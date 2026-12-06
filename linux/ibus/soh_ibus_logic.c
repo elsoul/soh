@@ -7,6 +7,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 static uint32_t map_modifiers(uint32_t state) {
     uint32_t mods = 0u;
@@ -506,4 +507,208 @@ int soh_ibus_default_blas_threads(long ncpu) {
         threads = 6L;
     }
     return (int)threads;
+}
+
+static size_t strip_trailing_slashes_len(const char *s) {
+    size_t len = strlen(s);
+    while (len > 1u && s[len - 1u] == '/') {
+        len -= 1u;
+    }
+    return len;
+}
+
+static void push_unique_path(
+    char out_paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES],
+    size_t *inout_count,
+    const char *full_path) {
+    if (full_path == NULL || full_path[0] == '\0' ||
+        *inout_count >= SOH_IBUS_MAX_DATA_CANDIDATES) {
+        return;
+    }
+    const size_t len = strlen(full_path);
+    if (len >= SOH_IBUS_MAX_PATH_BYTES) {
+        return;
+    }
+    for (size_t i = 0u; i < *inout_count; ++i) {
+        if (strcmp(out_paths[i], full_path) == 0) {
+            return;
+        }
+    }
+    memcpy(out_paths[*inout_count], full_path, len + 1u);
+    *inout_count += 1u;
+}
+
+static void push_joined_dir_file(
+    char out_paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES],
+    size_t *inout_count,
+    const char *dir,
+    size_t dir_len,
+    const char *sub,
+    const char *filename) {
+    if (dir == NULL || dir_len == 0u || filename == NULL || filename[0] == '\0') {
+        return;
+    }
+    while (dir_len > 1u && dir[dir_len - 1u] == '/') {
+        dir_len -= 1u;
+    }
+    const size_t sub_len = (sub != NULL) ? strlen(sub) : 0u;
+    const size_t file_len = strlen(filename);
+    const bool dir_is_root = (dir_len == 1u && dir[0] == '/');
+    const size_t slash1 = dir_is_root ? 0u : 1u;
+    const size_t slash2 = (sub_len > 0u) ? 1u : 0u;
+    const size_t total = dir_len + slash1 + sub_len + slash2 + file_len;
+    if (total >= SOH_IBUS_MAX_PATH_BYTES) {
+        return;
+    }
+    char buf[SOH_IBUS_MAX_PATH_BYTES];
+    size_t pos = 0u;
+    memcpy(buf + pos, dir, dir_len);
+    pos += dir_len;
+    if (slash1 != 0u) {
+        buf[pos++] = '/';
+    }
+    if (sub_len > 0u) {
+        memcpy(buf + pos, sub, sub_len);
+        pos += sub_len;
+        buf[pos++] = '/';
+    }
+    memcpy(buf + pos, filename, file_len);
+    pos += file_len;
+    buf[pos] = '\0';
+    push_unique_path(out_paths, inout_count, buf);
+}
+
+size_t soh_ibus_build_data_candidates(
+    const char *env_override,
+    const char *exe_path,
+    const char *xdg_data_home,
+    const char *home_dir,
+    const char *default_datadir,
+    const char *filename,
+    char out_paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES]) {
+    if (out_paths == NULL || filename == NULL || filename[0] == '\0') {
+        return 0u;
+    }
+    size_t count = 0u;
+
+    /* 1. Explicit environment variable override ($SOH_DICT_PATH / $SOH_LM_PATH). */
+    if (env_override != NULL && env_override[0] != '\0') {
+        push_unique_path(out_paths, &count, env_override);
+    }
+
+    /* 2. Sibling <prefix>/share/soh/<filename> when running from <prefix>/libexec/<bin>. */
+    if (exe_path != NULL && exe_path[0] != '\0') {
+        const char *last_slash = strrchr(exe_path, '/');
+        if (last_slash != NULL && last_slash > exe_path) {
+            const size_t dir_len = (size_t)(last_slash - exe_path);
+            const char suffix[] = "/libexec";
+            const size_t suffix_len = sizeof(suffix) - 1u;
+            if (dir_len > suffix_len &&
+                memcmp(exe_path + (dir_len - suffix_len), suffix, suffix_len) == 0) {
+                const size_t prefix_len = dir_len - suffix_len;
+                push_joined_dir_file(out_paths, &count, exe_path, prefix_len,
+                                     "share/soh", filename);
+            }
+        }
+    }
+
+    /* 3. Per-user XDG data directory ($XDG_DATA_HOME/soh or ~/.local/share/soh). */
+    if (xdg_data_home != NULL && xdg_data_home[0] != '\0') {
+        push_joined_dir_file(out_paths, &count, xdg_data_home,
+                             strip_trailing_slashes_len(xdg_data_home),
+                             "soh", filename);
+    } else if (home_dir != NULL && home_dir[0] != '\0') {
+        push_joined_dir_file(out_paths, &count, home_dir,
+                             strip_trailing_slashes_len(home_dir),
+                             ".local/share/soh", filename);
+    }
+
+    /* 4. Compiled default data directory (e.g. /usr/local/share/soh). */
+    if (default_datadir != NULL && default_datadir[0] != '\0') {
+        push_joined_dir_file(out_paths, &count, default_datadir,
+                             strip_trailing_slashes_len(default_datadir),
+                             NULL, filename);
+    }
+
+    /* 5. System package directory (/usr/share/soh). */
+    push_joined_dir_file(out_paths, &count, "/usr/share/soh",
+                         strlen("/usr/share/soh"), NULL, filename);
+
+    return count;
+}
+
+int32_t soh_ibus_open_engine_from_candidates(
+    const char paths[][SOH_IBUS_MAX_PATH_BYTES],
+    size_t count,
+    SohEngine **out_engine,
+    size_t *out_chosen_index) {
+    if (out_engine == NULL) {
+        return SOH_STATUS_INVALID_ARGUMENT;
+    }
+    *out_engine = NULL;
+    if (out_chosen_index != NULL) {
+        *out_chosen_index = 0u;
+    }
+    if (paths == NULL || count == 0u) {
+        return SOH_STATUS_DICTIONARY;
+    }
+    int32_t last_st = SOH_STATUS_DICTIONARY;
+    for (size_t i = 0u; i < count; ++i) {
+        if (paths[i][0] == '\0') {
+            continue;
+        }
+        SohEngine *eng = NULL;
+        const int32_t st = soh_engine_new_with_dictionary(
+            SOH_ABI_VERSION,
+            (const uint8_t *)paths[i],
+            strlen(paths[i]),
+            &eng);
+        if (st == SOH_STATUS_OK && eng != NULL) {
+            *out_engine = eng;
+            if (out_chosen_index != NULL) {
+                *out_chosen_index = i;
+            }
+            return SOH_STATUS_OK;
+        }
+        last_st = st;
+    }
+    return last_st;
+}
+
+int32_t soh_ibus_open_lm_from_candidates(
+    const char paths[][SOH_IBUS_MAX_PATH_BYTES],
+    size_t count,
+    SohLm **out_lm,
+    size_t *out_chosen_index) {
+    if (out_lm == NULL) {
+        return SOH_STATUS_INVALID_ARGUMENT;
+    }
+    *out_lm = NULL;
+    if (out_chosen_index != NULL) {
+        *out_chosen_index = 0u;
+    }
+    if (paths == NULL || count == 0u) {
+        return SOH_STATUS_MODEL;
+    }
+    int32_t last_st = SOH_STATUS_MODEL;
+    for (size_t i = 0u; i < count; ++i) {
+        if (paths[i][0] == '\0') {
+            continue;
+        }
+        SohLm *lm = NULL;
+        const int32_t st = soh_lm_open(
+            SOH_ABI_VERSION,
+            (const uint8_t *)paths[i],
+            strlen(paths[i]),
+            &lm);
+        if (st == SOH_STATUS_OK && lm != NULL) {
+            *out_lm = lm;
+            if (out_chosen_index != NULL) {
+                *out_chosen_index = i;
+            }
+            return SOH_STATUS_OK;
+        }
+        last_st = st;
+    }
+    return last_st;
 }

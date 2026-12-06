@@ -1,0 +1,2650 @@
+use super::*;
+
+struct Fixed(Vec<(&'static str, CandidateSource, i64)>);
+
+impl CandidateGenerator for Fixed {
+    fn generate(
+        &self,
+        _dictionary: &Dictionary,
+        _request: &SegmentRequest<'_>,
+        out: &mut Vec<Candidate>,
+    ) {
+        for &(surface, source, cost) in &self.0 {
+            out.push(Candidate {
+                cost,
+                ..Candidate::form(surface.to_owned(), source)
+            });
+        }
+    }
+}
+
+struct FixedOrder(Vec<usize>);
+
+impl Ranker for FixedOrder {
+    fn rank(&self, _request: &SegmentRequest<'_>, _candidates: &[Candidate]) -> Vec<usize> {
+        self.0.clone()
+    }
+}
+
+const REQUEST: SegmentRequest<'static> = SegmentRequest {
+    reading: "よみ",
+    spelling: "yomi",
+    left_context: None,
+    right_context: None,
+    with_words: false,
+    sentence: None,
+};
+
+fn engine(generators: Vec<Box<dyn CandidateGenerator>>, ranker: Box<dyn Ranker>) -> Engine {
+    Engine::with_parts(Dictionary::builtin(), generators, ranker)
+}
+
+fn summary(listed: &[ListedCandidate]) -> Vec<(u64, &str)> {
+    listed.iter().map(|c| (c.id, c.surface.as_str())).collect()
+}
+
+fn displayed(engine: &Engine, reading: &str) -> String {
+    let reading = Reading::untyped(reading);
+    let segments = engine.convert(&reading, 0..reading.len());
+    let texts: Vec<&str> = segments
+        .iter()
+        .map(|segment| segment.candidates[0].surface.as_str())
+        .collect();
+    texts.join("|")
+}
+
+#[test]
+fn engine_is_shareable_between_threads() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Engine>();
+}
+
+#[test]
+fn duplicates_are_merged_keeping_the_lowest_cost_and_its_source() {
+    let engine = engine(
+        vec![
+            Box::new(Fixed(vec![
+                ("甲", CandidateSource::Composed, 300),
+                ("乙", CandidateSource::BaseVocabulary, 200),
+            ])),
+            Box::new(Fixed(vec![
+                ("甲", CandidateSource::BaseVocabulary, 100),
+                ("乙", CandidateSource::KanaFallback, 900),
+                ("", CandidateSource::KanaFallback, 0),
+            ])),
+        ],
+        Box::new(DictionaryFirstRanker),
+    );
+    let listed = engine.candidates(&REQUEST);
+    assert_eq!(summary(&listed), [(1, "甲"), (2, "乙")]);
+    assert_eq!(listed[0].source, CandidateSource::BaseVocabulary);
+    assert_eq!(listed[0].cost, 100);
+    assert_eq!(listed[1].source, CandidateSource::BaseVocabulary);
+    assert_eq!(listed[1].cost, 200);
+}
+
+#[test]
+fn ids_follow_generation_order_not_display_order() {
+    let engine = engine(
+        vec![Box::new(Fixed(vec![
+            ("高", CandidateSource::BaseVocabulary, 3),
+            ("低", CandidateSource::BaseVocabulary, 1),
+            ("中", CandidateSource::BaseVocabulary, 2),
+        ]))],
+        Box::new(DictionaryFirstRanker),
+    );
+    assert_eq!(
+        summary(&engine.candidates(&REQUEST)),
+        [(2, "低"), (3, "中"), (1, "高")]
+    );
+}
+
+#[test]
+fn the_list_is_never_empty() {
+    let engine = engine(Vec::new(), Box::new(DictionaryFirstRanker));
+    let listed = engine.candidates(&REQUEST);
+    assert_eq!(summary(&listed), [(1, "よみ")]);
+    assert_eq!(listed[0].source, CandidateSource::KanaFallback);
+}
+
+#[test]
+fn a_ranker_cannot_add_drop_or_repeat_candidates() {
+    let generators = || -> Vec<Box<dyn CandidateGenerator>> {
+        vec![Box::new(Fixed(vec![
+            ("一", CandidateSource::BaseVocabulary, 0),
+            ("二", CandidateSource::BaseVocabulary, 0),
+            ("三", CandidateSource::BaseVocabulary, 0),
+        ]))]
+    };
+    // A valid permutation is applied.
+    let valid = engine(generators(), Box::new(FixedOrder(vec![2, 0, 1])));
+    assert_eq!(
+        summary(&valid.candidates(&REQUEST)),
+        [(3, "三"), (1, "一"), (2, "二")]
+    );
+    // Anything else falls back to generation order.
+    for bad in [
+        vec![],
+        vec![0, 1],
+        vec![0, 0, 1],
+        vec![0, 1, 3],
+        vec![0, 1, 2, 2],
+    ] {
+        let invalid = engine(generators(), Box::new(FixedOrder(bad)));
+        assert_eq!(
+            summary(&invalid.candidates(&REQUEST)),
+            [(1, "一"), (2, "二"), (3, "三")]
+        );
+    }
+}
+
+#[test]
+fn segments_cover_the_reading_without_gaps() {
+    let engine = Engine::new();
+    for text in [
+        "きょうはいしゃにいく",
+        "へにょ",
+        "3にん",
+        "Mac",
+        "。",
+        "へにょがあるMac123。きょう",
+    ] {
+        let reading = Reading::untyped(text);
+        let segments = engine.convert(&reading, 0..reading.len());
+        assert!(!segments.is_empty());
+        let mut next = 0;
+        for segment in &segments {
+            assert_eq!(segment.range.start, next, "{text}");
+            assert!(segment.range.end > segment.range.start);
+            assert!(!segment.candidates.is_empty());
+            next = segment.range.end;
+        }
+        assert_eq!(next, reading.len(), "{text}");
+    }
+    let empty = Reading::untyped("");
+    assert!(engine.convert(&empty, 0..0).is_empty());
+}
+
+#[test]
+fn a_plan_names_the_segments_and_what_they_show_without_listing_candidates() {
+    let engine = Engine::new();
+    let reading = Reading::untyped("きょうはいしゃにいく");
+    let plan = engine.plan(&reading, 0..reading.len());
+    let planned: Vec<(Range<usize>, &str)> = plan
+        .segments
+        .iter()
+        .map(|segment| (segment.range.clone(), segment.shown.as_str()))
+        .collect();
+    assert_eq!(
+        planned,
+        [(0..4, "今日は"), (4..8, "医者に"), (8..10, "行く")]
+    );
+    // Each list starts with what the plan shows, and listing is the
+    // same as converting at once.
+    let at_once = engine.convert(&reading, 0..reading.len());
+    for (index, segment) in plan.segments.iter().enumerate() {
+        let listed = engine.list(&reading, &plan, index).unwrap();
+        assert_eq!(listed.candidates[0].surface, segment.shown);
+        assert_eq!(listed, at_once[index]);
+        assert_eq!(engine.list(&reading, &plan, index).unwrap(), listed);
+    }
+    assert!(engine.list(&reading, &plan, 3).is_none());
+
+    // A part of the reading: ranges are positions in the whole reading.
+    let plan = engine.plan(&reading, 4..10);
+    let ranges: Vec<Range<usize>> = plan.segments.iter().map(|s| s.range.clone()).collect();
+    assert_eq!(ranges, [4..8, 8..10]);
+    assert!(engine.plan(&reading, 3..3).segments.is_empty());
+
+    // Too long to search: one segment that shows the reading.
+    let text = "か".repeat(MAX_READING_CHARS + 1);
+    let long = Reading::untyped(&text);
+    let plan = engine.plan(&long, 0..long.len());
+    assert_eq!(plan.segments.len(), 1);
+    assert_eq!(plan.segments[0].shown, text);
+    assert_eq!(engine.list(&long, &plan, 0).unwrap().candidates.len(), 2);
+}
+
+#[test]
+fn the_same_reading_gives_the_same_segments_and_lists() {
+    let engine = Engine::new();
+    let reading = Reading::untyped("わたしのなまえはなかのです");
+    let first = engine.convert(&reading, 0..reading.len());
+    for _ in 0..3 {
+        assert_eq!(engine.convert(&reading, 0..reading.len()), first);
+    }
+    // A second engine too: nothing depends on the instance.
+    assert_eq!(Engine::new().convert(&reading, 0..reading.len()), first);
+}
+
+#[test]
+fn a_reading_over_the_limit_is_one_segment_with_the_reading_and_its_katakana() {
+    let engine = Engine::new();
+    let text = "か".repeat(MAX_READING_CHARS + 1);
+    let reading = Reading::untyped(&text);
+    let segments = engine.convert(&reading, 0..reading.len());
+    assert_eq!(segments.len(), 1);
+    assert_eq!(
+        summary(&segments[0].candidates),
+        [(1, text.as_str()), (2, to_katakana(&text).as_str())]
+    );
+    let latin = Reading::untyped(&"A".repeat(MAX_READING_CHARS + 1));
+    let segments = engine.convert(&latin, 0..latin.len());
+    assert_eq!(segments[0].candidates.len(), 1);
+    // At the limit the reading is still searched.
+    let at_limit = Reading::untyped(&"か".repeat(MAX_READING_CHARS));
+    let segments = engine.convert(&at_limit, 0..at_limit.len());
+    assert!(segments.iter().all(|s| s.range.len() <= MAX_READING_CHARS));
+    assert!(segments[0].candidates.len() > 2);
+}
+
+#[test]
+fn a_fixed_range_is_one_segment_whatever_the_boundary_rules_say() {
+    let engine = Engine::new();
+    let reading = Reading::untyped("きょうはいしゃにいく");
+    let one = engine.convert_as_one(&reading, 0..8);
+    assert_eq!(one.range, 0..8);
+    assert_eq!(one.candidates[0].surface, "今日は医者に");
+    assert_eq!(
+        displayed(&engine, "きょうはいしゃにいく"),
+        "今日は|医者に|行く"
+    );
+}
+
+#[test]
+fn readings_are_derived_from_committed_text() {
+    let engine = Engine::new();
+    assert_eq!(
+        engine.reading_of("今日は医者に行く").as_deref(),
+        Some("きょうはいしゃにいく")
+    );
+    assert_eq!(engine.reading_of("ポスター").as_deref(), Some("ぽすたー"));
+    assert_eq!(
+        engine.reading_of("3人でMac。").as_deref(),
+        Some("3にんでMac。")
+    );
+    assert_eq!(engine.reading_of("𠮷野家").as_deref(), Some("よしのや"));
+    // A character no entry has, and nothing at all.
+    assert_eq!(engine.reading_of("鬱"), None);
+    assert_eq!(engine.reading_of(""), None);
+}
+
+#[test]
+fn the_builtin_engine_never_emits_the_reserved_ephemeral_source() {
+    let engine = Engine::new();
+    for text in [
+        "にほんご",
+        "かんじ",
+        "こうするひつようがある",
+        "すし",
+        "へにょ",
+        "123",
+    ] {
+        let reading = Reading::untyped(text);
+        for segment in engine.convert(&reading, 0..reading.len()) {
+            assert!(segment
+                .candidates
+                .iter()
+                .all(|c| c.source != CandidateSource::EphemeralVocabulary));
+        }
+    }
+}
+
+#[test]
+fn non_kana_segments_keep_reading_and_widths_without_half_width_katakana_symbols() {
+    let engine = Engine::new();
+    for (reading, spelling, expected_present) in [
+        (".", ".", vec![".", "．"]),
+        ("。", ".", vec!["。", "．", "."]),
+        ("-", "-", vec!["-", "－"]),
+        ("ー", "-", vec!["ー", "－", "-"]),
+        ("123", "123", vec!["123", "１２３"]),
+        ("Mac", "Mac", vec!["Mac", "Ｍａｃ"]),
+        ("\u{301C}", "~", vec!["\u{301C}", "\u{FF5E}", "~"]),
+        ("§", "§", vec!["§"]),
+    ] {
+        let listed = engine.candidates(&SegmentRequest::new(reading, spelling));
+        let surfs: Vec<&str> = listed.iter().map(|c| c.surface.as_str()).collect();
+        for wanted in expected_present {
+            assert!(
+                surfs.contains(&wanted),
+                "{reading}/{spelling}: missing {wanted} in {surfs:?}"
+            );
+        }
+        assert!(
+            !surfs.iter().any(|s| s.contains('｡') || s.contains('ｰ')),
+            "{reading}/{spelling}: unexpected half-width katakana symbol in {surfs:?}"
+        );
+    }
+}
+
+#[test]
+fn ephemeral_promotion_compares_effective_costs_consistently_in_plan_and_one_segment() {
+    use crate::context::{AdaptationTable, SessionFeatures, WorkContext};
+
+    let engine = Engine::new();
+    let reading = Reading::untyped("かんじ");
+    let multi = Reading::untyped("きょうはかんじ");
+
+    // Context has BOTH base word 漢字 (cheaper) and OOV ephemeral カンジ:
+    // plan_with (Space) and convert_as_one_with (Ctrl+J) must agree on 漢字 #1,
+    // both for a single segment and inside a multi-segment sentence.
+    let both_ctx = WorkContext::extract(engine.dictionary().view(), 1, "カンジと漢字");
+    let both_bias = ConversionBias::from_session(
+        SessionFeatures::WORK_CONTEXT,
+        &both_ctx,
+        "",
+        &AdaptationTable::default(),
+        None,
+        "きょうはかんじ",
+    )
+    .map(Arc::new);
+
+    let plan = engine.plan_with(&reading, 0..reading.len(), both_bias.clone(), None);
+    let listed = engine.list(&reading, &plan, 0).unwrap();
+    let one = engine.convert_as_one_with(&reading, 0..reading.len(), None, both_bias.clone());
+    assert_eq!(plan.segments[0].shown, "漢字");
+    assert_eq!(listed.candidates[0].surface, "漢字");
+    assert_eq!(one.candidates[0].surface, "漢字");
+    assert!(listed
+        .candidates
+        .iter()
+        .any(|c| c.surface == "カンジ" && c.source == CandidateSource::EphemeralVocabulary));
+
+    // Multi-segment case exercises the per-segment loop directly.
+    let multi_plan = engine.plan_with(&multi, 0..multi.len(), both_bias, None);
+    assert_eq!(multi_plan.segments.len(), 2);
+    assert_eq!(multi_plan.segments[1].shown, "漢字");
+    let seg1_list = engine.list(&multi, &multi_plan, 1).unwrap();
+    assert_eq!(seg1_list.candidates[0].surface, "漢字");
+
+    // Context has ONLY OOV ephemeral カンジ (without 漢字):
+    // both plan_with and convert_as_one_with promote カンジ cleanly to #1.
+    let eph_only_ctx = WorkContext::extract(engine.dictionary().view(), 1, "カンジ");
+    let eph_only_bias = ConversionBias::from_session(
+        SessionFeatures::WORK_CONTEXT,
+        &eph_only_ctx,
+        "",
+        &AdaptationTable::default(),
+        None,
+        "きょうはかんじ",
+    )
+    .map(Arc::new);
+
+    let plan = engine.plan_with(&reading, 0..reading.len(), eph_only_bias.clone(), None);
+    let listed = engine.list(&reading, &plan, 0).unwrap();
+    let one = engine.convert_as_one_with(&reading, 0..reading.len(), None, eph_only_bias.clone());
+    assert_eq!(plan.segments[0].shown, "カンジ");
+    assert_eq!(listed.candidates[0].surface, "カンジ");
+    assert_eq!(
+        listed.candidates[0].source,
+        CandidateSource::EphemeralVocabulary
+    );
+    assert_eq!(one.candidates[0].surface, "カンジ");
+    assert_eq!(
+        one.candidates[0].source,
+        CandidateSource::EphemeralVocabulary
+    );
+
+    let multi_plan = engine.plan_with(&multi, 0..multi.len(), eph_only_bias, None);
+    assert_eq!(multi_plan.segments.len(), 2);
+    assert_eq!(multi_plan.segments[1].shown, "カンジ");
+    let seg1_list = engine.list(&multi, &multi_plan, 1).unwrap();
+    assert_eq!(seg1_list.candidates[0].surface, "カンジ");
+    assert_eq!(
+        seg1_list.candidates[0].source,
+        CandidateSource::EphemeralVocabulary
+    );
+}
+
+#[test]
+fn lm_reranker_promotes_preferred_path_falls_back_on_error_and_floors_unscored_paths() {
+    struct MockLm {
+        mode: MockMode,
+    }
+    enum MockMode {
+        Prefer(&'static str, f32),
+        Timeout,
+        BadLen,
+        NonFinite,
+    }
+    impl SentenceReranker for MockLm {
+        fn score_candidates(&self, surfaces: &[&str], budget_ms: u32) -> Option<Vec<f32>> {
+            assert_eq!(budget_ms, LM_RERANK_BUDGET_MS);
+            assert!(surfaces.len() <= LM_RERANK_TOP_K);
+            match self.mode {
+                MockMode::Prefer(target, boost) => Some(
+                    surfaces
+                        .iter()
+                        .map(|&s| if s == target { boost } else { -20.0 })
+                        .collect(),
+                ),
+                MockMode::Timeout => None,
+                MockMode::BadLen => Some(vec![0.0]),
+                MockMode::NonFinite => Some(vec![f32::NAN; surfaces.len()]),
+            }
+        }
+
+        fn label(&self) -> &str {
+            "mock-lm"
+        }
+    }
+
+    let engine = Engine::new();
+    let reading = Reading::untyped("ぽすたーをする");
+    // Baseline chooses ポスターをする.
+    assert_eq!(displayed(&engine, "ぽすたーをする"), "ポスターを|する");
+
+    // Mock LM strongly prefers ポスターを刷る -> promoted to top1!
+    let prefer = MockLm {
+        mode: MockMode::Prefer("ポスターを刷る", 50.0),
+    };
+    let segs = engine.convert_with_lm(&reading, 0..reading.len(), Some(&prefer));
+    let shown: Vec<&str> = segs
+        .iter()
+        .map(|s| s.candidates[0].surface.as_str())
+        .collect();
+    assert_eq!(shown, ["ポスターを", "刷る"]);
+
+    // Timeout / wrong length / NaN fall back cleanly to baseline.
+    for mode in [MockMode::Timeout, MockMode::BadLen, MockMode::NonFinite] {
+        let lm = MockLm { mode };
+        let segs = engine.convert_with_lm(&reading, 0..reading.len(), Some(&lm));
+        let shown: Vec<&str> = segs
+            .iter()
+            .map(|s| s.candidates[0].surface.as_str())
+            .collect();
+        assert_eq!(shown, ["ポスターを", "する"]);
+    }
+
+    // Direct check of unscored-path floor: 10 paths where top-8 get LM
+    // penalties and paths 8..10 are unscored. Unscored paths must stay
+    // strictly worse than best_topk.
+    let make_path = |cost: i64, name: &str| SentencePath {
+        cost,
+        words: vec![crate::candidate::Word {
+            reading: name.to_owned(),
+            surface: name.to_owned(),
+            left: 0,
+            right: 0,
+            cost: cost as i32,
+            from_dictionary: true,
+        }],
+        segments: std::iter::once(0..1).collect(),
+    };
+    let paths: Vec<SentencePath> = (0..10)
+        .map(|i| make_path(1000 + i as i64 * 10, &format!("p{i}")))
+        .collect();
+    let mut costs: Vec<i64> = paths.iter().map(|p| p.cost).collect();
+    // Make p7 score highest (0.0) while p0..p6 score -50.0 (penalty 10000).
+    // Best top-K becomes p7 = 1070 + 0 = 1070.
+    // Without flooring, unscored p8 (1080) would beat p0..p6, and if p7
+    // had cost 1090 while p8 had 1085 (Wait: p8 >= p7 initially, but if
+    // p7 also gets a non-zero penalty because p0 had higher LM score but
+    // higher base cost, e.g. p0=1000 score=-2.0 -> 1400, p7=1070 score=0 ->
+    // 1070, or p0=1000 score=-10 -> 3000 and p7=1070 score=-9 -> 2870? No,
+    // max is -9 so p7 penalty is 0; try p0=1000 score=-10 (pen 2000 -> 3000),
+    // p7=1070 score=-5 (pen 1000 -> 2070) vs max=0 at p6=1060? No max=0 gives
+    // p6 cost 1060 <= 1080. What if p7=1070 has score=0 and p0..p6 have -5,
+    // OR what if p6 has base=1060, p7 has base=1070, p8 has base=1075, and
+    // p7 has score=0 (cost 1070)? Wait: when can unscored p8 beat best_topk?
+    // When best_topk > base[8]! Example: p0..p7 have base 1000..1070, p8 has
+    // base 1080; p7 (1070) gets score=0 -> 1070, still < 1080! Wait: what if
+    // p7 has base 1070, score -1 (penalty 200 -> 1270), and p0 has base 1000,
+    // score -2 (penalty 400 -> 1400), and max is at p6 (base 1060, score 0 -> 1060)?
+    // Wait: max_score always has penalty 0! So best_topk <= base[argmax] <= base[unscored]!
+    // Actually if base[argmax] == base[unscored] (tie at boundary), flooring
+    // raises unscored to best_topk + 1 so top-K strictly wins ties too!
+    let engine = Engine::new();
+    let view = engine.dictionary().view();
+    let mut tied_costs = vec![1000i64; 10];
+    let tie_lm = MockLm {
+        mode: MockMode::Prefer("p3", 10.0),
+    };
+    apply_lm_rerank(view, &mut tied_costs, &paths, &tie_lm, None);
+    assert_eq!(tied_costs[3], 1000);
+    assert!(tied_costs[8] >= 1001);
+    assert!(tied_costs[9] >= 1001);
+
+    let lm = MockLm {
+        mode: MockMode::Prefer("p7", 10.0),
+    };
+    apply_lm_rerank(view, &mut costs, &paths, &lm, None);
+    let winner = costs
+        .iter()
+        .enumerate()
+        .min_by_key(|&(i, &c)| (c, i))
+        .unwrap()
+        .0;
+    assert_eq!(winner, 7);
+}
+
+#[test]
+fn heteronym_reading_prior_penalizes_rare_same_pos_readings_only() {
+    use crate::dict::compile::{compile, Source};
+    use crate::dict::Image;
+
+    let meta = "label\theteronym-test\nbos_right_id\t0\neos_left_id\t0\n\
+        unknown_kana\t1\t1\t5000\t1000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+    let connection = "3 3\n* * 100\n";
+    let boundary = "* * 1\n";
+    // Surface "汚し" has two POS=(1,1) readings ("よごし" common cost 2000,
+    // "けがし" rarer cost 3500) plus an unrelated POS=(2,2) reading
+    // ("きたなし" cost 100) that MUST NOT pollute POS=(1,1).
+    // Surface "怪我" is monosemous under POS=(1,1).
+    let entries = "よごし\t汚し\t1\t1\t2000\n\
+        けがし\t汚し\t1\t1\t3500\n\
+        きたなし\t汚し\t2\t2\t100\n\
+        けが\t怪我\t1\t1\t2500\n";
+    let bytes = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile heteronym test dict")
+    .image;
+    let dict = Dictionary::from_image(Image::new(bytes)).expect("open heteronym test dict");
+    let view = dict.view();
+
+    let word_path =
+        |reading: &str, surface: &str, pos: u16, cost: i32, from_dict: bool| SentencePath {
+            cost: i64::from(cost),
+            words: vec![crate::candidate::Word {
+                reading: reading.to_owned(),
+                surface: surface.to_owned(),
+                left: pos,
+                right: pos,
+                cost,
+                from_dictionary: from_dict,
+            }],
+            segments: std::iter::once(0..1).collect(),
+        };
+
+    // 1. Monosemous kanji word, kana word, and non-dictionary word -> exact 0.0.
+    let p_kega = word_path("けが", "怪我", 1, 2500, true);
+    let p_kana = word_path("けが", "けが", 1, 2500, true);
+    let p_synth = word_path("けがし", "汚し", 1, 3500, false);
+    assert_eq!(heteronym_log_reading_prior(view, &p_kega), 0.0);
+    assert_eq!(heteronym_log_reading_prior(view, &p_kana), 0.0);
+    assert_eq!(heteronym_log_reading_prior(view, &p_synth), 0.0);
+
+    // 2. Same-POS heteronym "汚し" at POS=(1,1): ignores cross-POS "きたなし" (cost 100);
+    //    primary reading "よごし" pays exact 0.0 (zero rendaku/primary bias),
+    //    while rarer secondary reading "けがし" pays -(3500 - 2000)/500 = -3.0.
+    let p_yogoshi = word_path("よごし", "汚し", 1, 2000, true);
+    let p_kegashi = word_path("けがし", "汚し", 1, 3500, true);
+    let lp_yogoshi = heteronym_log_reading_prior(view, &p_yogoshi);
+    let lp_kegashi = heteronym_log_reading_prior(view, &p_kegashi);
+    assert_eq!(lp_yogoshi, 0.0);
+    assert!((lp_kegashi - (-3.0)).abs() < 1e-6);
+
+    // 3. Through apply_lm_rerank: moderate surface-LM boost (+1.2 nats) to rare-reading
+    //    "汚し" is offset by the Bayesian reading prior -> "怪我" stays top-1;
+    //    a genuinely strong contextual boost (+10.0 nats) still promotes "汚し" (no banning).
+    struct FixedScores(Vec<f32>);
+    impl SentenceReranker for FixedScores {
+        fn score_candidates(&self, _surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(self.0.clone())
+        }
+        fn label(&self) -> &str {
+            "fixed"
+        }
+    }
+    let paths = vec![
+        word_path("けが", "怪我", 1, 2500, true),
+        word_path("けがし", "汚し", 1, 3500, true),
+    ];
+    let mut moderate_costs = vec![2500i64, 2550i64];
+    apply_lm_rerank(
+        view,
+        &mut moderate_costs,
+        &paths,
+        &FixedScores(vec![-20.0, -18.8]),
+        None,
+    );
+    assert!(
+        moderate_costs[0] < moderate_costs[1],
+        "moderate surface-only heteronym inflation must not override monosemous candidate: {moderate_costs:?}"
+    );
+
+    let mut strong_costs = vec![2500i64, 2550i64];
+    apply_lm_rerank(
+        view,
+        &mut strong_costs,
+        &paths,
+        &FixedScores(vec![-20.0, -10.0]),
+        None,
+    );
+    assert!(
+        strong_costs[1] < strong_costs[0],
+        "strong contextual LM evidence must still promote valid heteronym reading: {strong_costs:?}"
+    );
+}
+
+#[test]
+fn kana_word_split_into_secondary_heteronym_is_not_lm_promoted() {
+    use crate::dict::compile::{compile, Source};
+    use crate::dict::Image;
+
+    let meta = "label\tkana-split-test\nbos_right_id\t0\neos_left_id\t0\n\
+        unknown_kana\t1\t1\t5000\t1000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+    let connection = "3 3\n* * 100\n";
+    let boundary = "* * 1\n";
+    // "今日" has primary reading "きょう" (cost 121) and secondary reading
+    // "こんにち" (cost 785) at the same POS=(1,1).
+    // "こんにちは" is a lexicalized kana entry at POS=(2,2).
+    let entries = "きょう\t今日\t1\t1\t121\n\
+        こんにち\t今日\t1\t1\t785\n\
+        は\tは\t2\t2\t500\n\
+        こんにちは\tこんにちは\t2\t2\t1316\n\
+        の\tの\t2\t2\t500\n";
+    let bytes = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile kana-split test dict")
+    .image;
+    let dict = Dictionary::from_image(Image::new(bytes)).expect("open kana-split test dict");
+    let view = dict.view();
+
+    let make_word = |reading: &str, surface: &str, pos: u16, cost: i32| crate::candidate::Word {
+        reading: reading.to_owned(),
+        surface: surface.to_owned(),
+        left: pos,
+        right: pos,
+        cost,
+        from_dictionary: true,
+    };
+
+    // 1. Standalone "こんにちは": splitting the base #1 lexicalized kana word
+    //    into secondary heteronym "今日(こんにち) + は" must not be promoted
+    //    by a surface-only LM scoring "きょうは", while keeping "今日は" in paths.
+    let p_greet = SentencePath {
+        cost: 1500,
+        words: vec![make_word("こんにちは", "こんにちは", 2, 1316)],
+        segments: std::iter::once(0..1).collect(),
+    };
+    let p_kyouwa = SentencePath {
+        cost: 2200,
+        words: vec![
+            make_word("こんにち", "今日", 1, 785),
+            make_word("は", "は", 2, 500),
+        ],
+        segments: std::iter::once(0..2).collect(),
+    };
+    assert!(splits_kana_word_into_secondary_heteronym(
+        view, &p_greet, &p_kyouwa
+    ));
+    struct FixedScores(Vec<f32>);
+    impl SentenceReranker for FixedScores {
+        fn score_candidates(&self, _surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(self.0.clone())
+        }
+        fn label(&self) -> &str {
+            "fixed"
+        }
+    }
+    let mut costs = vec![1500i64, 2200i64];
+    apply_lm_rerank(
+        view,
+        &mut costs,
+        &[p_greet, p_kyouwa],
+        &FixedScores(vec![-19.25, -7.12]),
+        None,
+    );
+    assert!(
+        costs[0] < costs[1],
+        "surface-only LM must not replace base #1 こんにちは with split heteronym 今日は: {costs:?}"
+    );
+
+    // 2. Primary reading "きょうは" -> "今日(きょう) + は" has prior 0.0 -> never clamped.
+    let p_kyou_kana = SentencePath {
+        cost: 1800,
+        words: vec![
+            make_word("きょう", "きょう", 1, 1200),
+            make_word("は", "は", 2, 500),
+        ],
+        segments: std::iter::once(0..2).collect(),
+    };
+    let p_kyou_kanji = SentencePath {
+        cost: 1900,
+        words: vec![
+            make_word("きょう", "今日", 1, 121),
+            make_word("は", "は", 2, 500),
+        ],
+        segments: std::iter::once(0..2).collect(),
+    };
+    assert!(!splits_kana_word_into_secondary_heteronym(
+        view,
+        &p_kyou_kana,
+        &p_kyou_kanji
+    ));
+
+    // 3. Genuine "こんにちの" where base is already "今日(こんにち) + の" is untouched.
+    let p_konnichi_kanji = SentencePath {
+        cost: 1400,
+        words: vec![
+            make_word("こんにち", "今日", 1, 785),
+            make_word("の", "の", 2, 500),
+        ],
+        segments: std::iter::once(0..2).collect(),
+    };
+    let p_konnichi_kana = SentencePath {
+        cost: 1900,
+        words: vec![
+            make_word("こんにち", "こんにち", 1, 1400),
+            make_word("の", "の", 2, 500),
+        ],
+        segments: std::iter::once(0..2).collect(),
+    };
+    assert!(!splits_kana_word_into_secondary_heteronym(
+        view,
+        &p_konnichi_kanji,
+        &p_konnichi_kana
+    ));
+}
+
+#[test]
+fn lm_sanity_veto_blocks_catastrophic_uncontextualized_bias_only() {
+    use crate::dict::compile::{compile, Source};
+    use crate::dict::Image;
+    use crate::key::{Key, KeyEvent};
+    use crate::learner::PersonalLearner;
+    use crate::session::Session;
+    use crate::SessionFeatures;
+
+    let meta = "label\tveto-test\nbos_right_id\t0\neos_left_id\t0\n\
+        unknown_kana\t1\t1\t5000\t1000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+    let connection = "3 3\n* * 100\n";
+    let boundary = "* * 1\n";
+    // Two readings: "そう" -> "そう" (cost 1000) / "沿う" (cost 2000),
+    //               "かんじ" -> "感じ" (cost 1000),
+    //               "しよう" -> "仕様" (cost 1000) / "使用" (cost 1500),
+    //               "を" -> "を" (cost 500).
+    let entries = "そう\tそう\t1\t1\t1000\n\
+        そう\t沿う\t2\t2\t2000\n\
+        かんじ\t感じ\t1\t1\t1000\n\
+        しよう\t仕様\t1\t1\t1000\n\
+        しよう\t使用\t1\t1\t1500\n\
+        を\tを\t1\t1\t500\n";
+    let bytes = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile veto test dict")
+    .image;
+    let dict = Dictionary::from_image(Image::new(bytes)).expect("open veto test dict");
+    let engine = Arc::new(Engine::with_dictionary(dict));
+
+    struct ScoreTableLm;
+    impl SentenceReranker for ScoreTableLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "そう感じ" => -10.0,
+                        "沿う感じ" => -25.0, // -15.0 nats -> catastrophic veto
+                        "感じそう" => -10.0,
+                        "感じ沿う" => -25.0, // -15.0 nats -> allowed when explicit M4 pair
+                        "仕様を" => -10.0,
+                        "使用を" => -13.0, // -3.0 nats -> legitimate homophone
+                        "そう" => -5.0,
+                        "沿う" => -20.0, // standalone single segment -> never vetoed
+                        _ => -15.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "score-table"
+        }
+    }
+    let lm: Arc<dyn SentenceReranker> = Arc::new(ScoreTableLm);
+
+    let type_str = |s: &mut Session, text: &str| {
+        for ch in text.chars() {
+            s.handle_key(KeyEvent::plain(Key::Char(ch)));
+        }
+    };
+
+    // 1. B2 work-context ("沿う") on multi-segment "そうかんじ" is vetoed by LM (-15 nats).
+    let mut s_b2 = Session::new(Arc::clone(&engine));
+    s_b2.set_lm(Some(Arc::clone(&lm)));
+    s_b2.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+    s_b2.set_context(1, "沿う");
+    type_str(&mut s_b2, "soukanji");
+    let (b2_preedit, b2_count) = {
+        let b2_resp = s_b2.handle_key(KeyEvent::plain(Key::Space));
+        (b2_resp.preedit.to_owned(), b2_resp.candidate_count as usize)
+    };
+    assert_eq!(b2_preedit, "そう感じ");
+    assert!(
+        (0..b2_count)
+            .filter_map(|i| s_b2.candidate(i))
+            .any(|c| c.text == "沿う"),
+        "vetoed candidate must remain selectable (never banned)"
+    );
+
+    // 2. Legitimate same-POS homophone B2 ("使用") at -3 nats STILL succeeds.
+    let mut s_ok = Session::new(Arc::clone(&engine));
+    s_ok.set_lm(Some(Arc::clone(&lm)));
+    s_ok.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+    s_ok.set_context(1, "使用");
+    type_str(&mut s_ok, "shiyouwo");
+    assert_eq!(
+        s_ok.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "使用を"
+    );
+
+    // 3. M3 session adaptation + M4 unigram learning ("そう" -> "沿う"):
+    //    - Standalone single-segment "そう" still promotes "沿う".
+    //    - Multi-segment "そうかんじ" is vetoed back to "そう感じ".
+    let learner = Arc::new(PersonalLearner::new());
+    let mut s_learn = Session::new(Arc::clone(&engine));
+    s_learn.set_lm(Some(Arc::clone(&lm)));
+    s_learn.set_learner(Some(Arc::clone(&learner)));
+    s_learn.set_features(
+        SessionFeatures::SESSION_ADAPTATION
+            | SessionFeatures::PERSONAL_LEARNING
+            | SessionFeatures::LM_RERANK,
+    );
+    type_str(&mut s_learn, "sou");
+    let (list_id, count) = {
+        let resp = s_learn.handle_key(KeyEvent::plain(Key::Space));
+        (resp.candidate_list_id, resp.candidate_count as usize)
+    };
+    let sou_id = (0..count)
+        .filter_map(|i| s_learn.candidate(i))
+        .find(|c| c.text == "沿う")
+        .expect("沿う candidate")
+        .id;
+    s_learn
+        .select_candidate(list_id, sou_id)
+        .expect("select 沿う");
+    s_learn.handle_key(KeyEvent::plain(Key::Enter));
+
+    // Standalone single-segment still honors M3/M4 choice.
+    type_str(&mut s_learn, "sou");
+    assert_eq!(
+        s_learn.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "沿う"
+    );
+    s_learn.cancel();
+
+    // Multi-segment under M3+M4 is vetoed back to "そう感じ".
+    type_str(&mut s_learn, "soukanji");
+    assert_eq!(
+        s_learn.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "そう感じ"
+    );
+
+    // Fresh session with M4 personal unigram only (no M3) is also vetoed.
+    let mut s_m4 = Session::new(Arc::clone(&engine));
+    s_m4.set_lm(Some(Arc::clone(&lm)));
+    s_m4.set_learner(Some(Arc::clone(&learner)));
+    s_m4.set_features(SessionFeatures::PERSONAL_LEARNING | SessionFeatures::LM_RERANK);
+    type_str(&mut s_m4, "soukanji");
+    assert_eq!(
+        s_m4.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "そう感じ"
+    );
+
+    // 4. Explicit M4 (prev_surface="感じ", reading="そう") -> "沿う" pair is NOT vetoed.
+    let pair_learner = Arc::new(PersonalLearner::new());
+    let mut s_pair = Session::new(Arc::clone(&engine));
+    s_pair.set_lm(Some(Arc::clone(&lm)));
+    s_pair.set_learner(Some(Arc::clone(&pair_learner)));
+    s_pair.set_features(SessionFeatures::PERSONAL_LEARNING | SessionFeatures::LM_RERANK);
+    type_str(&mut s_pair, "kanjisou");
+    s_pair.handle_key(KeyEvent::plain(Key::Space));
+    let (pair_list_id, pair_count) = {
+        let r = s_pair.handle_key(KeyEvent::plain(Key::Right));
+        (r.candidate_list_id, r.candidate_count as usize)
+    };
+    let pair_sou_id = (0..pair_count)
+        .filter_map(|i| s_pair.candidate(i))
+        .find(|c| c.text == "沿う")
+        .expect("沿う candidate on second segment")
+        .id;
+    s_pair
+        .select_candidate(pair_list_id, pair_sou_id)
+        .expect("select 沿う");
+    s_pair.handle_key(KeyEvent::plain(Key::Enter));
+
+    type_str(&mut s_pair, "kanjisou");
+    assert_eq!(
+        s_pair.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "感じ沿う"
+    );
+}
+
+#[test]
+fn context_free_veto_fast_path_catches_induction_head_and_skips_normal_homophones() {
+    use crate::dict::compile::{compile, Source};
+    use crate::{Image, Key, KeyEvent, Session, SessionFeatures};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let meta = "label\tveto-ctx-test\nbos_right_id\t0\neos_left_id\t0\n\
+        unknown_kana\t1\t1\t5000\t1000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+    let connection = "3 3\n* * 100\n";
+    let boundary = "* * 1\n";
+    let entries = "そう\tそう\t1\t1\t1000\n\
+        そう\t沿う\t2\t2\t2000\n\
+        かんじ\t感じ\t1\t1\t1000\n\
+        しよう\t仕様\t1\t1\t1000\n\
+        しよう\t使用\t1\t1\t1500\n\
+        を\tを\t1\t1\t500\n";
+    let bytes = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile veto ctx test dict")
+    .image;
+    let dict = Dictionary::from_image(Image::new(bytes)).expect("open veto ctx test dict");
+    let engine = Arc::new(Engine::with_dictionary(dict));
+
+    struct InductionHeadMockLm {
+        ctx_free_calls: AtomicUsize,
+    }
+    impl SentenceReranker for InductionHeadMockLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            self.ctx_free_calls.fetch_add(1, Ordering::Relaxed);
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "そう感じ" => -10.0,
+                        "沿う感じ" => -26.0, // -16.0 nats context-free -> vetoed!
+                        "仕様を" => -10.0,
+                        "使用を" => -13.0,
+                        _ => -15.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn score_candidates_with_context(
+            &self,
+            _left_context: &str,
+            surfaces: &[&str],
+            _budget_ms: u32,
+        ) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "そう感じ" => -10.0,
+                        // Induction head compresses -16.0 nats to -7.0 nats (< -4.0 suspect, >= -9.0 veto).
+                        "沿う感じ" => -17.0,
+                        "仕様を" => -10.0,
+                        // Normal same-POS homophone at -3.0 nats (>= -4.0) skips extra pass.
+                        "使用を" => -13.0,
+                        _ => -15.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "induction-mock"
+        }
+    }
+
+    let mock = Arc::new(InductionHeadMockLm {
+        ctx_free_calls: AtomicUsize::new(0),
+    });
+    let lm: Arc<dyn SentenceReranker> = Arc::clone(&mock) as Arc<dyn SentenceReranker>;
+    let type_str = |s: &mut Session, text: &str| {
+        for ch in text.chars() {
+            s.handle_key(KeyEvent::plain(Key::Char(ch)));
+        }
+    };
+
+    // (a1) Passive B2 cross-POS -7.0 nat drop is now rejected immediately by
+    // B2's bounded LM-override budget / cross-POS veto with zero extra LM calls!
+    let mut s_veto = Session::new(Arc::clone(&engine));
+    s_veto.set_lm(Some(Arc::clone(&lm)));
+    s_veto.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+    s_veto.set_context(1, "沿う");
+    type_str(&mut s_veto, "soukanji");
+    assert_eq!(
+        s_veto.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "そう感じ"
+    );
+    assert_eq!(
+        mock.ctx_free_calls.load(Ordering::Relaxed),
+        0,
+        "passive B2 -7.0 nat cross-POS drop should be blocked without an extra LM call"
+    );
+
+    // (a2) Explicit M4 unigram with -7.0 nat drop under left context
+    // (< -LM_UNIGRAM_OVERRIDE_VETO_NATS) is rejected immediately from the
+    // primary Stage 4 LM score with zero extra LM calls.
+    let learner = Arc::new(crate::learner::PersonalLearner::new());
+    learner
+        .record_explicit_choice(None, "そう", "沿う")
+        .expect("record unigram");
+    let mut s_veto_m4 = Session::new(Arc::clone(&engine));
+    s_veto_m4.set_lm(Some(Arc::clone(&lm)));
+    s_veto_m4.set_learner(Some(Arc::clone(&learner)));
+    s_veto_m4.set_features(
+        SessionFeatures::WORK_CONTEXT
+            | SessionFeatures::LM_RERANK
+            | SessionFeatures::PERSONAL_LEARNING,
+    );
+    s_veto_m4.set_context(1, "直前文脈");
+    type_str(&mut s_veto_m4, "soukanji");
+    assert_eq!(
+        s_veto_m4.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "そう感じ"
+    );
+    assert_eq!(
+        mock.ctx_free_calls.load(Ordering::Relaxed),
+        0,
+        "decisive -7.0 nat M4 drop (< -5.5 nats) should be vetoed directly from cached score"
+    );
+
+    // (b) Context-conditioned -3.0 nats (>= -LM_CTX_VETO_SUSPECT_NATS) skips the
+    // extra context-free pass completely and allows the legitimate homophone.
+    mock.ctx_free_calls.store(0, Ordering::Relaxed);
+    let mut s_ok = Session::new(Arc::clone(&engine));
+    s_ok.set_lm(Some(Arc::clone(&lm)));
+    s_ok.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+    s_ok.set_context(1, "使用");
+    type_str(&mut s_ok, "shiyouwo");
+    assert_eq!(
+        s_ok.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "使用を"
+    );
+    assert_eq!(
+        mock.ctx_free_calls.load(Ordering::Relaxed),
+        0,
+        "normal -3.0 nat homophone must not trigger a second LM pass"
+    );
+}
+
+#[test]
+fn v035_unigram_veto_clause_recheck_and_single_segment_boundaries() {
+    use crate::dict::compile::{compile, Source};
+    use crate::{Image, Key, KeyEvent, Session, SessionFeatures};
+    use std::sync::Mutex;
+
+    let meta = "label\tv035-veto-test\nbos_right_id\t0\neos_left_id\t0\n\
+        path_cost_margin\t4000\n\
+        unknown_kana\t1\t1\t5000\t1000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+    let connection = "3 3\n* * 100\n";
+    let boundary = "* * 1\n";
+    let entries = "よんで\t読んで\t1\t1\t1000\n\
+        よんで\t呼んで\t1\t1\t1200\n\
+        いきたい\tいきたい\t1\t1\t1000\n\
+        いきたい\t生きたい\t1\t1\t1500\n\
+        いきたい\t活きたい\t1\t1\t5500\n\
+        そう\tそう\t1\t1\t1000\n\
+        そう\t沿う\t2\t2\t2000\n\
+        かんじ\t感じ\t1\t1\t1000\n\
+        ため\tため\t1\t1\t1000\n\
+        ため\t為\t1\t1\t1010\n\
+        ため\t溜め\t1\t1\t1020\n\
+        ため\t矯め\t1\t1\t1030\n\
+        ため\t溜\t1\t1\t1040\n\
+        ため\t貯め\t1\t1\t1050\n\
+        ため\t田目\t1\t1\t1060\n\
+        ため\t多目\t1\t1\t1070\n";
+    let bytes = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile v035 veto test dict")
+    .image;
+    let dict = Dictionary::from_image(Image::new(bytes)).expect("open v035 veto test dict");
+    let engine = Arc::new(Engine::with_dictionary(dict));
+
+    // Pure helper unit assertions (including Unicode whitespace & quoted sentence boundaries).
+    assert_eq!(current_clause_left_context(None), None);
+    assert_eq!(
+        current_clause_left_context(Some("   \u{3000}\u{00A0}")),
+        None
+    );
+    assert_eq!(current_clause_left_context(Some("確認した。")), None);
+    assert_eq!(current_clause_left_context(Some("質問？\n\u{3000}")), None);
+    assert_eq!(current_clause_left_context(Some("「確認した。」")), None);
+    assert_eq!(
+        current_clause_left_context(Some("「確認した。」\u{3000}")),
+        None
+    );
+    assert_eq!(
+        current_clause_left_context(Some("「確認した。」進めて\u{3000}")),
+        Some("進めて")
+    );
+    assert_eq!(
+        current_clause_left_context(Some("論文も\u{3000}")),
+        Some("論文も")
+    );
+    assert_eq!(
+        current_clause_left_context(Some("論文も\u{00A0}")),
+        Some("論文も")
+    );
+    assert_eq!(
+        current_clause_left_context(Some("進めて生きたいです。進めて\u{3000}")),
+        Some("進めて")
+    );
+    assert_eq!(
+        veto_recheck_left_context(1, Some("論文も\u{3000}"), Some("論文も"), false),
+        Some("論文も")
+    );
+    assert_eq!(
+        veto_recheck_left_context(
+            1,
+            Some("進めて生きたいです。進めて\u{3000}"),
+            Some("進めて"),
+            false
+        ),
+        Some("進めて")
+    );
+    assert_eq!(
+        veto_recheck_left_context(2, Some("進めて生きたいです。進めて"), Some("進めて"), false),
+        Some("進めて")
+    );
+    assert_eq!(
+        veto_recheck_left_context(2, Some("方針を確認した。沿う"), Some("沿う"), true),
+        None
+    );
+    assert_eq!(
+        veto_recheck_left_context(2, Some("沿う\u{3000}"), Some("沿う"), false),
+        None
+    );
+    assert_eq!(
+        veto_recheck_left_context(2, Some("沿う\u{00A0}"), Some("沿う"), false),
+        None
+    );
+
+    struct ClauseMockLm {
+        calls: Mutex<Vec<Option<String>>>,
+    }
+    impl SentenceReranker for ClauseMockLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            self.calls.lock().unwrap().push(None);
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "そう感じ" => -10.0,
+                        // Context-free drop is -8.0 nats (< -5.5 veto).
+                        "沿う感じ" => -18.0,
+                        // Context-free gives +1.0 nats so stripping "進めて" -> None would fail!
+                        "いきたいため" => -10.0,
+                        s if s.starts_with("生きたい") || s.starts_with("活きたい") => -9.0,
+                        _ => -10.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn score_candidates_with_context(
+            &self,
+            left_context: &str,
+            surfaces: &[&str],
+            _budget_ms: u32,
+        ) -> Option<Vec<f32>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Some(left_context.to_string()));
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match (left_context, s) {
+                        // Multi-segment induction-head: -4.5 nats under ctx (suspect), -8.0 context-free.
+                        ("沿う", "そう感じ") | ("沿う\u{3000}", "そう感じ") => -10.0,
+                        ("沿う", "沿う感じ") | ("沿う\u{3000}", "沿う感じ") => -14.5,
+                        // Single-segment unfinished clause: -6.5 nats -> vetoed directly.
+                        ("論文も", "読んで") => -10.0,
+                        ("論文も", "呼んで") => -16.5,
+                        // Single-segment unfinished clause with -4.5 nats (same ctx): must NOT re-check redundantly.
+                        ("名前も", "読んで") | ("名前も\u{3000}", "読んで") => -10.0,
+                        ("名前も", "呼んで") | ("名前も\u{3000}", "呼んで") => -14.5,
+                        // Unscored multi-segment M4 override (Stage 5 out-of-top-K & Stage 7)
+                        // after single unfinished clause: -8.0 nats under "進めて",
+                        // +1.0 context-free -> must keep "進めて" and veto!
+                        ("進めて", "いきたいため") => -10.0,
+                        ("進めて", s) if s.starts_with("生きたい") || s.starts_with("活きたい") => {
+                            -18.0
+                        }
+                        // Cross-sentence induction head: -4.5 nats under full ctx, -7.5 nats under stripped "進めて".
+                        ("進めて生きたいです。進めて", "いきたい") => -10.0,
+                        ("進めて生きたいです。進めて", "生きたい") => -14.5,
+                        ("進めて", "いきたい") => -10.0,
+                        ("進めて", "生きたい") => -17.5,
+                        // Sentence-terminated context: standalone unigram must stay unvetoed.
+                        ("確認した。", "読んで") => -10.0,
+                        ("確認した。", "呼んで") => -18.0,
+                        _ => -10.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "v035-clause-mock"
+        }
+    }
+
+    let mock = Arc::new(ClauseMockLm {
+        calls: Mutex::new(Vec::new()),
+    });
+    let lm: Arc<dyn SentenceReranker> = Arc::clone(&mock) as Arc<dyn SentenceReranker>;
+    let learner = Arc::new(crate::learner::PersonalLearner::new());
+    learner
+        .record_explicit_choice(None, "そう", "沿う")
+        .expect("record そう->沿う");
+    learner
+        .record_explicit_choice(None, "よんで", "呼んで")
+        .expect("record よんで->呼んで");
+    learner
+        .record_explicit_choice(None, "いきたい", "生きたい")
+        .expect("record いきたい->生きたい");
+
+    let type_str = |s: &mut Session, text: &str| {
+        for ch in text.chars() {
+            s.handle_key(KeyEvent::plain(Key::Char(ch)));
+        }
+    };
+    let run = |ctx: Option<&str>, input: &str| -> (String, Vec<Option<String>>) {
+        mock.calls.lock().unwrap().clear();
+        let mut s = Session::new(Arc::clone(&engine));
+        s.set_lm(Some(Arc::clone(&lm)));
+        s.set_learner(Some(Arc::clone(&learner)));
+        s.set_features(
+            SessionFeatures::WORK_CONTEXT
+                | SessionFeatures::LM_RERANK
+                | SessionFeatures::PERSONAL_LEARNING,
+        );
+        if let Some(c) = ctx {
+            s.set_context(1, c);
+        }
+        type_str(&mut s, input);
+        let preedit = s
+            .handle_key(KeyEvent::plain(Key::Space))
+            .preedit
+            .to_string();
+        let calls = mock.calls.lock().unwrap().clone();
+        (preedit, calls)
+    };
+
+    // 1. Multi-segment -4.5 nat suspect drop triggers 1 context-free recheck and vetoes
+    //    (including with trailing Unicode fullwidth space U+3000).
+    let (out, calls) = run(Some("沿う"), "soukanji");
+    assert_eq!(out, "そう感じ");
+    assert_eq!(calls, vec![Some("沿う".to_string()), None]);
+
+    let (out, calls) = run(Some("沿う\u{3000}"), "soukanji");
+    assert_eq!(out, "そう感じ");
+    assert_eq!(calls, vec![Some("沿う\u{3000}".to_string()), None]);
+
+    // 2. Single-segment unfinished clause with -6.5 nat drop vetoes immediately (1 LM call).
+    let (out, calls) = run(Some("論文も"), "yonnde");
+    assert_eq!(out, "読んで");
+    assert_eq!(calls, vec![Some("論文も".to_string())]);
+
+    // 3. Single-segment unfinished clause with -4.5 nat drop does NOT re-call LM with identical ctx
+    //    (including when trailing fullwidth space U+3000 is present).
+    let (out, calls) = run(Some("名前も"), "yonnde");
+    assert_eq!(out, "呼んで");
+    assert_eq!(calls, vec![Some("名前も".to_string())]);
+
+    let (out, calls) = run(Some("名前も\u{3000}"), "yonnde");
+    assert_eq!(out, "呼んで");
+    assert_eq!(calls, vec![Some("名前も\u{3000}".to_string())]);
+
+    // 3b. Stage 5 out-of-top-K (cached_delta == None) multi-segment M4 override after a
+    //     single unfinished clause ("進めて") preserves clause_left_ctx rather than stripping
+    //     to None (where context-free delta is +1.0 and would erroneously allow).
+    let (out, calls) = run(Some("進めて"), "ikitaitame");
+    assert_eq!(out, "いきたいため");
+    assert!(calls.len() >= 2 && calls.iter().all(|c| c.as_deref() == Some("進めて")));
+
+    // 3c. Stage 7 (outside lattice path margin -> segment_override_vetoed_by_lm) also
+    //     preserves clause_left_ctx ("進めて") on multi-segment M4 unigram overrides.
+    let stage7_learner = Arc::new(crate::learner::PersonalLearner::new());
+    stage7_learner
+        .record_explicit_choice(None, "いきたい", "活きたい")
+        .expect("record いきたい->活きたい");
+    mock.calls.lock().unwrap().clear();
+    let mut s_stage7 = Session::new(Arc::clone(&engine));
+    s_stage7.set_lm(Some(Arc::clone(&lm)));
+    s_stage7.set_learner(Some(stage7_learner));
+    s_stage7.set_features(
+        SessionFeatures::WORK_CONTEXT
+            | SessionFeatures::LM_RERANK
+            | SessionFeatures::PERSONAL_LEARNING,
+    );
+    s_stage7.set_context(1, "進めて");
+    type_str(&mut s_stage7, "ikitaitame");
+    assert_eq!(
+        s_stage7.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "いきたいため"
+    );
+    assert_eq!(
+        *mock.calls.lock().unwrap(),
+        vec![Some("進めて".to_string()), Some("進めて".to_string())]
+    );
+
+    // 4. Cross-sentence induction head re-checks against stripped trailing clause "進めて" and vetoes.
+    let (out, calls) = run(Some("進めて生きたいです。進めて"), "ikitai");
+    assert_eq!(out, "いきたい");
+    assert_eq!(
+        calls,
+        vec![
+            Some("進めて生きたいです。進めて".to_string()),
+            Some("進めて".to_string()),
+        ]
+    );
+
+    // 5. Standalone empty context, sentence-terminated, and quoted sentence-terminated contexts
+    //    still honor learned unigrams.
+    let (out, _) = run(None, "yonnde");
+    assert_eq!(out, "呼んで");
+    let (out, _) = run(Some("確認した。"), "yonnde");
+    assert_eq!(out, "呼んで");
+    let (out, _) = run(Some("「確認した。」"), "yonnde");
+    assert_eq!(out, "呼んで");
+}
+
+#[test]
+fn top_k_single_segment_recombination_combines_non_overlapping_lm_winners() {
+    use crate::candidate::Word;
+
+    let dict = Dictionary::builtin();
+
+    let make_path = |a: &str, b: &str, cost: i64| SentencePath {
+        words: vec![
+            Word {
+                reading: "じき".into(),
+                surface: a.into(),
+                left: 1,
+                right: 1,
+                cost: 1000,
+                from_dictionary: true,
+            },
+            Word {
+                reading: "こうてい".into(),
+                surface: b.into(),
+                left: 1,
+                right: 1,
+                cost: 1000,
+                from_dictionary: true,
+            },
+        ],
+        segments: vec![0..1, 1..2],
+        cost,
+    };
+
+    // Suppose Top-K contains baseline (時期+工程) plus two single-segment
+    // neighbors (次期+工程) and (時期+皇帝), while the combined (次期+皇帝)
+    // fell outside Top-K.
+    let paths = vec![
+        make_path("時期", "工程", 2000),
+        make_path("次期", "工程", 2300),
+        make_path("時期", "皇帝", 2400),
+    ];
+    let mut costs = vec![2000, 2300, 2400];
+
+    struct RecombMock;
+    impl SentenceReranker for RecombMock {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "時期工程" => -20.0,
+                        // +4.0 nats -> net_delta = +300 - 280*4 = -820 < 0
+                        "次期工程" => -16.0,
+                        // +5.0 nats -> net_delta = +400 - 280*5 = -1000 < 0
+                        "時期皇帝" => -15.0,
+                        // Joint candidate present with conflicting low score
+                        "次期皇帝" => -25.0,
+                        _ => -30.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "recomb-mock"
+        }
+    }
+
+    let (_outcome, override_plan) =
+        apply_lm_rerank_factorized(dict.view(), &mut costs, &paths, &RecombMock, None, true);
+    let ov = override_plan.expect("two non-overlapping single-segment winners must recombine");
+    assert_eq!(ov.base_path_idx, 0);
+    assert_eq!(
+        ov.replacements,
+        vec![(0, "次期".to_owned()), (1, "皇帝".to_owned())]
+    );
+
+    // When the combined sentence is ALREADY inside top_k and directly
+    // scored worse by the LM, never override the exact joint evaluation.
+    let paths_with_joint = vec![
+        make_path("時期", "工程", 2000),
+        make_path("次期", "工程", 2300),
+        make_path("時期", "皇帝", 2400),
+        make_path("次期", "皇帝", 2700),
+    ];
+    let mut costs_with_joint = vec![2000, 2300, 2400, 2700];
+    let (_outcome2, override_plan2) = apply_lm_rerank_factorized(
+        dict.view(),
+        &mut costs_with_joint,
+        &paths_with_joint,
+        &RecombMock,
+        None,
+        true,
+    );
+    assert!(
+        override_plan2.is_none(),
+        "must not synthesize a combination already directly evaluated inside top_k"
+    );
+}
+
+#[test]
+fn stray_romaji_recovery_gates_counterfactual_probes_and_keeps_raw_fallback() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::composer::Composer;
+    use crate::dict::compile::{compile, Source};
+    use crate::dict::Image;
+
+    let meta = "\
+label\tsynthetic-stray
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t1\t1\t4000\t1200
+number\t1\t1\t3000
+literal\t2\t2\t3000
+symbol\t1\t1\t2500
+path_cost_margin\t10000
+";
+    let entries = "\
+たとえば\t例えば\t1\t1\t1000
+たとえば\t譬えば\t1\t1\t1500
+このように\tこのように\t1\t1\t1000
+この\tこの\t1\t1\t1000
+さいず\tサイズ\t1\t1\t1000
+かくにん\t確認\t1\t1\t1000
+しました\tしました\t1\t1\t1000
+かくにんしました\t確認しました\t1\t1\t800
+";
+    let connection = "\
+3 3
+row 0  0 500 500
+row 1  0 500 500
+row 2  0 500 500
+";
+    let boundary = "\
+* * 1
+";
+    let compiled = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile synthetic stray dict");
+    let dict = Dictionary::from_image(Image::new(compiled.image)).expect("open");
+    let engine = Engine::with_dictionary(dict);
+
+    let compose = |keys: &str| -> Reading {
+        let mut c = Composer::new();
+        for ch in keys.chars() {
+            c.insert(ch, engine.romaji());
+        }
+        c.reading()
+    };
+
+    struct MockStrayLm {
+        calls: AtomicUsize,
+        timeout_on_second: bool,
+    }
+    impl SentenceReranker for MockStrayLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.timeout_on_second && n >= 1 {
+                return None;
+            }
+            assert!(
+                surfaces.len() <= LM_RERANK_TOP_K,
+                "stray batch must stay within K={LM_RERANK_TOP_K}, got {}",
+                surfaces.len()
+            );
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        // 1. Adjacent prose typo (`tatoebaskonoyouni`): clean beats all probes by +16 nats.
+                        "例えばこのように" => -10.0,
+                        "譬えばこのように" => -15.0,
+                        "例えばsこのように"
+                        | "例えばSこのように"
+                        | "例えばAこのように"
+                        | "例えばXこのように" => -26.0,
+                        // 2. Protected adjacent label (`konolsaizu`): `L` probe scores high -> delta_slot = +8 < 13.
+                        "このサイズ" => -10.0,
+                        "このlサイズ" => -27.0,
+                        "このLサイズ" => -18.0,
+                        "このAサイズ" | "このXサイズ" => -20.0,
+                        // 3. Non-adjacent intra-word (`kakuninshidmashita`, d=4.61): clean beats all probes by +22 >= 18.
+                        "確認しました" => -8.0,
+                        "確認しdました" | "確認しDました" | "確認しAました" | "確認しXました" => {
+                            -30.0
+                        }
+                        // 4. Non-adjacent moderate delta (`tatoebapkonoyouni`, d>1.35): delta_slot = +15 < 18 -> blocked.
+                        "例えばpこのように" | "例えばPこのように" => -25.0,
+                        // 5. Mixed 2-stray sentence (`konolsaizukakuninshikmashita`): keep `l`, delete `k`.
+                        "このlサイズ確認しkました" => -40.0,
+                        "このサイズ確認しkました" => -24.0,
+                        "このLサイズ確認しkました" => -31.0,
+                        "このAサイズ確認しkました" | "このXサイズ確認しkました" => {
+                            -33.0
+                        }
+                        "このlサイズ確認しました" => -14.0,
+                        "このlサイズ確認しKました"
+                        | "このlサイズ確認しAました"
+                        | "このlサイズ確認しXました" => -39.0,
+                        _ => -50.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "mock-stray-lm"
+        }
+    }
+
+    let lm = MockStrayLm {
+        calls: AtomicUsize::new(0),
+        timeout_on_second: false,
+    };
+
+    // 0. Normal clean Japanese triggers ZERO stray passes (only 1 LM call for raw rerank).
+    let clean = compose("tatoebakonoyouni");
+    let clean_plan = engine.plan_with_lm(&clean, 0..clean.len(), Some(&lm));
+    assert_eq!(
+        clean_plan
+            .segments
+            .iter()
+            .map(|s| s.shown.as_str())
+            .collect::<String>(),
+        "例えばこのように"
+    );
+    assert_eq!(lm.calls.load(Ordering::SeqCst), 1);
+
+    // 1. Adjacent prose typo (`tatoebaskonoyouni`) is recovered AND keeps `例えばs` at index 1.
+    let typo = compose("tatoebaskonoyouni");
+    let plan = engine.plan_with_lm(&typo, 0..typo.len(), Some(&lm));
+    let shown: String = plan.segments.iter().map(|s| s.shown.as_str()).collect();
+    assert_eq!(shown, "例えばこのように");
+    // Segments cover 0..typo.len() without gaps.
+    assert_eq!(plan.segments.first().unwrap().range.start, 0);
+    assert_eq!(plan.segments.last().unwrap().range.end, typo.len());
+    for pair in plan.segments.windows(2) {
+        assert_eq!(pair[0].range.end, pair[1].range.start);
+    }
+    // `Engine::list` on segment 0 puts clean #1, raw stray-preserving #2, unique IDs & surfaces.
+    let seg0 = engine.list(&typo, &plan, 0).expect("segment 0");
+    assert_eq!(seg0.candidates[0].surface, "例えば");
+    assert_eq!(seg0.candidates[1].surface, "例えばs");
+    assert!(seg0.candidates.iter().any(|c| c.surface == "譬えば"));
+    assert!(seg0.candidates.iter().any(|c| c.surface == "たとえばs"));
+    assert!(seg0.candidates.iter().any(|c| c.surface == "tatoebas"));
+    let mut ids = HashSet::new();
+    let mut surfs = HashSet::new();
+    for c in &seg0.candidates {
+        assert!(c.id > 0 && ids.insert(c.id));
+        assert!(surfs.insert(&c.surface));
+    }
+
+    // 2. Counterfactual uppercase probe protects `konolsaizu` (d=1.03, raw delta=+17, L delta=+8 < 13).
+    let label = compose("konolsaizu");
+    let plan_label = engine.plan_with_lm(&label, 0..label.len(), Some(&lm));
+    assert_eq!(
+        plan_label
+            .segments
+            .iter()
+            .map(|s| s.shown.as_str())
+            .collect::<String>(),
+        "このlサイズ"
+    );
+
+    // 3. Non-adjacent intra-word typo (`kakuninshidmashita`, d=4.61, delta=+22 >= 18) is recovered.
+    let intra = compose("kakuninshidmashita");
+    let plan_intra = engine.plan_with_lm(&intra, 0..intra.len(), Some(&lm));
+    assert_eq!(
+        plan_intra
+            .segments
+            .iter()
+            .map(|s| s.shown.as_str())
+            .collect::<String>(),
+        "確認しました"
+    );
+    let intra_seg = engine.list(&intra, &plan_intra, 0).expect("intra seg");
+    assert_eq!(intra_seg.candidates[0].surface, "確認しました");
+    assert_eq!(intra_seg.candidates[1].surface, "確認しdました");
+
+    // 4. Non-adjacent moderate delta (`tatoebapkonoyouni`, d>1.35, delta=+15 < 18) stays untouched.
+    let non_adj = compose("tatoebapkonoyouni");
+    let plan_non_adj = engine.plan_with_lm(&non_adj, 0..non_adj.len(), Some(&lm));
+    assert_eq!(
+        plan_non_adj
+            .segments
+            .iter()
+            .map(|s| s.shown.as_str())
+            .collect::<String>(),
+        "例えばpこのように"
+    );
+
+    // 5. Mixed 2-stray sentence: keeps protected `l`, deletes typo `k`.
+    let mixed = compose("konolsaizukakuninshikmashita");
+    let plan_mixed = engine.plan_with_lm(&mixed, 0..mixed.len(), Some(&lm));
+    assert_eq!(
+        plan_mixed
+            .segments
+            .iter()
+            .map(|s| s.shown.as_str())
+            .collect::<String>(),
+        "このlサイズ確認しました"
+    );
+
+    // 6. Reconverted / untyped reading is 100% immune.
+    let untyped = Reading::untyped("たとえばsこのように");
+    let plan_untyped = engine.plan_with_lm(&untyped, 0..untyped.len(), Some(&lm));
+    assert_eq!(
+        plan_untyped
+            .segments
+            .iter()
+            .map(|s| s.shown.as_str())
+            .collect::<String>(),
+        "例えばsこのように"
+    );
+
+    // 7. Timeout during single-pass stray rerank fails closed cleanly.
+    let lm_timeout = MockStrayLm {
+        calls: AtomicUsize::new(0),
+        timeout_on_second: true,
+    };
+    let _ = engine.plan_with_lm(&clean, 0..clean.len(), Some(&lm_timeout));
+    let plan_to = engine.plan_with_lm(&typo, 0..typo.len(), Some(&lm_timeout));
+    assert_eq!(
+        plan_to
+            .segments
+            .iter()
+            .map(|s| s.shown.as_str())
+            .collect::<String>(),
+        "例えばsこのように"
+    );
+}
+
+#[test]
+fn unpunctuated_clause_final_virtual_period_disambiguates_noun_vs_predicate() {
+    // Synthetic dictionary reproducing Mozc's EOS-vs-period distortion:
+    // - `使用` (id 2): cheap EOS (300), expensive `。` (2091) -> gap = +1,791
+    // - `しよ` (id 3) + `う` (id 4): EOS (259), `。` (848) -> gap = +589
+    // - `おなじに` (id 1): connects cheaper to `使用` (3199) than `しよ` (3629)
+    //   so without `。`, base lattice puts `同じに使用` ahead by 389 points.
+    use crate::dict::compile::{compile, Source};
+    use crate::dict::Image;
+
+    let meta = "label\tclause-final-test\nbos_right_id\t0\neos_left_id\t0\n\
+        unknown_kana\t1\t1\t15000\t500\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+    let entries = "\
+        おなじに\t同じに\t1\t1\t0\n\
+        しよう\t使用\t2\t2\t0\n\
+        しよ\tしよ\t3\t3\t26\n\
+        う\tう\t4\t4\t0\n\
+        。\t。\t5\t5\t0\n";
+    let connection = "\
+        6 6\n\
+        * * 9000\n\
+        0 1 1000\n\
+        0 2 1000\n\
+        0 3 1200\n\
+        1 2 3199\n\
+        1 3 3629\n\
+        3 4 0\n\
+        2 0 300\n\
+        2 5 2091\n\
+        4 0 259\n\
+        4 5 848\n\
+        5 0 0\n";
+    let boundary = "* * 1\n3 4 0\n";
+    let bytes = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile clause-final dict")
+    .image;
+    let dict = Dictionary::from_image(Image::new(bytes)).expect("open clause-final dict");
+    let engine = Engine::with_dictionary(dict);
+
+    struct PeriodAwareLm {
+        seen_surfaces: std::sync::Mutex<Vec<String>>,
+        timeout: bool,
+    }
+    impl SentenceReranker for PeriodAwareLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            *self.seen_surfaces.lock().unwrap() =
+                surfaces.iter().map(|s| (*s).to_owned()).collect();
+            if self.timeout {
+                return None;
+            }
+            // Bare prefix suffers phantom-`する` bias (`同じに使用` > `同じにしよう`),
+            // while virtual period flips decisively to `同じにしよう。`.
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "同じに使用" => -20.0,
+                        "同じにしよう" => -21.0,
+                        "同じに使用。" => -28.0,
+                        "同じにしよう。" => -24.0,
+                        "使用" => -7.0,
+                        "しよう" => -17.0,
+                        _ => -40.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "period-aware-mock"
+        }
+    }
+
+    // 1. Base lattice (no LM) still prefers `同じに使用` due to EOS bias.
+    let r = Reading::untyped("おなじにしよう");
+    let base_plan = engine.plan(&r, 0..r.len());
+    let base_str: String = base_plan
+        .segments
+        .iter()
+        .map(|s| s.shown.as_str())
+        .collect();
+    assert_eq!(base_str, "同じに使用");
+
+    // 2. With LM, virtual `。` is passed to the single LM call and rescues `同じにしよう`.
+    let lm = PeriodAwareLm {
+        seen_surfaces: std::sync::Mutex::new(Vec::new()),
+        timeout: false,
+    };
+    let lm_plan = engine.plan_with_lm(&r, 0..r.len(), Some(&lm));
+    let lm_str: String = lm_plan.segments.iter().map(|s| s.shown.as_str()).collect();
+    assert_eq!(lm_str, "同じにしよう");
+    let seen = lm.seen_surfaces.lock().unwrap().clone();
+    assert!(
+        seen.iter().all(|s| s.ends_with('。')),
+        "expected virtual trailing period on scored surfaces, got {seen:?}"
+    );
+
+    // 3. Standalone 1-word lookup (`しよう`) must NOT trigger virtual `。` and stays `使用`.
+    let solo = Reading::untyped("しよう");
+    let solo_plan = engine.plan_with_lm(&solo, 0..solo.len(), Some(&lm));
+    let solo_str: String = solo_plan
+        .segments
+        .iter()
+        .map(|s| s.shown.as_str())
+        .collect();
+    assert_eq!(solo_str, "使用");
+    let solo_seen = lm.seen_surfaces.lock().unwrap().clone();
+    assert!(
+        solo_seen.iter().all(|s| !s.ends_with('。')),
+        "standalone 1-word lookup must stay unpunctuated, got {solo_seen:?}"
+    );
+
+    // 4. Already-punctuated reading (`おなじにしよう。`) must NOT double-append `。`.
+    let punct = Reading::untyped("おなじにしよう。");
+    let _ = engine.plan_with_lm(&punct, 0..punct.len(), Some(&lm));
+    let punct_seen = lm.seen_surfaces.lock().unwrap().clone();
+    assert!(
+        punct_seen.iter().all(|s| !s.ends_with("。。")),
+        "already-punctuated reading must never double-append period: {punct_seen:?}"
+    );
+
+    // 5. LM timeout fails closed cleanly to base lattice without mutating base costs.
+    let lm_to = PeriodAwareLm {
+        seen_surfaces: std::sync::Mutex::new(Vec::new()),
+        timeout: true,
+    };
+    let to_plan = engine.plan_with_lm(&r, 0..r.len(), Some(&lm_to));
+    let to_str: String = to_plan.segments.iter().map(|s| s.shown.as_str()).collect();
+    assert_eq!(to_str, "同じに使用");
+}
+
+#[test]
+fn personal_learning_oov_lattice_injection_bunsetsu_head_and_compound_fusion() {
+    use crate::dict::compile::{compile, Source};
+    use crate::key::Modifiers;
+    use crate::learner::PersonalLearner;
+    use crate::{Image, Key, KeyEvent, Session, SessionFeatures};
+
+    // Synthetic dictionary where `みたつ -> 未達` is strictly OOV:
+    // POS ids: 0=BOS/EOS, 1=noun/unknown_kana, 2=verb, 3=particle/aux, 4=prefix.
+    // Bunsetsu boundary: noun(1) -> particle(3) stays ONE segment (`0`),
+    // noun(1) -> noun(1) starts a new segment (`1`).
+    let meta = "label\tm4-oov-test\nbos_right_id\t0\neos_left_id\t0\n\
+        unknown_kana\t1\t1\t9000\t2000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+    let connection = "5 5\n* * 500\n1 3 100\n3 1 100\n";
+    let boundary = "* * 1\n1 3 0\n";
+    let entries = "\
+        み\t見\t1\t1\t1500\n\
+        み\t未\t4\t4\t4200\n\
+        たつ\t立つ\t2\t2\t1500\n\
+        たつ\t達\t1\t1\t4200\n\
+        みた\t見た\t2\t2\t1200\n\
+        つか\t柄\t1\t1\t1200\n\
+        なにが\t何が\t3\t3\t1000\n\
+        か\tか\t3\t3\t1000\n\
+        か\t禍\t1\t1\t5000\n\
+        です\tです\t3\t3\t1000\n\
+        です\tデス\t1\t1\t5000\n\
+        みなみたつみ\t南巽\t1\t1\t1500\n";
+    let bytes = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile m4 oov test dict")
+    .image;
+    let dict = Dictionary::from_image(Image::new(bytes)).expect("open m4 oov test dict");
+    let engine = Arc::new(Engine::with_dictionary(dict));
+
+    let type_str = |s: &mut Session, text: &str| {
+        for ch in text.chars() {
+            s.handle_key(KeyEvent::plain(Key::Char(ch)));
+        }
+    };
+    let pick_cand = |s: &mut Session, target: &str| -> String {
+        let (lid, cnt) = {
+            let r = s.handle_key(KeyEvent::plain(Key::Space));
+            (r.candidate_list_id, r.candidate_count as usize)
+        };
+        let cid = (0..cnt)
+            .filter_map(|i| s.candidate(i))
+            .find(|c| c.text == target)
+            .unwrap_or_else(|| panic!("candidate {target:?} missing"))
+            .id;
+        s.choose_candidate(lid, cid)
+            .expect("choose candidate")
+            .commit
+            .to_owned()
+    };
+    let convert_fresh = |learner: &Arc<PersonalLearner>, features: SessionFeatures, input: &str| {
+        let mut s = Session::new(Arc::clone(&engine));
+        s.set_features(features);
+        s.set_learner(Some(Arc::clone(learner)));
+        type_str(&mut s, input);
+        let out = s.handle_key(KeyEvent::plain(Key::Space)).preedit.to_owned();
+        s.cancel();
+        out
+    };
+
+    // 1. Baseline without learning splits `みたつ` and `なにがみたつか`.
+    let learner = Arc::new(PersonalLearner::new());
+    assert_eq!(
+        convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mitatsu"),
+        "見立つ"
+    );
+    assert_eq!(
+        convert_fresh(
+            &learner,
+            SessionFeatures::PERSONAL_LEARNING,
+            "nanigamitatsuka"
+        ),
+        "何が見た柄"
+    );
+
+    // 2. Fixing adjacent 1-char bound morphemes `見|立つ` -> `未` + `達`
+    //    fuses atomically into 1 unigram `みたつ -> 未達` (zero `み -> 未` pollution).
+    {
+        let mut s = Session::new(Arc::clone(&engine));
+        s.set_features(SessionFeatures::PERSONAL_LEARNING);
+        s.set_learner(Some(Arc::clone(&learner)));
+        type_str(&mut s, "mitatsu");
+        assert_eq!(s.handle_key(KeyEvent::plain(Key::Space)).preedit, "見立つ");
+        let _ = pick_cand(&mut s, "未");
+        assert_eq!(pick_cand(&mut s, "達"), "未達");
+    }
+    let st = learner.stats().expect("stats");
+    assert_eq!(st.unigram_count, 1);
+    assert_eq!(st.pair_count, 0);
+
+    // Recalls standalone, in-sentence bunsetsu (without breaking particles!),
+    // never splits longer base dictionary word `南巽`, and never pollutes `み`.
+    assert_eq!(
+        convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mitatsu"),
+        "未達"
+    );
+    assert_eq!(
+        convert_fresh(
+            &learner,
+            SessionFeatures::PERSONAL_LEARNING,
+            "nanigamitatsuka"
+        ),
+        "何が未達か"
+    );
+    assert_eq!(
+        convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mitatsudesu"),
+        "未達です"
+    );
+    assert_eq!(
+        convert_fresh(
+            &learner,
+            SessionFeatures::PERSONAL_LEARNING,
+            "minamitatsumi"
+        ),
+        "南巽"
+    );
+    assert_eq!(
+        convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mi"),
+        "見"
+    );
+
+    // 3. Disabling PERSONAL_LEARNING (e.g. secure input) disables OOV injection.
+    assert_eq!(
+        convert_fresh(&learner, SessionFeatures::NONE, "mitatsu"),
+        "見立つ"
+    );
+    assert_eq!(
+        convert_fresh(&learner, SessionFeatures::NONE, "nanigamitatsuka"),
+        "何が見た柄"
+    );
+
+    // 4. Single-segment candidate list exposes learned OOV as non-script Composed.
+    {
+        let mut s = Session::new(Arc::clone(&engine));
+        s.set_features(SessionFeatures::PERSONAL_LEARNING);
+        s.set_learner(Some(Arc::clone(&learner)));
+        type_str(&mut s, "mitatsu");
+        let r = s.handle_key(KeyEvent::plain(Key::Space));
+        assert_eq!(r.preedit, "未達");
+        let first = s.candidate(0).expect("first candidate");
+        assert_eq!(first.text, "未達");
+        assert_eq!(first.source, CandidateSource::Composed);
+    }
+
+    // 5. One `forget_last()` cleanly undoes the fused compound entry.
+    assert!(learner.forget_last().expect("forget_last"));
+    assert_eq!(learner.stats().expect("stats").unigram_count, 0);
+    assert_eq!(
+        convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mitatsu"),
+        "見立つ"
+    );
+    assert_eq!(
+        convert_fresh(
+            &learner,
+            SessionFeatures::PERSONAL_LEARNING,
+            "nanigamitatsuka"
+        ),
+        "何が見た柄"
+    );
+
+    // 6. Resizing `みたつ` to 1 segment and selecting composed `未達` also
+    //    learns and recalls identically across fresh sessions.
+    {
+        let mut s = Session::new(Arc::clone(&engine));
+        s.set_features(SessionFeatures::PERSONAL_LEARNING);
+        s.set_learner(Some(Arc::clone(&learner)));
+        type_str(&mut s, "mitatsu");
+        s.handle_key(KeyEvent::plain(Key::Space));
+        let shift_right = KeyEvent {
+            key: Key::Right,
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::NONE
+            },
+        };
+        s.handle_key(shift_right);
+        s.handle_key(shift_right);
+        assert_eq!(pick_cand(&mut s, "未達"), "未達");
+    }
+    assert_eq!(
+        convert_fresh(&learner, SessionFeatures::PERSONAL_LEARNING, "mitatsu"),
+        "未達"
+    );
+    assert_eq!(
+        convert_fresh(
+            &learner,
+            SessionFeatures::PERSONAL_LEARNING,
+            "nanigamitatsuka"
+        ),
+        "何が未達か"
+    );
+
+    // 7. Accumulating >= MAX_EXTRA_LATTICE_WORDS (32) unrelated session
+    //    adaptations must NEVER crowd out matching persisted M4 OOV words
+    //    in either lattice injection or single-segment candidate listing.
+    {
+        let mut adapt_table = crate::context::AdaptationTable::default();
+        for i in 0..40usize {
+            adapt_table.record(&format!("むかんけい{i}"), &format!("無関係{i}"));
+        }
+        let empty_wc = crate::context::WorkContext::default();
+        let bias = ConversionBias::from_session(
+            SessionFeatures::SESSION_ADAPTATION | SessionFeatures::PERSONAL_LEARNING,
+            &empty_wc,
+            "",
+            &adapt_table,
+            Some(learner.as_ref()),
+            "なにがみたつか",
+        )
+        .expect("bias with adaptations + learner");
+        let oov = bias.personal_oov_words(engine.dictionary().view(), "なにがみたつか", false);
+        assert_eq!(oov.len(), 1);
+        assert_eq!(oov[0].reading, "みたつ");
+        assert_eq!(oov[0].surface, "未達");
+
+        let plan = engine.plan_with(
+            &Reading::untyped("なにがみたつか"),
+            0..7,
+            Some(Arc::new(bias)),
+            None,
+        );
+        let shown: String = plan.segments.iter().map(|s| s.shown.as_str()).collect();
+        assert_eq!(shown, "何が未達か");
+    }
+}
+
+#[test]
+fn current_clause_left_context_handles_english_periods_and_unicode_separators() {
+    // English sentence-ending periods (Direct mode / bilingual editing) reset clause context.
+    assert_eq!(current_clause_left_context(Some("Fixed bug.")), None);
+    assert_eq!(current_clause_left_context(Some("Fixed bug. ")), None);
+    assert_eq!(current_clause_left_context(Some("\"Fixed bug.\" ")), None);
+    assert_eq!(
+        current_clause_left_context(Some("Updated README.md. ")),
+        None
+    );
+    assert_eq!(
+        current_clause_left_context(Some("Merged PR. 進めて")),
+        Some("進めて")
+    );
+    // Halfwidth / fullwidth Japanese periods and Unicode line/paragraph separators.
+    assert_eq!(current_clause_left_context(Some("確認した｡ ")), None);
+    assert_eq!(
+        current_clause_left_context(Some("提案手法を実装した．進めて")),
+        Some("進めて")
+    );
+    assert_eq!(
+        current_clause_left_context(Some("前の行\u{2028}進めて")),
+        Some("進めて")
+    );
+    assert_eq!(current_clause_left_context(Some("段落終端\u{2029} ")), None);
+    // Version numbers, decimals, filenames, initialisms, and abbreviations must NOT split.
+    assert_eq!(
+        current_clause_left_context(Some("v0.3.5 進めて")),
+        Some("v0.3.5 進めて")
+    );
+    assert_eq!(
+        current_clause_left_context(Some("3.14 進めて")),
+        Some("3.14 進めて")
+    );
+    assert_eq!(
+        current_clause_left_context(Some("３．１４は")),
+        Some("３．１４は")
+    );
+    assert_eq!(
+        current_clause_left_context(Some("Next.js 進めて")),
+        Some("Next.js 進めて")
+    );
+    assert_eq!(
+        current_clause_left_context(Some("e.g. 進めて")),
+        Some("e.g. 進めて")
+    );
+    assert_eq!(
+        current_clause_left_context(Some("Prof. James ")),
+        Some("Prof. James")
+    );
+    assert_eq!(current_clause_left_context(Some("Fig. 1 ")), Some("Fig. 1"));
+}
+
+#[test]
+fn preceding_sentence_passive_b2_and_lexical_repetition_veto_bypasses_are_blocked() {
+    use crate::dict::compile::{compile, Source};
+    use crate::{Image, Key, KeyEvent, PersonalLearner, Session, SessionFeatures};
+    use std::sync::Mutex;
+
+    let meta = "label\tpreceding-repeat-test\nbos_right_id\t0\neos_left_id\t0\n\
+        path_cost_margin\t4000\n\
+        unknown_kana\t1\t1\t5000\t1000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+    let connection = "3 3\n* * 100\n";
+    let boundary = "* * 1\n";
+    let entries = "そう\tそう\t1\t1\t1000\n\
+        そう\t沿う\t2\t2\t2000\n\
+        かんじ\t感じ\t1\t1\t1000\n";
+    let bytes = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile preceding repeat dict")
+    .image;
+    let dict = Dictionary::from_image(Image::new(bytes)).expect("open preceding repeat dict");
+    let engine = Arc::new(Engine::with_dictionary(dict));
+
+    struct RepeatInductionMockLm {
+        calls: Mutex<Vec<Option<String>>>,
+    }
+    impl SentenceReranker for RepeatInductionMockLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            self.calls.lock().unwrap().push(None);
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "そう感じ" => -10.0,
+                        "沿う感じ" => -26.8, // -16.8 nats context-free -> vetoed!
+                        _ => -15.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn score_candidates_with_context(
+            &self,
+            left_context: &str,
+            surfaces: &[&str],
+            _budget_ms: u32,
+        ) -> Option<Vec<f32>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Some(left_context.to_owned()));
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "そう感じ" => -10.0,
+                        // Whenever left_context contains "沿う" (even stripped to "沿う"),
+                        // induction head compresses drop to -3.5 nats (>= -5.5 M4, >= -7.2 B2).
+                        "沿う感じ" if left_context.contains("沿う") => -13.5,
+                        "沿う感じ" => -26.8,
+                        _ => -15.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "repeat-induction-mock"
+        }
+    }
+
+    let mock = Arc::new(RepeatInductionMockLm {
+        calls: Mutex::new(Vec::new()),
+    });
+    let lm: Arc<dyn SentenceReranker> = Arc::clone(&mock) as Arc<dyn SentenceReranker>;
+    let learner = Arc::new(PersonalLearner::new());
+    learner
+        .record_explicit_choice(None, "そう", "沿う")
+        .expect("record unigram");
+
+    let run = |ctx: &str, use_m4: bool| -> (String, Vec<Option<String>>) {
+        mock.calls.lock().unwrap().clear();
+        let mut s = Session::new(Arc::clone(&engine));
+        s.set_lm(Some(Arc::clone(&lm)));
+        if use_m4 {
+            s.set_learner(Some(Arc::clone(&learner)));
+            s.set_features(
+                SessionFeatures::WORK_CONTEXT
+                    | SessionFeatures::LM_RERANK
+                    | SessionFeatures::PERSONAL_LEARNING,
+            );
+        } else {
+            s.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+        }
+        s.set_context(1, ctx);
+        for ch in "soukanji".chars() {
+            s.handle_key(KeyEvent::plain(Key::Char(ch)));
+        }
+        let out = s.handle_key(KeyEvent::plain(Key::Space)).preedit.to_owned();
+        let calls = mock.calls.lock().unwrap().clone();
+        (out, calls)
+    };
+
+    // 1. Preceding sentence + bare repeated clause ("方針を確認した。沿う"):
+    //    both passive B2 and M4 unigram must strip to context-free None and veto!
+    let (out_b2, calls_b2) = run("方針を確認した。沿う", false);
+    assert_eq!(out_b2, "そう感じ");
+    assert_eq!(
+        calls_b2,
+        vec![Some("方針を確認した。沿う".to_owned()), None]
+    );
+
+    let (out_m4, calls_m4) = run("方針を確認した。沿う", true);
+    assert_eq!(out_m4, "そう感じ");
+    assert_eq!(
+        calls_m4,
+        vec![Some("方針を確認した。沿う".to_owned()), None]
+    );
+
+    // 2. Completed preceding sentence containing "沿う" ("方針に沿う。"):
+    //    cross-sentence lexical repetition triggers context-free recheck and vetoes!
+    let (out_sent, calls_sent) = run("方針に沿う。", true);
+    assert_eq!(out_sent, "そう感じ");
+    assert_eq!(calls_sent, vec![Some("方針に沿う。".to_owned()), None]);
+}
+
+#[test]
+fn stray_recovery_preserves_m4_oov_lm_veto_and_kana_split_guards() {
+    use crate::composer::Composer;
+    use crate::dict::compile::{compile, Source};
+    use crate::{Image, Key, KeyEvent, PersonalLearner, Session, SessionFeatures};
+
+    let meta = "\
+label\tstray-invariants
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t1\t1\t6000\t1500
+number\t1\t1\t3000
+literal\t2\t2\t3000
+symbol\t1\t1\t2500
+path_cost_margin\t10000
+";
+    let entries = "\
+きょう\t今日\t1\t1\t120
+こんにち\t今日\t1\t1\t780
+は\tは\t3\t3\t400
+こんにちは\tこんにちは\t3\t3\t1300
+よんで\t読んで\t1\t1\t1000
+よんで\t呼んで\t1\t1\t1200
+もらって\tもらって\t3\t3\t1000
+み\t見\t1\t1\t1500
+たつ\t立つ\t1\t1\t1500
+です\tです\t3\t3\t800
+";
+    let connection = "4 4\n* * 300\n";
+    let boundary = "* * 1\n1 3 0\n";
+    let compiled = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile stray invariants dict");
+    let dict = Dictionary::from_image(Image::new(compiled.image)).expect("open");
+    let engine = Arc::new(Engine::with_dictionary(dict));
+
+    struct StrayInvariantLm;
+    impl SentenceReranker for StrayInvariantLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        // Surface-only LM scores "今日は" higher than "こんにちは",
+                        // which must be clamped by splits_kana_word_into_secondary_heteronym!
+                        "今日は" => -5.0,
+                        "こんにちは" => -12.0,
+                        s if s.contains('s')
+                            || s.contains('S')
+                            || s.contains('A')
+                            || s.contains('X') =>
+                        {
+                            -35.0
+                        }
+                        "読んでもらって" => -10.0,
+                        "呼んでもらって" => -20.0, // -10.0 nats -> vetoed by 5.5-nat guard!
+                        "未達です" | "今日は未達です" => -10.0,
+                        "見立つです" | "今日は見立つです" => -16.0,
+                        _ => -20.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "stray-invariant-lm"
+        }
+    }
+    let lm: Arc<dyn SentenceReranker> = Arc::new(StrayInvariantLm);
+
+    // 1. "konnsnichiha" (intra-word `s` before `ni`) recovers to "こんにちは", NOT split heteronym "今日は".
+    let mut comp = Composer::new();
+    for ch in "konnsnichiha".chars() {
+        comp.insert(ch, engine.romaji());
+    }
+    let r_greet = comp.reading();
+    let plan_greet = engine.plan_with_lm(&r_greet, 0..r_greet.len(), Some(lm.as_ref()));
+    let shown_greet: String = plan_greet
+        .segments
+        .iter()
+        .map(|s| s.shown.as_str())
+        .collect();
+    assert_eq!(shown_greet, "こんにちは");
+
+    // 2. Stray recovery with active M4 learning preserves BOTH M4 OOV ("みたつ -> 未達")
+    //    AND the 5.5-nat LM sanity veto against uncontextualized M4 unigram ("よんで -> 呼んで").
+    let learner = Arc::new(PersonalLearner::new());
+    learner
+        .record_explicit_choice(None, "みたつ", "未達")
+        .expect("record OOV");
+    learner
+        .record_explicit_choice(None, "よんで", "呼んで")
+        .expect("record unigram");
+
+    let run_session = |keys: &str| -> String {
+        let mut s = Session::new(Arc::clone(&engine));
+        s.set_lm(Some(Arc::clone(&lm)));
+        s.set_learner(Some(Arc::clone(&learner)));
+        s.set_features(SessionFeatures::PERSONAL_LEARNING | SessionFeatures::LM_RERANK);
+        for ch in keys.chars() {
+            s.handle_key(KeyEvent::plain(Key::Char(ch)));
+        }
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit.to_owned()
+    };
+
+    assert_eq!(run_session("mitatsusdesu"), "未達です");
+    assert_eq!(run_session("mitastsudesu"), "未達です");
+    assert_eq!(run_session("yonndesmoratte"), "読んでもらって");
+
+    // 3. Segment resize (`Shift+Left` then `Shift+Right`) on a multi-segment
+    //    conversion also preserves stray-split M4 OOV recovery in the tail.
+    let mut s = Session::new(Arc::clone(&engine));
+    s.set_lm(Some(Arc::clone(&lm)));
+    s.set_learner(Some(Arc::clone(&learner)));
+    s.set_features(SessionFeatures::PERSONAL_LEARNING | SessionFeatures::LM_RERANK);
+    for ch in "kyouhamitastsudesu".chars() {
+        s.handle_key(KeyEvent::plain(Key::Char(ch)));
+    }
+    assert_eq!(
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "今日は未達です"
+    );
+    s.handle_key(KeyEvent {
+        key: Key::Left,
+        modifiers: crate::Modifiers::SHIFT,
+    });
+    let resized = s
+        .handle_key(KeyEvent {
+            key: Key::Right,
+            modifiers: crate::Modifiers::SHIFT,
+        })
+        .preedit
+        .to_owned();
+    assert_eq!(resized, "今日は未達です");
+}
+
+#[test]
+fn stage7_veto_applies_virtual_period_and_heteronym_reading_prior() {
+    use crate::dict::compile::{compile, Source};
+    use crate::{Image, Key, KeyEvent, PersonalLearner, Session, SessionFeatures};
+    use std::sync::Mutex;
+
+    // `path_cost_margin = 500` keeps `けが -> 汚` (cost 3800 vs `怪我` 2000) outside
+    // lattice `paths`, forcing Stage 7 `segment_override_vetoed_by_lm` to evaluate it!
+    // Meanwhile `汚` has primary reading `よご` (cost 1000) at the same POS=(1,1), giving
+    // `けが -> 汚` a heteronym reading log-prior of -(3800 - 1000)/500 = -5.6 nats
+    // (0.5 * -5.6 = -2.8 nats after gamma), AND `おなじにしよう` triggers `virtual_period`.
+    let meta = "label\tstage7-prior-period\nbos_right_id\t0\neos_left_id\t0\n\
+        path_cost_margin\t1200\n\
+        unknown_kana\t1\t1\t9000\t1000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+    let entries = "\
+        けが\t怪我\t1\t1\t2000\n\
+        けが\t汚\t1\t1\t4200\n\
+        よご\t汚\t1\t1\t1000\n\
+        おなじに\t同じに\t1\t1\t0\n\
+        しよう\t使用\t2\t2\t0\n\
+        しよ\tしよ\t3\t3\t26\n\
+        う\tう\t4\t4\t0\n\
+        。\t。\t5\t5\t0\n";
+    let connection = "\
+        6 6\n\
+        * * 500\n\
+        2 0 300\n\
+        2 5 2091\n\
+        4 0 259\n\
+        4 5 848\n\
+        5 0 0\n";
+    let boundary = "* * 1\n3 4 0\n";
+    let bytes = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile stage7 dict")
+    .image;
+    let dict = Dictionary::from_image(Image::new(bytes)).expect("open stage7 dict");
+    let engine = Arc::new(Engine::with_dictionary(dict));
+
+    struct Stage7MockLm {
+        last_pair: Mutex<Vec<String>>,
+    }
+    impl SentenceReranker for Stage7MockLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            if surfaces.len() == 2 {
+                *self.last_pair.lock().unwrap() =
+                    surfaces.iter().map(|s| (*s).to_owned()).collect();
+            }
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "怪我同じに使用。" => -25.0,
+                        "怪我同じにしよう。" => -20.0,
+                        // Surface LM drop is -4.0 nats (>= -5.5 without reading prior!),
+                        // BEFORE adding gamma * (-6.4) = -3.2 nats -> adjusted -7.2 < -5.5 -> VETO!
+                        "汚同じにしよう。" => -24.0,
+                        _ => -30.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "stage7-mock"
+        }
+    }
+
+    let mock = Arc::new(Stage7MockLm {
+        last_pair: Mutex::new(Vec::new()),
+    });
+    let lm: Arc<dyn SentenceReranker> = Arc::clone(&mock) as Arc<dyn SentenceReranker>;
+    let learner = Arc::new(PersonalLearner::new());
+    learner
+        .record_explicit_choice(None, "けが", "汚")
+        .expect("record けが->汚");
+
+    let mut s = Session::new(Arc::clone(&engine));
+    s.set_lm(Some(lm));
+    s.set_learner(Some(learner));
+    s.set_features(SessionFeatures::PERSONAL_LEARNING | SessionFeatures::LM_RERANK);
+    for ch in "kegaonajinishiyou".chars() {
+        s.handle_key(KeyEvent::plain(Key::Char(ch)));
+    }
+    let out = s.handle_key(KeyEvent::plain(Key::Space)).preedit.to_owned();
+    assert_eq!(out, "怪我同じにしよう");
+    let pair = mock.last_pair.lock().unwrap().clone();
+    assert_eq!(pair, vec!["怪我同じにしよう。", "汚同じにしよう。"]);
+}
+
+#[test]
+fn resize_focused_demotes_detached_kana_digit_and_forwards_lm_prefix() {
+    use crate::dict::compile::{build, PartEntry, Parts};
+    use crate::dict::ranking::RankingParts;
+    use crate::dict::{Specials, WordClass};
+    use crate::{Image, Key, KeyEvent, Modifiers, Session, SessionFeatures};
+    use std::sync::Mutex;
+
+    // Reproduces the `向こうにお願い` + `Shift+←` detached-digit trap under PairRanker:
+    // - `BOS(0) -> 2(pos=3 [number])` (`100`) is cheaper than `BOS(0) -> に(pos=2)` (`2500`),
+    //   which previously turned `におねがい` after `Shift+←` into `2お願い`!
+    // - Because `2` (`number`) has a segment boundary before `お願い` (`3 -> 1` boundary = true),
+    //   `detached_kana_digit_path_penalty` penalizes the detached kana-to-ASCII-digit
+    //   `2` by `+3,000`, keeping `に｜お願い` cleanly at #1 while leaving typed digits
+    //   (`2おねがい`) and counter-attached numerals (`2にん`) completely untouched.
+    let mut connection = vec![500i16; 25];
+    connection[2] = 2500; // 0 -> 2 (BOS -> particle に)
+    connection[3] = 100; // 0 -> 3 (BOS -> number 2)
+    connection[5 + 2] = -400; // 1 -> 2 (noun -> particle に)
+    connection[5 + 3] = 1800; // 1 -> 3 (noun -> number 2)
+    connection[2 * 5 + 1] = 0; // 2 -> 1 (particle に -> noun お願い)
+    connection[3 * 5 + 4] = 0; // 3 -> 4 (number 2 -> counter 人)
+    let mut boundary = vec![true; 25];
+    boundary[5 + 2] = false; // 1 -> 2 (向こう + に is one segment initially)
+    boundary[3 * 5 + 4] = false; // 3 -> 4 (2 + 人 is one segment)
+
+    let parts = Parts {
+        label: "resize-pos-test".to_owned(),
+        specials: Specials {
+            bos_right: 0,
+            eos_left: 0,
+            unknown_kana: WordClass {
+                left: 1,
+                right: 1,
+                cost: 9000,
+            },
+            unknown_kana_per_char: 1000,
+            unknown_kana_max_chars: 6,
+            number: WordClass {
+                left: 3,
+                right: 3,
+                cost: 900,
+            },
+            literal: WordClass {
+                left: 1,
+                right: 1,
+                cost: 900,
+            },
+            symbol: WordClass {
+                left: 1,
+                right: 1,
+                cost: 900,
+            },
+            path_cost_margin: 5000,
+        },
+        right_count: 5,
+        left_count: 5,
+        connection,
+        boundary,
+        entries: vec![
+            PartEntry {
+                reading: "むこう".to_owned(),
+                surface: "向こう".to_owned(),
+                left: 1,
+                right: 1,
+                cost: 1000,
+            },
+            PartEntry {
+                reading: "に".to_owned(),
+                surface: "に".to_owned(),
+                left: 2,
+                right: 2,
+                cost: 500,
+            },
+            PartEntry {
+                reading: "に".to_owned(),
+                surface: "2".to_owned(),
+                left: 3,
+                right: 3,
+                cost: 500,
+            },
+            PartEntry {
+                reading: "おねがい".to_owned(),
+                surface: "お願い".to_owned(),
+                left: 1,
+                right: 1,
+                cost: 1000,
+            },
+            PartEntry {
+                reading: "にん".to_owned(),
+                surface: "人".to_owned(),
+                left: 4,
+                right: 4,
+                cost: 500,
+            },
+        ],
+        ranking: Some(RankingParts {
+            pos_classes: vec![0; 5],
+            ..RankingParts::default()
+        }),
+    };
+    let bytes = build(parts).expect("compile resize-pos dict").image;
+    let dict = Dictionary::from_image(Image::new(bytes)).expect("open resize-pos dict");
+    let engine = Arc::new(Engine::with_dictionary(dict));
+
+    // Counter-attached kana numeral (`ににん` -> `2人`) stays untouched.
+    let counter_r = Reading::untyped("ににん");
+    assert_eq!(
+        engine.plan(&counter_r, 0..counter_r.len()).segments[0].shown,
+        "2人"
+    );
+
+    struct SeenCtxLm {
+        seen: Mutex<Vec<Option<String>>>,
+    }
+    impl SentenceReranker for SeenCtxLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            self.seen.lock().unwrap().push(None);
+            Some(vec![0.0; surfaces.len()])
+        }
+        fn score_candidates_with_context(
+            &self,
+            left_context: &str,
+            surfaces: &[&str],
+            _budget_ms: u32,
+        ) -> Option<Vec<f32>> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(Some(left_context.to_owned()));
+            Some(vec![0.0; surfaces.len()])
+        }
+        fn label(&self) -> &str {
+            "seen-ctx-lm"
+        }
+    }
+
+    let seen_lm = Arc::new(SeenCtxLm {
+        seen: Mutex::new(Vec::new()),
+    });
+    let lm_trait: Arc<dyn SentenceReranker> = Arc::clone(&seen_lm) as Arc<dyn SentenceReranker>;
+
+    let mut s = Session::new(Arc::clone(&engine));
+    s.set_lm(Some(lm_trait));
+    s.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+
+    for ch in "mukounionegai".chars() {
+        s.handle_key(KeyEvent::plain(Key::Char(ch)));
+    }
+    let init = s.handle_key(KeyEvent::plain(Key::Space));
+    assert_eq!(init.preedit, "向こうにお願い");
+    assert_eq!(init.segment_count, 2);
+    seen_lm.seen.lock().unwrap().clear();
+
+    // Shrink segment 0 (`むこうに` -> `むこう`): tail `におねがい` must stay `にお願い`
+    // (`向こう` | `に` | `お願い`), never `向こう2お願い`, AND empty-initial-context
+    // WORK_CONTEXT | LM_RERANK must pass `"向こう"` as `lm_left_context`!
+    let shrunk = s.handle_key(KeyEvent::with(Key::Left, Modifiers::SHIFT));
+    assert_eq!(shrunk.preedit, "向こうにお願い");
+    assert_eq!(shrunk.segment_count, 3);
+    assert_eq!(s.segment(0).unwrap().text, "向こう");
+    assert_eq!(s.segment(1).unwrap().text, "に");
+    assert_eq!(s.segment(2).unwrap().text, "お願い");
+    assert_eq!(
+        *seen_lm.seen.lock().unwrap(),
+        vec![Some("向こう".to_owned())]
+    );
+
+    // Moving focus to segment 1 (`に`) keeps `に` at #1 while `2` remains selectable.
+    let moved = s.handle_key(KeyEvent::plain(Key::Right));
+    assert_eq!(moved.focused_segment, 1);
+    assert_eq!(s.candidate(0).unwrap().text, "に");
+
+    // Move back to segment 0 and grow (`Shift+→`) restores `向こうに` | `お願い`.
+    let _ = s.handle_key(KeyEvent::plain(Key::Left));
+    let grown = s.handle_key(KeyEvent::with(Key::Right, Modifiers::SHIFT));
+    assert_eq!(grown.preedit, "向こうにお願い");
+    assert_eq!(grown.segment_count, 2);
+}

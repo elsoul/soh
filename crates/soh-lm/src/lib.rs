@@ -7,8 +7,10 @@
 //! Design invariants:
 //! - Only [`SohLm::open`] touches the file system, read-only, once.
 //! - After opening, [`SohLm`] is immutable and `Send + Sync`.
-//! - Scoring performs zero file I/O, spawns no threads, logs no text, and
-//!   returns `None` immediately when `budget_ms` expires (or when `budget_ms == 0`).
+//! - Scoring performs zero file I/O, spawns no threads during scoring (a
+//!   bounded persistent worker pool is initialized once at [`SohLm::open`] when
+//!   `threads > 1`), logs no text, and returns `None` immediately when
+//!   `budget_ms` expires (or when `budget_ms == 0`).
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod format;
@@ -1311,6 +1313,25 @@ mod tests {
             .expect("open system.sohdict");
         let engine = soh_core::Engine::with_dictionary(dict);
         let lm = SohLm::open(&lm_path).expect("open system.sohlm");
+        struct GenerousLm(SohLm);
+        impl soh_core::SentenceReranker for GenerousLm {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                self.0.score_candidates(surfaces, 5_000)
+            }
+            fn score_candidates_with_context(
+                &self,
+                left_context: &str,
+                surfaces: &[&str],
+                _budget_ms: u32,
+            ) -> Option<Vec<f32>> {
+                self.0
+                    .score_candidates_with_context(left_context, surfaces, 5_000)
+            }
+            fn label(&self) -> &str {
+                self.0.label()
+            }
+        }
+        let glm = GenerousLm(lm);
 
         let convert = |keys: &str| -> (String, soh_core::ConversionPlan, soh_core::Reading) {
             let mut c = soh_core::composer::Composer::new();
@@ -1318,7 +1339,7 @@ mod tests {
                 c.insert(ch, engine.romaji());
             }
             let reading = c.reading();
-            let plan = engine.plan_with_lm(&reading, 0..reading.len(), Some(&lm));
+            let plan = engine.plan_with_lm(&reading, 0..reading.len(), Some(&glm));
             let text: String = plan.segments.iter().map(|s| s.shown.as_str()).collect();
             (text, plan, reading)
         };
@@ -1784,6 +1805,7 @@ mod tests {
             ("いきたい", "生きたい"),
             ("いきたいです", "生きたいです"),
             ("こうせき", "鉱石"),
+            ("そう", "沿う"),
         ] {
             learner
                 .record_explicit_choice(None, reading, surface)
@@ -1870,6 +1892,24 @@ mod tests {
                 "そう感じましたか？",
             ),
             (
+                Some("方針を確認した。沿う"),
+                "soukannjimashitaka?",
+                false,
+                "そう感じましたか？",
+            ),
+            (
+                Some("方針を確認した。沿う"),
+                "soukannjimashitaka?",
+                true,
+                "そう感じましたか？",
+            ),
+            (
+                Some("方針に沿う。"),
+                "soukannjimashitaka?",
+                true,
+                "そう感じましたか？",
+            ),
+            (
                 Some("進めて生きたいです。進めて"),
                 "ikitaidesu.",
                 false,
@@ -1907,6 +1947,8 @@ mod tests {
             (None, "oku", "置く"),
             (None, "ikitai", "生きたい"),
             (Some("名前を"), "yonnde", "呼んで"),
+            (Some("Fixed bug. "), "yonnde", "呼んで"),
+            (Some("Updated README.md. "), "oku", "置く"),
             (Some("机に"), "oku", "置く"),
             (Some("ここに"), "oku", "置く"),
             (Some("自由に"), "ikitai", "生きたい"),
@@ -1944,8 +1986,14 @@ mod tests {
             ("dokyumenntowoyonnde", "ドキュメントを読んで"),
             ("roguwoyonnde", "ログを読んで"),
             ("puronnputowoyomu", "プロンプトを読む"),
+            ("senseijkonnnichiha", "先生こんにちは"),
         ] {
             assert_eq!(run(None, keys, false), expected, "dev yomu cue keys={keys}");
         }
+        assert_eq!(
+            run(None, "ronnbunnmoyonndesmoratteoku?", true),
+            "論文も読んでもらっておく？",
+            "post-stray-recovery Stage 7 must still enforce 5.5-nat LM veto on M4 unigrams"
+        );
     }
 }

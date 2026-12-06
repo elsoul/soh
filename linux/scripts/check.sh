@@ -41,21 +41,21 @@ echo "== 3. linked shared libraries"
 if command -v ldd >/dev/null 2>&1; then
   libs="$(ldd "$BIN")"
   echo "$libs"
-  if printf '%s\n' "$libs" | grep -E 'libcurl|libssl|libcrypto|libXtst|libX11|libwayland-client' >/dev/null; then
+  if printf '%s\n' "$libs" | grep -E 'libcurl|libssl|libcrypto|libsoup|libnghttp2|libgnutls|libXtst|libX11|libwayland-client' >/dev/null; then
     err "unexpected networking/X11-capture library linked"
   fi
 fi
 
 echo "== 4. host source privacy & zero-direct-IO audit"
 HOST_SRCS=("$ROOT/linux/ibus/soh_ibus_logic.c" "$ROOT/linux/ibus/soh_ibus_learner.c" "$ROOT/linux/ibus/soh_ibus_engine.c" "$ROOT/linux/ibus/main.c")
-if grep -n -E '\b(socket|connect|getaddrinfo|fopen|open|unlink|remove|rename)[[:space:]]*\(|\b(curl_|SSL_)' "${HOST_SRCS[@]}" >/dev/null; then
-  grep -n -E '\b(socket|connect|getaddrinfo|fopen|open|unlink|remove|rename)[[:space:]]*\(|\b(curl_|SSL_)' "${HOST_SRCS[@]}" >&2
-  err "unexpected direct networking or file I/O call in linux/ibus host sources"
+if grep -n -E '\b(socket|socketpair|connect|bind|listen|sendto|sendmsg|getaddrinfo|getnameinfo|dlopen|dlsym|fopen|open|unlink|remove|rename)[[:space:]]*\(|\b(curl_|SSL_|soup_session)' "${HOST_SRCS[@]}" >/dev/null; then
+  grep -n -E '\b(socket|socketpair|connect|bind|listen|sendto|sendmsg|getaddrinfo|getnameinfo|dlopen|dlsym|fopen|open|unlink|remove|rename)[[:space:]]*\(|\b(curl_|SSL_|soup_session)' "${HOST_SRCS[@]}" >&2
+  err "unexpected direct networking, dynamic-loader, or file I/O call in linux/ibus host sources"
 else
-  echo "host sources: zero direct networking or file I/O calls"
+  echo "host sources: zero direct networking, dynamic-loader, or file I/O calls"
 fi
 if command -v nm >/dev/null 2>&1; then
-  net_syms="$(nm -u "$BIN" | grep -E ' (socket|connect|getaddrinfo|gethostbyname|SSL_connect|curl_easy_init)(@|$)' || true)"
+  net_syms="$(nm -u "$BIN" | grep -E ' (socket|socketpair|connect|bind|listen|sendto|sendmsg|getaddrinfo|getnameinfo|gethostbyname|SSL_connect|curl_easy_init|soup_session_new)(@|$)' || true)"
   if [ -n "$net_syms" ]; then
     printf '%s\n' "$net_syms" >&2
     err "unexpected networking symbol imported by $BIN"

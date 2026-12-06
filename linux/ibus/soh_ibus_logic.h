@@ -223,6 +223,52 @@ bool soh_ibus_page_digit_index(uint32_t selected_index,
  * `1` when `ncpu < 4`, otherwise `clamp(ncpu / 2, 1, 6)`. */
 int soh_ibus_default_blas_threads(long ncpu);
 
+/* Maximum number of candidate data-file paths and maximum UTF-8 byte length
+ * (including NUL) produced by soh_ibus_build_data_candidates. */
+#define SOH_IBUS_MAX_DATA_CANDIDATES 6u
+#define SOH_IBUS_MAX_PATH_BYTES      1024u
+
+/* Populates `out_paths` with deduplicated candidate paths for `filename`
+ * (e.g. "system.sohdict" or "system.sohlm") in deterministic priority order:
+ *   1. Explicit `env_override` ($SOH_DICT_PATH / $SOH_LM_PATH), if non-empty.
+ *   2. Sibling `<prefix>/share/soh/<filename>` when `exe_path` resides in
+ *      `<prefix>/libexec/<bin>` (ensuring `/usr/libexec/ibus-engine-soh` from
+ *      the `.deb` package prefers `/usr/share/soh` over stale files in
+ *      `~/.local/share/soh` or `/usr/local/share/soh`).
+ *   3. `$XDG_DATA_HOME/soh/<filename>` (if `xdg_data_home` is non-empty), else
+ *      `$HOME/.local/share/soh/<filename>` (if `home_dir` is non-empty).
+ *   4. `<default_datadir>/<filename>` (if `default_datadir` is non-empty).
+ *   5. `/usr/share/soh/<filename>`.
+ * Performs zero file or environment I/O. Returns the number of paths written. */
+size_t soh_ibus_build_data_candidates(
+    const char *env_override,
+    const char *exe_path,
+    const char *xdg_data_home,
+    const char *home_dir,
+    const char *default_datadir,
+    const char *filename,
+    char out_paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES]);
+
+/* Tries each path in `paths[0..count)` via soh_engine_new_with_dictionary
+ * until one succeeds with SOH_STATUS_OK. Sets `*out_chosen_index` (when
+ * non-NULL) to the winning slot and returns SOH_STATUS_OK, or returns the last
+ * error status (SOH_STATUS_DICTIONARY when `count == 0`) with `*out_engine = NULL`. */
+int32_t soh_ibus_open_engine_from_candidates(
+    const char paths[][SOH_IBUS_MAX_PATH_BYTES],
+    size_t count,
+    SohEngine **out_engine,
+    size_t *out_chosen_index);
+
+/* Tries each path in `paths[0..count)` via soh_lm_open until one succeeds with
+ * SOH_STATUS_OK. Sets `*out_chosen_index` (when non-NULL) to the winning slot
+ * and returns SOH_STATUS_OK, or returns the last error status
+ * (SOH_STATUS_MODEL when `count == 0`) with `*out_lm = NULL`. */
+int32_t soh_ibus_open_lm_from_candidates(
+    const char paths[][SOH_IBUS_MAX_PATH_BYTES],
+    size_t count,
+    SohLm **out_lm,
+    size_t *out_chosen_index);
+
 #ifdef __cplusplus
 }
 #endif

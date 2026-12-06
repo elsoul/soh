@@ -7,7 +7,7 @@
 param(
     [switch]$SkipCore,
     [switch]$SkipTests,
-    [string]$Version = "0.3.5",
+    [string]$Version = "0.3.6",
     [string]$DictPath = "",
     [string]$LmPath = ""
 )
@@ -132,7 +132,8 @@ if ($LASTEXITCODE -ne 0) { throw "cl.exe host_harness.exe failed" }
 
 # 5. Static PE import privacy & zero-redistributable audit.
 Write-Host "== Auditing PE imports (zero network DLLs, zero VC++ redistributable DLLs)"
-$ForbiddenImports = @("winhttp.dll", "wininet.dll", "urlmon.dll", "ws2_32.dll", "wsock32.dll", "dnsapi.dll", "vcruntime140", "msvcp140")
+$ForbiddenImports = @("winhttp.dll", "wininet.dll", "urlmon.dll", "ws2_32.dll", "wsock32.dll", "mswsock.dll", "dnsapi.dll", "iphlpapi.dll", "cryptnet.dll", "webservices.dll", "httpapi.dll", "vcruntime140", "msvcp140")
+$ForbiddenSymbols = @("WSAStartup", "WinHttpOpen", "InternetOpenA", "InternetOpenW", "URLDownloadToFile")
 foreach ($binName in @("soh_tsf.dll", "soh-server.exe")) {
     $binPath = Join-Path $OutDir $binName
     $impOut = & dumpbin.exe /nologo /imports $binPath 2>&1
@@ -147,6 +148,11 @@ foreach ($binName in @("soh_tsf.dll", "soh-server.exe")) {
             if ($dll -like "*$bad*") {
                 throw "Privacy/runtime check failed: $binName imports forbidden DLL '$dll'"
             }
+        }
+    }
+    foreach ($sym in $ForbiddenSymbols) {
+        if ($impOut -match "\b$sym\b") {
+            throw "Privacy/runtime check failed: $binName imports forbidden networking symbol '$sym'"
         }
     }
 }

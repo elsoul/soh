@@ -29,8 +29,8 @@ bash ./scripts/build-lm.sh --fetch
 # 2. Build soh_ffi.lib, soh-server.exe, soh_tsf.dll, and run headless verification harness
 pwsh -File windows/scripts/build.ps1
 
-# 3. Package one-click installer (target/packages/Soh-0.3.5-x64-setup.exe)
-pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.5
+# 3. Package one-click installer (target/packages/Soh-0.3.6-x64-setup.exe)
+pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.6
 ```
 
 ## Architecture & Signing

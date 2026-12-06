@@ -4,6 +4,7 @@
 # Usage:
 #   sudo linux/scripts/install.sh            # recommended on Ubuntu 26.04 (GNOME/IBus)
 #   linux/scripts/install.sh --user          # rootless install into ~/.local
+#   linux/scripts/install.sh --allow-minimal # allow installing without system.sohdict
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -12,14 +13,16 @@ BIN_SRC="$STAGE/libexec/ibus-engine-soh"
 DATA_SRC="$STAGE/share/soh"
 XML_TMPL="$ROOT/linux/ibus/soh.xml.in"
 ICON_SRC="$ROOT/assets/brand/logos/soh-symbol-ruby.svg"
-VERSION="0.3.5"
+VERSION="0.3.6"
 
 mode="system"
+allow_minimal=0
 for arg in "$@"; do
   case "$arg" in
     --system) mode="system" ;;
     --user) mode="user" ;;
-    -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
+    --allow-minimal) allow_minimal=1 ;;
+    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
     *) echo "error: unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -31,6 +34,11 @@ fi
 
 if [ ! -x "$BIN_SRC" ]; then
   echo "error: $BIN_SRC not found. Run linux/scripts/build.sh first." >&2
+  exit 2
+fi
+
+if [ "$allow_minimal" = 0 ] && [ ! -f "$DATA_SRC/system.sohdict" ]; then
+  echo "error: $DATA_SRC/system.sohdict not found (build dictionary via scripts/build-dictionary.sh --fetch before linux/scripts/build.sh, or pass --allow-minimal)." >&2
   exit 2
 fi
 
