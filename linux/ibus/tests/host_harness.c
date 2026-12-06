@@ -610,11 +610,11 @@ static void test_real_dict_and_lm_if_present(const char *dict_path, const char *
             (void)fclose(fl);
         }
 
-        char dict_slots[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES];
+        SohIBusPathSlot dict_slots[SOH_IBUS_MAX_DATA_CANDIDATES];
         memset(dict_slots, 0, sizeof(dict_slots));
-        snprintf(dict_slots[0], SOH_IBUS_MAX_PATH_BYTES, "%s", bad_dict);
-        snprintf(dict_slots[1], SOH_IBUS_MAX_PATH_BYTES, "%s/missing.sohdict", tmp_dir);
-        snprintf(dict_slots[2], SOH_IBUS_MAX_PATH_BYTES, "%s", dict_path);
+        snprintf(dict_slots[0].path, SOH_IBUS_MAX_PATH_BYTES, "%s", bad_dict);
+        snprintf(dict_slots[1].path, SOH_IBUS_MAX_PATH_BYTES, "%s/missing.sohdict", tmp_dir);
+        snprintf(dict_slots[2].path, SOH_IBUS_MAX_PATH_BYTES, "%s", dict_path);
 
         SohEngine *fb_eng = NULL;
         size_t chosen_dict = 99u;
@@ -632,11 +632,11 @@ static void test_real_dict_and_lm_if_present(const char *dict_path, const char *
                   none_eng == NULL,
               "all-invalid dictionary slots fail cleanly without crashing");
 
-        char lm_slots[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES];
+        SohIBusPathSlot lm_slots[SOH_IBUS_MAX_DATA_CANDIDATES];
         memset(lm_slots, 0, sizeof(lm_slots));
-        snprintf(lm_slots[0], SOH_IBUS_MAX_PATH_BYTES, "%s", bad_lm);
-        snprintf(lm_slots[1], SOH_IBUS_MAX_PATH_BYTES, "%s/missing.sohlm", tmp_dir);
-        snprintf(lm_slots[2], SOH_IBUS_MAX_PATH_BYTES, "%s", lm_path);
+        snprintf(lm_slots[0].path, SOH_IBUS_MAX_PATH_BYTES, "%s", bad_lm);
+        snprintf(lm_slots[1].path, SOH_IBUS_MAX_PATH_BYTES, "%s/missing.sohlm", tmp_dir);
+        snprintf(lm_slots[2].path, SOH_IBUS_MAX_PATH_BYTES, "%s", lm_path);
 
         SohLm *fb_lm = NULL;
         size_t chosen_lm = 99u;
@@ -654,7 +654,7 @@ static void test_real_dict_and_lm_if_present(const char *dict_path, const char *
 }
 
 static void test_data_candidate_resolution(void) {
-    char paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES];
+    SohIBusPathSlot paths[SOH_IBUS_MAX_DATA_CANDIDATES];
 
     /* 1. Debian .deb binary (/usr/libexec/ibus-engine-soh) MUST prioritize
      *    /usr/share/soh ahead of ~/.local/share/soh and /usr/local/share/soh,
@@ -668,11 +668,11 @@ static void test_data_candidate_resolution(void) {
         "system.sohdict",
         paths);
     CHECK(n == 3u, ".deb binary yields 3 deduplicated candidate paths");
-    CHECK(strcmp(paths[0], "/usr/share/soh/system.sohdict") == 0,
+    CHECK(strcmp(paths[0].path, "/usr/share/soh/system.sohdict") == 0,
           ".deb slot 0 is /usr/share/soh/system.sohdict");
-    CHECK(strcmp(paths[1], "/home/alice/.local/share/soh/system.sohdict") == 0,
+    CHECK(strcmp(paths[1].path, "/home/alice/.local/share/soh/system.sohdict") == 0,
           ".deb slot 1 is ~/.local/share/soh/system.sohdict");
-    CHECK(strcmp(paths[2], "/usr/local/share/soh/system.sohdict") == 0,
+    CHECK(strcmp(paths[2].path, "/usr/local/share/soh/system.sohdict") == 0,
           ".deb slot 2 is /usr/local/share/soh/system.sohdict");
 
     /* 2. Explicit env override ($SOH_DICT_PATH) always comes first. */
@@ -685,13 +685,13 @@ static void test_data_candidate_resolution(void) {
         "system.sohdict",
         paths);
     CHECK(n == 4u, "env override + .deb yields 4 deduplicated paths");
-    CHECK(strcmp(paths[0], "/opt/custom/my.sohdict") == 0,
+    CHECK(strcmp(paths[0].path, "/opt/custom/my.sohdict") == 0,
           "env override occupies slot 0");
-    CHECK(strcmp(paths[1], "/usr/share/soh/system.sohdict") == 0,
+    CHECK(strcmp(paths[1].path, "/usr/share/soh/system.sohdict") == 0,
           ".deb sibling share/soh occupies slot 1");
-    CHECK(strcmp(paths[2], "/run/xdg/soh/system.sohdict") == 0,
+    CHECK(strcmp(paths[2].path, "/run/xdg/soh/system.sohdict") == 0,
           "XDG_DATA_HOME (trailing slash stripped) occupies slot 2");
-    CHECK(strcmp(paths[3], "/usr/local/share/soh/system.sohdict") == 0,
+    CHECK(strcmp(paths[3].path, "/usr/local/share/soh/system.sohdict") == 0,
           "default_datadir (trailing slash stripped) occupies slot 3");
 
     /* 3. Developer system install (/usr/local/libexec/ibus-engine-soh) prefers
@@ -705,12 +705,12 @@ static void test_data_candidate_resolution(void) {
         "system.sohlm",
         paths);
     CHECK(n == 3u, "/usr/local/libexec binary yields 3 deduplicated paths");
-    CHECK(strcmp(paths[0], "/usr/local/share/soh/system.sohlm") == 0,
+    CHECK(strcmp(paths[0].path, "/usr/local/share/soh/system.sohlm") == 0,
           "/usr/local/libexec slot 0 is /usr/local/share/soh/system.sohlm");
-    CHECK(strcmp(paths[1], "/home/alice/.local/share/soh/system.sohlm") == 0,
+    CHECK(strcmp(paths[1].path, "/home/alice/.local/share/soh/system.sohlm") == 0,
           "/usr/local/libexec slot 1 is ~/.local/share/soh/system.sohlm");
-    CHECK(strcmp(paths[2], "/usr/share/soh/system.sohlm") == 0,
-          "/usr/local/libexec slot 2 is /usr/share/soh/system.sohlm");
+    CHECK(strcmp(paths[2].path, "/usr/share/soh/system.sohlm") == 0,
+          "/usr/share/soh/system.sohlm occupies slot 2");
 
     /* 4. User rootless install (~/.local/libexec/ibus-engine-soh) deduplicates XDG/HOME. */
     n = soh_ibus_build_data_candidates(
@@ -722,7 +722,7 @@ static void test_data_candidate_resolution(void) {
         "system.sohdict",
         paths);
     CHECK(n == 3u, "~/.local/libexec binary yields 3 deduplicated paths");
-    CHECK(strcmp(paths[0], "/home/alice/.local/share/soh/system.sohdict") == 0,
+    CHECK(strcmp(paths[0].path, "/home/alice/.local/share/soh/system.sohdict") == 0,
           "~/.local/libexec slot 0 is ~/.local/share/soh/system.sohdict");
 }
 

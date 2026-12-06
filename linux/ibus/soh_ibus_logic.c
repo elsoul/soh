@@ -518,7 +518,7 @@ static size_t strip_trailing_slashes_len(const char *s) {
 }
 
 static void push_unique_path(
-    char out_paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES],
+    SohIBusPathSlot out_paths[SOH_IBUS_MAX_DATA_CANDIDATES],
     size_t *inout_count,
     const char *full_path) {
     if (full_path == NULL || full_path[0] == '\0' ||
@@ -530,16 +530,16 @@ static void push_unique_path(
         return;
     }
     for (size_t i = 0u; i < *inout_count; ++i) {
-        if (strcmp(out_paths[i], full_path) == 0) {
+        if (strcmp(out_paths[i].path, full_path) == 0) {
             return;
         }
     }
-    memcpy(out_paths[*inout_count], full_path, len + 1u);
+    memcpy(out_paths[*inout_count].path, full_path, len + 1u);
     *inout_count += 1u;
 }
 
 static void push_joined_dir_file(
-    char out_paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES],
+    SohIBusPathSlot out_paths[SOH_IBUS_MAX_DATA_CANDIDATES],
     size_t *inout_count,
     const char *dir,
     size_t dir_len,
@@ -585,7 +585,7 @@ size_t soh_ibus_build_data_candidates(
     const char *home_dir,
     const char *default_datadir,
     const char *filename,
-    char out_paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES]) {
+    SohIBusPathSlot out_paths[SOH_IBUS_MAX_DATA_CANDIDATES]) {
     if (out_paths == NULL || filename == NULL || filename[0] == '\0') {
         return 0u;
     }
@@ -638,7 +638,7 @@ size_t soh_ibus_build_data_candidates(
 }
 
 int32_t soh_ibus_open_engine_from_candidates(
-    const char paths[][SOH_IBUS_MAX_PATH_BYTES],
+    const SohIBusPathSlot *paths,
     size_t count,
     SohEngine **out_engine,
     size_t *out_chosen_index) {
@@ -654,14 +654,14 @@ int32_t soh_ibus_open_engine_from_candidates(
     }
     int32_t last_st = SOH_STATUS_DICTIONARY;
     for (size_t i = 0u; i < count; ++i) {
-        if (paths[i][0] == '\0') {
+        if (paths[i].path[0] == '\0') {
             continue;
         }
         SohEngine *eng = NULL;
         const int32_t st = soh_engine_new_with_dictionary(
             SOH_ABI_VERSION,
-            (const uint8_t *)paths[i],
-            strlen(paths[i]),
+            (const uint8_t *)paths[i].path,
+            strlen(paths[i].path),
             &eng);
         if (st == SOH_STATUS_OK && eng != NULL) {
             *out_engine = eng;
@@ -676,7 +676,7 @@ int32_t soh_ibus_open_engine_from_candidates(
 }
 
 int32_t soh_ibus_open_lm_from_candidates(
-    const char paths[][SOH_IBUS_MAX_PATH_BYTES],
+    const SohIBusPathSlot *paths,
     size_t count,
     SohLm **out_lm,
     size_t *out_chosen_index) {
@@ -692,14 +692,14 @@ int32_t soh_ibus_open_lm_from_candidates(
     }
     int32_t last_st = SOH_STATUS_MODEL;
     for (size_t i = 0u; i < count; ++i) {
-        if (paths[i][0] == '\0') {
+        if (paths[i].path[0] == '\0') {
             continue;
         }
         SohLm *lm = NULL;
         const int32_t st = soh_lm_open(
             SOH_ABI_VERSION,
-            (const uint8_t *)paths[i],
-            strlen(paths[i]),
+            (const uint8_t *)paths[i].path,
+            strlen(paths[i].path),
             &lm);
         if (st == SOH_STATUS_OK && lm != NULL) {
             *out_lm = lm;

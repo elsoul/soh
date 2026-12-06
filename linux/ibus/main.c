@@ -74,7 +74,7 @@ static char *resolve_learner_path(void) {
 }
 
 typedef struct LmLoadArgs {
-    char paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES];
+    SohIBusPathSlot paths[SOH_IBUS_MAX_DATA_CANDIDATES];
     size_t path_count;
     SohSharedRuntime *runtime;
 } LmLoadArgs;
@@ -179,7 +179,7 @@ int main(int argc, char **argv) {
     const char *xdg_data = getenv("XDG_DATA_HOME");
     const char *home_dir = getenv("HOME");
 
-    char dict_paths[SOH_IBUS_MAX_DATA_CANDIDATES][SOH_IBUS_MAX_PATH_BYTES];
+    SohIBusPathSlot dict_paths[SOH_IBUS_MAX_DATA_CANDIDATES];
     const size_t dict_count = soh_ibus_build_data_candidates(
         getenv("SOH_DICT_PATH"), exe_path, xdg_data, home_dir,
         SOH_DATADIR, "system.sohdict", dict_paths);
