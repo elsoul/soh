@@ -89,11 +89,22 @@ constexpr uint32_t kWinModCapsLock = 1u << 4;
 
 /* Abstracted secure-field signal flags from TSF / Win32. */
 constexpr uint32_t kSecureTfSecureMode = 1u << 0;
-constexpr uint32_t kSecureTsNoHiddenText = 1u << 1;
+constexpr uint32_t kSecureInputScopePassword = 1u << 1;
 constexpr uint32_t kSecureEsPassword = 1u << 2;
 constexpr uint32_t kSecureKeyboardDisabled = 1u << 3;
 constexpr uint32_t kSecureEmPasswordChar = 1u << 4;
 constexpr uint32_t kSecureEmptyContext = 1u << 5;
+constexpr uint32_t kSecureInputScopePrivate = 1u << 6;
+
+/* Abstracted InputScope enum values from <inputscope.h> (pure constants so
+ * soh_win_logic needs no Windows SDK headers). */
+constexpr uint32_t kInputScopeDefault = 0u;
+constexpr uint32_t kInputScopePassword = 31u;           /* IS_PASSWORD */
+constexpr uint32_t kInputScopePrivate = 61u;            /* IS_PRIVATE */
+constexpr uint32_t kInputScopeNumericPassword = 63u;    /* IS_NUMERIC_PASSWORD */
+constexpr uint32_t kInputScopeNumericPin = 64u;         /* IS_NUMERIC_PIN */
+constexpr uint32_t kInputScopeAlphanumericPin = 65u;    /* IS_ALPHANUMERIC_PIN */
+constexpr uint32_t kInputScopeAlphanumericPinSet = 66u; /* IS_ALPHANUMERIC_PIN_SET */
 
 enum class ActionKind : uint32_t {
     Ignore = 0,
@@ -113,6 +124,7 @@ struct KeyAction {
 };
 
 bool IsModifierVk(uint32_t vk);
+uint32_t ClassifyInputScopes(const uint32_t *scopes, size_t count);
 bool IsSecureField(uint32_t secure_flags);
 uint32_t EffectiveFeatureMask(bool secure, bool personal_learning_enabled);
 
@@ -169,6 +181,7 @@ enum class IpcOp : uint32_t {
     UpdateCaret = 12,
     CloseSession = 13,
     Shutdown = 14,
+    FocusChanged = 15,
 };
 
 struct IpcRect {
@@ -191,6 +204,7 @@ struct IpcRequest {
     bool has_caret_rect = false;
     bool has_context = false;
     bool secure = false;
+    bool has_secure = false;
     std::string context_utf8;
 };
 

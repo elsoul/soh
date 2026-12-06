@@ -15,6 +15,35 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Compile-time ABI guards: ensure pure-C constants in soh_ibus_logic.h never
+ * drift from <ibus.h> enum values. */
+_Static_assert(SOH_IBUS_PURPOSE_PASSWORD == (uint32_t)IBUS_INPUT_PURPOSE_PASSWORD,
+               "SOH_IBUS_PURPOSE_PASSWORD must match IBUS_INPUT_PURPOSE_PASSWORD");
+_Static_assert(SOH_IBUS_PURPOSE_PIN == (uint32_t)IBUS_INPUT_PURPOSE_PIN,
+               "SOH_IBUS_PURPOSE_PIN must match IBUS_INPUT_PURPOSE_PIN");
+_Static_assert(SOH_IBUS_HINT_PRIVATE == (uint32_t)IBUS_INPUT_HINT_PRIVATE,
+               "SOH_IBUS_HINT_PRIVATE must match IBUS_INPUT_HINT_PRIVATE");
+#ifdef IBUS_CHECK_VERSION
+#if IBUS_CHECK_VERSION(1, 5, 34)
+_Static_assert(SOH_IBUS_HINT_HIDDEN_TEXT == (uint32_t)IBUS_INPUT_HINT_HIDDEN_TEXT,
+               "SOH_IBUS_HINT_HIDDEN_TEXT must match IBUS_INPUT_HINT_HIDDEN_TEXT");
+#endif
+#endif
+_Static_assert(SOH_IBUS_SHIFT_MASK == (uint32_t)IBUS_SHIFT_MASK,
+               "SOH_IBUS_SHIFT_MASK must match IBUS_SHIFT_MASK");
+_Static_assert(SOH_IBUS_LOCK_MASK == (uint32_t)IBUS_LOCK_MASK,
+               "SOH_IBUS_LOCK_MASK must match IBUS_LOCK_MASK");
+_Static_assert(SOH_IBUS_CONTROL_MASK == (uint32_t)IBUS_CONTROL_MASK,
+               "SOH_IBUS_CONTROL_MASK must match IBUS_CONTROL_MASK");
+_Static_assert(SOH_IBUS_MOD1_MASK == (uint32_t)IBUS_MOD1_MASK,
+               "SOH_IBUS_MOD1_MASK must match IBUS_MOD1_MASK");
+_Static_assert(SOH_IBUS_SUPER_MASK == (uint32_t)IBUS_SUPER_MASK,
+               "SOH_IBUS_SUPER_MASK must match IBUS_SUPER_MASK");
+_Static_assert(SOH_IBUS_META_MASK == (uint32_t)IBUS_META_MASK,
+               "SOH_IBUS_META_MASK must match IBUS_META_MASK");
+_Static_assert(SOH_IBUS_RELEASE_MASK == (uint32_t)IBUS_RELEASE_MASK,
+               "SOH_IBUS_RELEASE_MASK must match IBUS_RELEASE_MASK");
+
 static SohSharedRuntime *g_runtime = NULL;
 static uint64_t g_next_scope_id = 1u;
 
@@ -35,10 +64,9 @@ struct _SohIBusEngine {
     const SohLm *attached_lm;
     SohLearner *attached_learner;
 
-    bool secure_field;
+    SohIBusFocusState focus_state;
     bool has_preedit;
     bool candidates_visible;
-    bool client_supports_surrounding;
 
     IBusLookupTable *lookup_table;
     uint64_t rendered_list_id;
@@ -95,7 +123,7 @@ static void sync_session_policy(SohIBusEngine *self) {
         return;
     }
 
-    if (self->secure_field) {
+    if (self->focus_state.secure_field) {
         /* 5-layer password/PIN/private isolation (mirrors macOS Secure Event Input). */
         if (!self->features_initialized || self->applied_features != 0u) {
             (void)soh_session_set_features(self->session, 0u);
@@ -137,10 +165,16 @@ static void sync_session_policy(SohIBusEngine *self) {
 }
 
 static void refresh_surrounding_context(SohIBusEngine *self) {
-    if (self->session == NULL || self->secure_field) {
+    if (self->session == NULL || self->focus_state.secure_field) {
         return;
     }
     if ((self->applied_features & SOH_FEATURE_WORK_CONTEXT) == 0u) {
+        return;
+    }
+    if (!self->focus_state.client_supports_surrounding) {
+        /* Never read stale libibus cached surrounding text when the active
+         * client has not advertised surrounding text for this focus epoch. */
+        (void)soh_session_clear_context(self->session);
         return;
     }
 
@@ -153,6 +187,9 @@ static void refresh_surrounding_context(SohIBusEngine *self) {
                                      &anchor_pos);
     if (surrounding == NULL || surrounding->text == NULL ||
         surrounding->text[0] == '\0') {
+        if (surrounding != NULL) {
+            g_object_unref(surrounding);
+        }
         (void)soh_session_clear_context(self->session);
         return;
     }
@@ -173,6 +210,10 @@ static void refresh_surrounding_context(SohIBusEngine *self) {
     } else {
         (void)soh_session_clear_context(self->session);
     }
+    /* ibus_engine_get_surrounding_text() returns an owned g_object_ref() in
+     * upstream libibus; release immediately so raw surrounding text is never
+     * retained on the heap after copying the bounded slice into soh-core. */
+    g_object_unref(surrounding);
 }
 
 static char *dup_soh_str(SohStr s) {
@@ -355,7 +396,8 @@ static void apply_response(SohIBusEngine *self, const SohResponse *resp) {
     }
 
     /* Non-blocking O(1) mutation check for debounced personal learning save. */
-    if (g_runtime != NULL && g_runtime->learner_store != NULL && !self->secure_field) {
+    if (g_runtime != NULL && g_runtime->learner_store != NULL &&
+        !self->focus_state.secure_field) {
         soh_learner_store_note_mutation(g_runtime->learner_store);
     }
 }
@@ -366,8 +408,27 @@ static void recover_on_core_error(SohIBusEngine *self, const char *op, int32_t s
         (status == SOH_STATUS_PANIC || status == SOH_STATUS_POISONED)) {
         SohResponse recovery;
         memset(&recovery, 0, sizeof(recovery));
-        (void)soh_session_cancel(self->session, &recovery);
+        int32_t cancel_st = soh_session_cancel(self->session, &recovery);
+        if (cancel_st != SOH_STATUS_OK) {
+            debug_log_status("cancel-recovery", cancel_st);
+            soh_session_free(self->session);
+            self->session = NULL;
+            if (g_runtime != NULL && g_runtime->engine != NULL) {
+                if (soh_session_new(g_runtime->engine, &self->session) != SOH_STATUS_OK) {
+                    self->session = NULL;
+                }
+            }
+            memset(&recovery, 0, sizeof(recovery));
+            recovery.state = SOH_STATE_IDLE;
+            recovery.input_mode = SOH_INPUT_MODE_HIRAGANA;
+        }
+        if (self->session != NULL) {
+            (void)soh_session_clear_context(self->session);
+            (void)soh_session_set_lm(self->session, NULL);
+            (void)soh_session_set_learner(self->session, NULL);
+        }
         self->features_initialized = false;
+        self->applied_features = 0u;
         self->attached_lm = NULL;
         self->attached_learner = NULL;
         apply_response(self, &recovery);
@@ -501,23 +562,24 @@ static gboolean soh_ibus_process_key_event(IBusEngine *engine,
 
 static void soh_ibus_focus_in(IBusEngine *engine) {
     SohIBusEngine *self = SOH_IBUS_ENGINE(engine);
+    soh_ibus_focus_state_on_focus_in(&self->focus_state);
     sync_session_policy(self);
     if (self->prop_list != NULL) {
         ibus_engine_register_properties(engine, self->prop_list);
         update_mode_property(self);
         update_learning_property(self);
     }
-    /* Prime IBus clients to deliver surrounding text updates if supported. */
-    if (!self->secure_field) {
-        IBusText *dummy = NULL;
-        guint c = 0u, a = 0u;
-        ibus_engine_get_surrounding_text(engine, &dummy, &c, &a);
+    /* Prime IBus clients to deliver surrounding text updates if supported
+     * (ibusengine.h contract: NULL out-params signal capability without reading). */
+    if (!self->focus_state.secure_field) {
+        ibus_engine_get_surrounding_text(engine, NULL, NULL, NULL);
     }
     IBUS_ENGINE_CLASS(soh_ibus_engine_parent_class)->focus_in(engine);
 }
 
 static void soh_ibus_focus_out(IBusEngine *engine) {
     SohIBusEngine *self = SOH_IBUS_ENGINE(engine);
+    const bool was_secure = self->focus_state.secure_field;
     if (self->session != NULL) {
         /* Because preedit uses IBUS_ENGINE_PREEDIT_COMMIT, canceling core state
          * here clears Soh without duplicating text already committed by GTK/Wayland.
@@ -529,6 +591,10 @@ static void soh_ibus_focus_out(IBusEngine *engine) {
         (void)soh_session_clear_context(self->session);
         self->scope_id = g_next_scope_id++;
         apply_response(self, &resp);
+    }
+    soh_ibus_focus_state_on_focus_out(&self->focus_state);
+    if (was_secure) {
+        debug_log("secure-field=0");
     }
     IBUS_ENGINE_CLASS(soh_ibus_engine_parent_class)->focus_out(engine);
 }
@@ -546,23 +612,40 @@ static void soh_ibus_reset(IBusEngine *engine) {
 
 static void soh_ibus_enable(IBusEngine *engine) {
     SohIBusEngine *self = SOH_IBUS_ENGINE(engine);
+    soh_ibus_focus_state_on_enable(&self->focus_state);
     sync_session_policy(self);
-    if (!self->secure_field) {
-        IBusText *dummy = NULL;
-        guint c = 0u, a = 0u;
-        ibus_engine_get_surrounding_text(engine, &dummy, &c, &a);
+    if (!self->focus_state.secure_field) {
+        ibus_engine_get_surrounding_text(engine, NULL, NULL, NULL);
     }
     IBUS_ENGINE_CLASS(soh_ibus_engine_parent_class)->enable(engine);
 }
 
 static void soh_ibus_disable(IBusEngine *engine) {
     SohIBusEngine *self = SOH_IBUS_ENGINE(engine);
+    const bool was_secure = self->focus_state.secure_field;
     if (self->session != NULL) {
         SohResponse resp;
         memset(&resp, 0, sizeof(resp));
-        if (soh_session_commit(self->session, &resp) == SOH_STATUS_OK) {
+        const bool committed =
+            (soh_session_commit(self->session, &resp) == SOH_STATUS_OK);
+        if (committed) {
             apply_response(self, &resp);
         }
+        /* Clear work context and recent_committed (cancel while idle clears
+         * recent_committed without altering input mode) and rotate scope_id so
+         * switching input sources never leaks context into the next field. */
+        (void)soh_session_clear_context(self->session);
+        SohResponse cancel_resp;
+        memset(&cancel_resp, 0, sizeof(cancel_resp));
+        if (soh_session_cancel(self->session, &cancel_resp) == SOH_STATUS_OK &&
+            !committed) {
+            apply_response(self, &cancel_resp);
+        }
+        self->scope_id = g_next_scope_id++;
+    }
+    soh_ibus_focus_state_on_disable(&self->focus_state);
+    if (was_secure) {
+        debug_log("secure-field=0");
     }
     IBUS_ENGINE_CLASS(soh_ibus_engine_parent_class)->disable(engine);
 }
@@ -597,8 +680,10 @@ static void soh_ibus_candidate_clicked(IBusEngine *engine,
                                        guint index,
                                        guint button,
                                        guint state) {
-    (void)button;
     (void)state;
+    if (button != 1u) {
+        return;
+    }
     SohIBusEngine *self = SOH_IBUS_ENGINE(engine);
     uint32_t target = 0u;
     if (soh_ibus_page_digit_index(self->selected_index,
@@ -614,10 +699,10 @@ static void soh_ibus_set_content_type(IBusEngine *engine,
                                       guint purpose,
                                       guint hints) {
     SohIBusEngine *self = SOH_IBUS_ENGINE(engine);
-    const bool secure = soh_ibus_is_secure_content((uint32_t)purpose, (uint32_t)hints);
-    if (secure != self->secure_field) {
-        self->secure_field = secure;
-        debug_log(secure ? "secure-field=1" : "secure-field=0");
+    if (soh_ibus_focus_state_on_set_content_type(
+            &self->focus_state, (uint32_t)purpose, (uint32_t)hints)) {
+        debug_log(self->focus_state.secure_field ? "secure-field=1"
+                                                 : "secure-field=0");
         sync_session_policy(self);
     }
     IBUS_ENGINE_CLASS(soh_ibus_engine_parent_class)->set_content_type(
@@ -631,7 +716,7 @@ static void soh_ibus_set_surrounding_text(IBusEngine *engine,
     (void)cursor_pos;
     (void)anchor_pos;
     SohIBusEngine *self = SOH_IBUS_ENGINE(engine);
-    self->client_supports_surrounding = (text != NULL);
+    soh_ibus_focus_state_on_set_surrounding_text(&self->focus_state, text != NULL);
     /* Never retain raw document text here; refreshed on demand at conversion start. */
     IBUS_ENGINE_CLASS(soh_ibus_engine_parent_class)->set_surrounding_text(
         engine, text, cursor_pos, anchor_pos);
@@ -672,6 +757,9 @@ static void soh_ibus_property_activate(IBusEngine *engine,
 
     if (strcmp(prop_name, "PersonalLearning.ResetAll") == 0) {
         soh_learner_store_reset_all(g_runtime->learner_store);
+        if (self->session != NULL) {
+            (void)soh_session_clear_adaptation(self->session);
+        }
         debug_log("reset-all=1");
         return;
     }
@@ -701,6 +789,7 @@ static void soh_ibus_engine_init(SohIBusEngine *self) {
     self->scope_id = g_next_scope_id++;
     self->session_state = SOH_STATE_IDLE;
     self->input_mode = SOH_INPUT_MODE_HIRAGANA;
+    soh_ibus_focus_state_init(&self->focus_state);
 
     if (g_runtime != NULL && g_runtime->engine != NULL) {
         if (soh_session_new(g_runtime->engine, &self->session) != SOH_STATUS_OK) {

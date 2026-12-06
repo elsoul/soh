@@ -602,6 +602,10 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
         report.adnominal_prefix_cells_normalized
     );
     println!(
+        "fullwidth punctuation entries mirrored: {}",
+        report.fullwidth_punct_mirrored
+    );
+    println!(
         "words whose reading got U+301C for U+FF5E: {}",
         report.readings_rewritten
     );

@@ -6,6 +6,7 @@ Uses Python 3 standard library only.
 
 from __future__ import annotations
 
+import argparse
 import collections
 import pathlib
 import re
@@ -121,7 +122,9 @@ def validate_word_pairs(errors: list[str], warnings: list[str]) -> dict:
         "rows": 0,
         "groups": set(),
         "targets": set(),
+        "target_stems": collections.defaultdict(set),
         "cues": set(),
+        "cue_stems": set(),
         "target_readings": set(),
         "positions": collections.Counter(),
         "weights": collections.Counter(),
@@ -136,9 +139,16 @@ def validate_word_pairs(errors: list[str], warnings: list[str]) -> dict:
     current_section = "(未分類)"
     seen_rows: set[tuple[str, str, str, str, str]] = set()
     seen_stems: dict[tuple[str, str, bool, str, str, bool, str], tuple[int, str]] = {}
-    # group -> (cue_surface, cue_reading) -> dict[target_surface, list[tuple[int, int]]]
+    seen_stem_positions: dict[
+        tuple[str, str, bool, str, str, bool], dict[str, tuple[int, str]]
+    ] = collections.defaultdict(dict)
+    # group -> cue_stem -> target_stem -> list[tuple[int, int, str, str]]
     group_cue_targets: dict[
-        str, dict[tuple[str, str], dict[str, list[tuple[int, int]]]]
+        str,
+        dict[
+            tuple[str, str, bool],
+            dict[tuple[str, str, bool], list[tuple[int, int, str, str]]],
+        ],
     ] = collections.defaultdict(
         lambda: collections.defaultdict(lambda: collections.defaultdict(list))
     )
@@ -254,14 +264,35 @@ def validate_word_pairs(errors: list[str], warnings: list[str]) -> dict:
                 f"{target_surface}/{target_reading} <- {cue_surface}/{cue_reading}",
             )
 
-        group_cue_targets[group][(cue_surface, cue_reading)][target_surface].append(
-            (lineno, weight)
+        pair_stem_key = (t_stem_s, t_stem_r, t_exact, c_stem_s, c_stem_r, c_exact)
+        pos_map = seen_stem_positions[pair_stem_key]
+        if (position == "either" and ("before" in pos_map or "after" in pos_map)) or (
+            position in ("before", "after") and "either" in pos_map
+        ):
+            other_pos = "either" if position != "either" else next(iter(pos_map))
+            other_ln, other_desc = pos_map[other_pos]
+            errors.append(
+                f"{WORD_PAIRS_PATH.name}:{lineno}: overlapping position {position!r} vs {other_pos!r} "
+                f"for stem pair ({target_surface}/{target_reading} <- {cue_surface}/{cue_reading}), "
+                f"conflicts with line {other_ln} ({other_desc})"
+            )
+        pos_map[position] = (
+            lineno,
+            f"{target_surface}/{target_reading} <- {cue_surface}/{cue_reading}",
+        )
+
+        t_stem = (t_stem_s, t_stem_r, t_exact)
+        c_stem = (c_stem_s, c_stem_r, c_exact)
+        group_cue_targets[group][c_stem][t_stem].append(
+            (lineno, weight, target_surface, cue_surface)
         )
 
         stats["rows"] += 1
         stats["groups"].add(group)
         stats["targets"].add((target_surface, target_reading))
+        stats["target_stems"][t_stem].add((target_surface, target_reading, group))
         stats["cues"].add((cue_surface, cue_reading))
+        stats["cue_stems"].add(c_stem)
         stats["target_readings"].add(target_reading)
         stats["positions"][position] += 1
         stats["weights"][weight] += 1
@@ -280,33 +311,35 @@ def validate_word_pairs(errors: list[str], warnings: list[str]) -> dict:
                 f"{WORD_PAIRS_PATH.name}: group {group!r} has fewer than 2 distinct target_surface values: {surfaces!r}"
             )
 
-    # Check contradictions within the same group
+    # Check stem-level contradictions within the same group
     lower_weight_overlaps = 0
     for group, cue_map in sorted(group_cue_targets.items()):
-        for (cue_s, cue_r), target_map in sorted(cue_map.items()):
+        for (c_s, c_r, _c_ex), target_map in sorted(cue_map.items()):
             if len(target_map) < 2:
                 continue
             w3_targets = [
-                (t, entries)
-                for t, entries in target_map.items()
-                if any(w == 3 for _, w in entries)
+                (t_stem, entries)
+                for t_stem, entries in target_map.items()
+                if any(w == 3 for _, w, _, _ in entries)
             ]
             if len(w3_targets) >= 2:
                 desc = ", ".join(
-                    f"{t}(lines={[ln for ln, _ in ents]})" for t, ents in w3_targets
+                    f"{ents[0][2]}(lines={[ln for ln, _, _, _ in ents]})"
+                    for _, ents in w3_targets
                 )
                 errors.append(
-                    f"{WORD_PAIRS_PATH.name}: contradiction in group {group!r}: "
-                    f"cue {cue_s}/{cue_r} has weight=3 for multiple targets: {desc}"
+                    f"{WORD_PAIRS_PATH.name}: stem contradiction in group {group!r}: "
+                    f"cue stem {c_s}/{c_r} has weight=3 for multiple targets: {desc}"
                 )
             else:
                 lower_weight_overlaps += 1
                 desc = ", ".join(
-                    f"{t}(w={[w for _, w in ents]})" for t, ents in sorted(target_map.items())
+                    f"{ents[0][2]}(w={[w for _, w, _, _ in ents]})"
+                    for _, ents in sorted(target_map.items())
                 )
                 warnings.append(
-                    f"{WORD_PAIRS_PATH.name}: shared cue in group {group!r}: "
-                    f"{cue_s}/{cue_r} -> {desc}"
+                    f"{WORD_PAIRS_PATH.name}: shared cue stem in group {group!r}: "
+                    f"{c_s}/{c_r} -> {desc}"
                 )
 
     stats["lower_weight_overlaps"] = lower_weight_overlaps
@@ -314,7 +347,10 @@ def validate_word_pairs(errors: list[str], warnings: list[str]) -> dict:
 
 
 def validate_word_preferences(
-    errors: list[str], warnings: list[str], pair_target_readings: set[str]
+    errors: list[str],
+    warnings: list[str],
+    pair_target_readings: set[str],
+    pair_target_stems: dict[tuple[str, str, bool], set[tuple[str, str, str]]],
 ) -> dict:
     lines = read_utf8_lines(WORD_PREFS_PATH, errors)
     stats = {
@@ -323,6 +359,7 @@ def validate_word_preferences(
         "notes": collections.Counter(),
         "readings": set(),
         "overlap_with_pairs": 0,
+        "stem_overlap_with_pairs": 0,
     }
     if lines is None:
         return stats
@@ -330,6 +367,7 @@ def validate_word_preferences(
     header_seen = False
     seen_keys: set[tuple[str, str]] = set()
     seen_readings: dict[str, tuple[int, str]] = {}
+    seen_pref_stems: dict[tuple[str, str, bool], tuple[int, str, int]] = {}
 
     for lineno, line in enumerate(lines, start=1):
         if not line.strip() or line.startswith("#"):
@@ -377,11 +415,21 @@ def validate_word_preferences(
             continue
         weight = int(weight_str)
 
-        stem_s, stem_r, _exact = extract_stem(surface, reading)
+        stem_s, stem_r, exact = extract_stem(surface, reading)
         if not stem_s or not stem_r:
             errors.append(
                 f"{WORD_PREFS_PATH.name}:{lineno}: empty stem for {surface!r}/{reading!r}"
             )
+        pref_stem = (stem_s, stem_r, exact)
+        if pref_stem in seen_pref_stems:
+            prev_ln, prev_s, prev_w = seen_pref_stems[pref_stem]
+            if prev_w != weight:
+                warnings.append(
+                    f"{WORD_PREFS_PATH.name}:{lineno}: duplicate stem {stem_s}/{stem_r} "
+                    f"({surface}, w={weight}) differs in weight from line {prev_ln} ({prev_s}, w={prev_w})"
+                )
+        else:
+            seen_pref_stems[pref_stem] = (lineno, surface, weight)
 
         key = (surface, reading)
         if key in seen_keys:
@@ -405,6 +453,15 @@ def validate_word_preferences(
             warnings.append(
                 f"{WORD_PREFS_PATH.name}:{lineno}: reading {reading!r} ({surface}) "
                 f"also exists as a target_reading in word-pairs.tsv"
+            )
+        elif pref_stem in pair_target_stems:
+            stats["stem_overlap_with_pairs"] += 1
+            peers = ", ".join(
+                f"{ts}/{tr}[{g}]" for ts, tr, g in sorted(pair_target_stems[pref_stem])
+            )
+            warnings.append(
+                f"{WORD_PREFS_PATH.name}:{lineno}: stem {stem_s}/{stem_r} ({surface}/{reading}) "
+                f"overlaps word-pairs.tsv target stem(s): {peers}"
             )
 
         stats["rows"] += 1
@@ -459,16 +516,76 @@ def print_summary(pair_stats: dict, pref_stats: dict, warnings: list[str]) -> No
     print(f"警告件数: {len(warnings)}")
 
 
+def check_mozc_reachability(
+    mozc_dir: pathlib.Path,
+    supplement_path: pathlib.Path,
+    pair_stats: dict,
+    warnings: list[str],
+) -> None:
+    dict_dir = mozc_dir / "src" / "data" / "dictionary_oss"
+    dict_files = sorted(dict_dir.glob("dictionary*.txt"))
+    if not dict_files:
+        warnings.append(f"--mozc-dir: no dictionary*.txt files found under {dict_dir}")
+        return
+    present_stems: set[tuple[str, str, bool]] = set()
+    present_exact: set[tuple[str, str]] = set()
+    for p in dict_files:
+        for line in p.read_text(encoding="utf-8").splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 5:
+                r, s = parts[0], parts[4]
+                present_exact.add((s, r))
+                present_stems.add(extract_stem(s, r))
+    if supplement_path.exists():
+        for line in supplement_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) >= 2:
+                r, s = parts[0], parts[1]
+                present_exact.add((s, r))
+                present_stems.add(extract_stem(s, r))
+    unreachable_targets = []
+    for t_stem, infos in sorted(pair_stats["target_stems"].items()):
+        s_s, s_r, ex = t_stem
+        found = ((s_s, s_r) in present_exact) if ex else (t_stem in present_stems)
+        if not found:
+            unreachable_targets.append((t_stem, sorted(infos)))
+    if unreachable_targets:
+        print(f"\n[mozc-reachability] unreachable target stems: {len(unreachable_targets)}")
+        for (s_s, s_r, _), infos in unreachable_targets:
+            print(f"  target stem {s_s}/{s_r}: {infos}")
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Validate Soh ranking TSV tables.")
+    parser.add_argument(
+        "--mozc-dir",
+        type=pathlib.Path,
+        default=None,
+        help="Optional Mozc OSS tree root for dictionary reachability diagnostics.",
+    )
+    args = parser.parse_args()
+
     errors: list[str] = []
     warnings: list[str] = []
 
     pair_stats = validate_word_pairs(errors, warnings)
     pref_stats = validate_word_preferences(
-        errors, warnings, pair_stats["target_readings"]
+        errors,
+        warnings,
+        pair_stats["target_readings"],
+        pair_stats["target_stems"],
     )
 
     print_summary(pair_stats, pref_stats, warnings)
+    if args.mozc_dir is not None:
+        check_mozc_reachability(
+            args.mozc_dir,
+            DIR.parent / "dictionary" / "supplement.tsv",
+            pair_stats,
+            warnings,
+        )
 
     if warnings:
         print("\n--- 警告 ---")

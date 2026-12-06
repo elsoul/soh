@@ -40,6 +40,7 @@ if [ -f "$RANKING_DIR/word-preferences.tsv" ]; then
   ranking_args+=(--ranking-preferences "$RANKING_DIR/word-preferences.tsv")
 fi
 
+rm -rf "$OUT/notices"
 mkdir -p "$OUT/notices"
 cargo run --release -q -p soh-dict -- from-mozc \
   --source "$SOURCE" --output "$OUT/system.sohdict.part" --label "$label" \

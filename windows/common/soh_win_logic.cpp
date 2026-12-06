@@ -147,6 +147,30 @@ bool IsModifierVk(uint32_t vk) {
     }
 }
 
+uint32_t ClassifyInputScopes(const uint32_t *scopes, size_t count) {
+    if (!scopes || count == 0u) {
+        return 0u;
+    }
+    uint32_t flags = 0u;
+    for (size_t i = 0; i < count; ++i) {
+        switch (scopes[i]) {
+            case kInputScopePassword:
+            case kInputScopeNumericPassword:
+            case kInputScopeNumericPin:
+            case kInputScopeAlphanumericPin:
+            case kInputScopeAlphanumericPinSet:
+                flags |= kSecureInputScopePassword;
+                break;
+            case kInputScopePrivate:
+                flags |= kSecureInputScopePrivate;
+                break;
+            default:
+                break;
+        }
+    }
+    return flags;
+}
+
 bool IsSecureField(uint32_t secure_flags) { return secure_flags != 0u; }
 
 uint32_t EffectiveFeatureMask(bool secure, bool personal_learning_enabled) {
@@ -257,6 +281,8 @@ KeyAction ClassifyKey(uint32_t vk,
             unicode_scalar <= static_cast<uint32_t>('9')) {
             act.kind = ActionKind::PickDigit;
             act.digit = unicode_scalar - static_cast<uint32_t>('0');
+            /* Populate fallback key event so out-of-range digits pass through to core. */
+            act.key_event = {SOH_KEY_CHAR, unicode_scalar, mods};
             return act;
         }
     }
@@ -322,10 +348,27 @@ bool TriggersConversion(uint32_t session_state, const SohKeyEvent &event) {
     if (session_state != SOH_STATE_COMPOSING) {
         return false;
     }
-    const bool no_cmd =
-        (event.modifiers & (SOH_MOD_CONTROL | SOH_MOD_OPTION | SOH_MOD_COMMAND)) == 0u;
-    if (no_cmd && (event.kind == SOH_KEY_SPACE || event.kind == SOH_KEY_DOWN)) {
-        return true;
+    const bool has_alt_or_cmd =
+        (event.modifiers & (SOH_MOD_OPTION | SOH_MOD_COMMAND)) != 0u;
+    if (has_alt_or_cmd) {
+        return false;
+    }
+    const bool has_ctrl = (event.modifiers & SOH_MOD_CONTROL) != 0u;
+    if (!has_ctrl) {
+        return event.kind == SOH_KEY_SPACE ||
+               (event.kind == SOH_KEY_CHAR && event.codepoint == 0x20u);
+    }
+    if (event.kind == SOH_KEY_CHAR) {
+        const uint32_t cp = event.codepoint;
+        if (cp == static_cast<uint32_t>(';') || cp == static_cast<uint32_t>(':')) {
+            return true;
+        }
+        if ((event.modifiers & SOH_MOD_SHIFT) == 0u &&
+            (cp == static_cast<uint32_t>('j') || cp == static_cast<uint32_t>('J') ||
+             cp == static_cast<uint32_t>('k') || cp == static_cast<uint32_t>('K') ||
+             cp == static_cast<uint32_t>('l') || cp == static_cast<uint32_t>('L'))) {
+            return true;
+        }
     }
     return false;
 }
@@ -402,9 +445,10 @@ std::string BoundLeftContextUtf16ToUtf8(const std::u16string &left_utf16,
         return {};
     }
     size_t start = left_utf16.size() > max_units ? left_utf16.size() - max_units : 0u;
-    /* Never start on a trailing low surrogate. */
-    if (start > 0u && start < left_utf16.size() &&
-        left_utf16[start] >= 0xDC00u && left_utf16[start] <= 0xDFFFu) {
+    /* Never start on a trailing/orphaned low surrogate (including at index 0
+     * when a TSF range was already truncated mid-surrogate). */
+    while (start < left_utf16.size() &&
+           left_utf16[start] >= 0xDC00u && left_utf16[start] <= 0xDFFFu) {
         ++start;
     }
     std::string utf8 = Utf16ToUtf8(left_utf16.substr(start));
@@ -456,7 +500,8 @@ bool EncodeIpcRequest(const IpcRequest &req, std::vector<uint8_t> *out) {
     AppendI32(payload, req.caret_rect.bottom);
     uint8_t bits = (req.has_caret_rect ? 1u : 0u) |
                    (req.has_context ? 2u : 0u) |
-                   (req.secure ? 4u : 0u);
+                   (req.secure ? 4u : 0u) |
+                   (req.has_secure ? 8u : 0u);
     AppendU8(payload, bits);
     AppendString(payload, req.context_utf8);
     if (payload.size() > kIpcMaxPayloadBytes) return false;
@@ -475,7 +520,7 @@ bool DecodeIpcRequest(const uint8_t *payload, size_t len, IpcRequest *out) {
     if (!r.ReadU32(&magic) || magic != kIpcMagic) return false;
     if (!r.ReadU32(&ver) || ver != kIpcProtocolVersion) return false;
     if (!r.ReadU32(&op) || op < static_cast<uint32_t>(IpcOp::Hello) ||
-        op > static_cast<uint32_t>(IpcOp::Shutdown)) {
+        op > static_cast<uint32_t>(IpcOp::FocusChanged)) {
         return false;
     }
     IpcRequest req{};
@@ -502,6 +547,7 @@ bool DecodeIpcRequest(const uint8_t *payload, size_t len, IpcRequest *out) {
     req.has_caret_rect = (bits & 1u) != 0u;
     req.has_context = (bits & 2u) != 0u;
     req.secure = (bits & 4u) != 0u;
+    req.has_secure = (bits & 8u) != 0u;
     *out = std::move(req);
     return true;
 }

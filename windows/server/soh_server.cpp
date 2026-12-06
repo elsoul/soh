@@ -28,6 +28,18 @@
 #include "soh_candidate_window.h"
 #include "soh_win_learner.h"
 
+#define SOH_WIDEN2(x) L##x
+#define SOH_WIDEN(x) SOH_WIDEN2(x)
+#define SOH_STR2(x) #x
+#define SOH_STR(x) SOH_STR2(x)
+
+#ifdef SOH_VERSION
+#define SOH_VERSION_STR SOH_WIDEN(SOH_STR(SOH_VERSION))
+#endif
+#ifndef SOH_VERSION_STR
+#define SOH_VERSION_STR L"0.3.3"
+#endif
+
 namespace {
 
 using namespace soh::win;
@@ -38,8 +50,9 @@ constexpr UINT kWmServerShutdown = WM_APP + 0x12;
 
 constexpr UINT kTrayId = 1u;
 constexpr UINT kCmdToggleLearning = 1001u;
-constexpr UINT kCmdClearLearning = 1002u;
-constexpr UINT kCmdExit = 1003u;
+constexpr UINT kCmdForgetLast = 1002u;
+constexpr UINT kCmdClearLearning = 1003u;
+constexpr UINT kCmdExit = 1004u;
 
 struct ServerConfig {
     std::wstring dict_path;
@@ -265,7 +278,7 @@ private:
         if (!nid.hIcon) {
             nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
         }
-        lstrcpynW(nid.szTip, L"Soh — 日本語入力 (v0.3.2)", ARRAYSIZE(nid.szTip));
+        lstrcpynW(nid.szTip, L"Soh — 日本語入力 (v" SOH_VERSION_STR L")", ARRAYSIZE(nid.szTip));
         tray_installed_ = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
     }
 
@@ -282,10 +295,11 @@ private:
     void ShowTrayMenu() {
         HMENU menu = CreatePopupMenu();
         if (!menu) return;
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Soh v0.3.2 (ELSOUL LABO B.V.)");
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Soh v" SOH_VERSION_STR L" (ELSOUL LABO B.V.)");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         UINT learn_flags = MF_STRING | (learner_.enabled() ? MF_CHECKED : MF_UNCHECKED);
         AppendMenuW(menu, learn_flags, kCmdToggleLearning, L"個人学習を有効にする");
+        AppendMenuW(menu, MF_STRING, kCmdForgetLast, L"直前の学習を取り消す");
         AppendMenuW(menu, MF_STRING, kCmdClearLearning, L"個人学習履歴を消去");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, kCmdExit, L"Soh エンジンを終了");
@@ -324,8 +338,11 @@ private:
                     case kCmdToggleLearning:
                         learner_.set_enabled(!learner_.enabled());
                         return 0;
+                    case kCmdForgetLast:
+                        learner_.ForgetLast();
+                        return 0;
                     case kCmdClearLearning:
-                        learner_.ClearAll();
+                        ResetAllLearning();
                         return 0;
                     case kCmdExit:
                         PostQuitMessage(0);
@@ -342,6 +359,7 @@ private:
                 }
                 return 0;
             }
+            case WM_CLOSE:
             case kWmServerShutdown:
                 PostQuitMessage(0);
                 return 0;
@@ -369,10 +387,57 @@ private:
         return entry;
     }
 
+    void ResetAllLearning() {
+        learner_.ClearAll();
+        std::vector<std::shared_ptr<SessionEntry>> snapshot;
+        {
+            std::lock_guard<std::mutex> lock(sessions_mu_);
+            snapshot.reserve(sessions_.size());
+            for (const auto &kv : sessions_) {
+                snapshot.push_back(kv.second);
+            }
+        }
+        for (const auto &entry : snapshot) {
+            if (!entry) continue;
+            std::lock_guard<std::mutex> elock(entry->mu);
+            if (entry->session) {
+                soh_session_clear_adaptation(entry->session);
+            }
+        }
+    }
+
     void CloseSession(uint64_t sid) {
-        std::lock_guard<std::mutex> lock(sessions_mu_);
-        sessions_.erase(sid);
-        PostHidePopup();
+        {
+            std::lock_guard<std::mutex> lock(sessions_mu_);
+            sessions_.erase(sid);
+        }
+        PostHidePopup(sid);
+    }
+
+    void RecoverSessionLocked(SessionEntry &e, SohResponse *sr) {
+        if (e.session) {
+            /* Cancel first to unpoison the session before clearing context/attachments. */
+            const int32_t cancel_rc = soh_session_cancel(e.session, sr);
+            if (cancel_rc == SOH_STATUS_OK) {
+                soh_session_clear_context(e.session);
+                soh_session_clear_adaptation(e.session);
+                soh_session_set_lm(e.session, nullptr);
+                soh_session_set_learner(e.session, nullptr);
+            } else {
+                soh_session_free(e.session);
+                e.session = nullptr;
+                SohSession *fresh = nullptr;
+                if (soh_session_new(engine_, &fresh) == SOH_STATUS_OK && fresh) {
+                    e.session = fresh;
+                    soh_session_snapshot(e.session, sr);
+                } else if (sr) {
+                    *sr = SohResponse{};
+                }
+            }
+        }
+        e.applied_features = UINT32_MAX;
+        e.attached_lm = nullptr;
+        e.attached_learner = false;
     }
 
     void SyncSessionSecurityAndAttachments(SessionEntry &e, bool secure) {
@@ -438,7 +503,7 @@ private:
             out->preedit_utf8.assign(reinterpret_cast<const char *>(sr.preedit.ptr),
                                      sr.preedit.len_bytes);
         }
-        if (sr.state == SOH_STATE_CONVERTING && sr.segment_count > 0) {
+        if (e.session && sr.state == SOH_STATE_CONVERTING && sr.segment_count > 0) {
             out->segments.reserve(sr.segment_count);
             for (uint32_t i = 0; i < sr.segment_count; ++i) {
                 SohSegment seg{};
@@ -454,7 +519,7 @@ private:
                 }
             }
         }
-        if (sr.state == SOH_STATE_CONVERTING && sr.candidate_count > 0) {
+        if (e.session && sr.state == SOH_STATE_CONVERTING && sr.candidate_count > 0) {
             const CandidatePageWindow pw = ComputePageWindow(sr.candidate_count, sr.selected_index);
             out->page_start = pw.start;
             out->page_candidates.reserve(pw.end - pw.start);
@@ -474,13 +539,14 @@ private:
         }
     }
 
-    void PostPopupFromReply(const SessionEntry &e, const IpcResponse &resp) {
+    void PostPopupFromReply(uint64_t sid, const SessionEntry &e, const IpcResponse &resp) {
         if (cfg_.headless || !ctrl_hwnd_) return;
         auto *model = new CandidatePopupModel();
         const bool show = (resp.state == SOH_STATE_CONVERTING) &&
                           ((resp.flags & SOH_RESPONSE_SHOW_CANDIDATES) != 0u) &&
                           !resp.page_candidates.empty() && e.has_caret;
         model->visible = show;
+        model->owner_session_id = sid;
         if (show) {
             model->notify_hwnd = e.notify_hwnd;
             model->candidate_list_id = resp.candidate_list_id;
@@ -499,10 +565,11 @@ private:
         }
     }
 
-    void PostHidePopup() {
+    void PostHidePopup(uint64_t sid) {
         if (cfg_.headless || !ctrl_hwnd_) return;
         auto *model = new CandidatePopupModel();
         model->visible = false;
+        model->owner_session_id = sid;
         if (!PostMessageW(ctrl_hwnd_, kWmUpdatePopup, 0, reinterpret_cast<LPARAM>(model))) {
             delete model;
         }
@@ -538,21 +605,55 @@ private:
         }
 
         std::lock_guard<std::mutex> lock(entry->mu);
+        if (!entry->session) {
+            SohSession *fresh = nullptr;
+            if (soh_session_new(engine_, &fresh) != SOH_STATUS_OK || !fresh) {
+                resp.status = SOH_STATUS_INVALID_ARGUMENT;
+                return resp;
+            }
+            entry->session = fresh;
+            entry->applied_features = UINT32_MAX;
+            entry->attached_lm = nullptr;
+            entry->attached_learner = false;
+        }
         if (req.notify_hwnd != 0u) entry->notify_hwnd = req.notify_hwnd;
         if (req.has_caret_rect) {
             entry->last_caret = req.caret_rect;
             entry->has_caret = true;
         }
 
-        SyncSessionSecurityAndAttachments(*entry, req.secure || entry->secure);
+        bool target_secure = entry->secure;
+        if (req.op == IpcOp::SetSecure) {
+            target_secure = (req.u32_arg != 0u);
+        } else if (req.has_secure) {
+            target_secure = req.secure;
+        } else if (req.secure) {
+            target_secure = true;
+        }
+        SyncSessionSecurityAndAttachments(*entry, target_secure);
 
         SohResponse sr{};
         int32_t rc = SOH_STATUS_OK;
 
         switch (req.op) {
             case IpcOp::SetSecure: {
-                SyncSessionSecurityAndAttachments(*entry, req.u32_arg != 0u);
                 rc = soh_session_snapshot(entry->session, &sr);
+                break;
+            }
+            case IpcOp::FocusChanged: {
+                entry->has_caret = false;
+                SohResponse snap{};
+                rc = soh_session_snapshot(entry->session, &snap);
+                if (rc == SOH_STATUS_OK && snap.state != SOH_STATE_IDLE) {
+                    SohResponse commit_sr{};
+                    rc = soh_session_commit(entry->session, &commit_sr);
+                }
+                if (rc == SOH_STATUS_OK) {
+                    soh_session_clear_context(entry->session);
+                    /* Idle cancel unconditionally clears recent_committed while
+                     * preserving input_mode across field focus switches. */
+                    rc = soh_session_cancel(entry->session, &sr);
+                }
                 break;
             }
             case IpcOp::UpdateCaret: {
@@ -629,6 +730,7 @@ private:
             case IpcOp::PickDigit: {
                 SohResponse snap{};
                 rc = soh_session_snapshot(entry->session, &snap);
+                bool chosen = false;
                 if (rc == SOH_STATUS_OK && snap.state == SOH_STATE_CONVERTING &&
                     req.u32_arg >= 1u && req.u32_arg <= kCandidatePageSize) {
                     const CandidatePageWindow pw =
@@ -639,10 +741,27 @@ private:
                         if (soh_session_candidate(entry->session, abs_idx, &c) == SOH_STATUS_OK) {
                             rc = soh_session_choose_candidate(
                                 entry->session, snap.candidate_list_id, c.id, &sr);
+                            if (rc != SOH_STATUS_STALE) {
+                                chosen = true;
+                            }
                         }
+                    }
+                }
+                if (!chosen && (rc == SOH_STATUS_OK || rc == SOH_STATUS_STALE)) {
+                    SohKeyEvent fallback_ev = req.key_event;
+                    if (fallback_ev.kind != SOH_KEY_CHAR || fallback_ev.codepoint == 0u) {
+                        if (req.u32_arg >= 1u && req.u32_arg <= 9u) {
+                            fallback_ev = {
+                                SOH_KEY_CHAR,
+                                static_cast<uint32_t>('0') + req.u32_arg,
+                                0u,
+                            };
+                        }
+                    }
+                    if (fallback_ev.kind == SOH_KEY_CHAR && fallback_ev.codepoint != 0u) {
+                        rc = soh_session_handle_key(entry->session, &fallback_ev, &sr);
                     } else {
                         sr = snap;
-                        sr.handled = 1u;
                     }
                 }
                 break;
@@ -676,10 +795,10 @@ private:
         }
 
         if (rc == SOH_STATUS_PANIC || rc == SOH_STATUS_POISONED) {
-            soh_session_cancel(entry->session, &sr);
+            RecoverSessionLocked(*entry, &sr);
         }
         FillIpcResponse(*entry, sr, rc, &resp);
-        PostPopupFromReply(*entry, resp);
+        PostPopupFromReply(req.session_id, *entry, resp);
         if (!entry->secure && !resp.commit_utf8.empty()) {
             learner_.NotifyMaybeMutated();
         }
@@ -721,8 +840,18 @@ private:
         std::vector<uint8_t> payload;
         std::vector<uint8_t> frame;
         uint64_t last_sid = 0u;
+        bool peer_verified = false;
         while (!stopping_.load(std::memory_order_acquire)) {
             if (!ReadFramedMessageOverlapped(pipe, &payload, INFINITE, stop_event_)) break;
+            if (!peer_verified) {
+                /* Verify connecting client's TokenUser SID matches current user SID
+                 * right after the first read (required by ImpersonateNamedPipeClient)
+                 * and before decoding or dispatching any request. */
+                if (!VerifyNamedPipeClientSameUser(pipe)) {
+                    break;
+                }
+                peer_verified = true;
+            }
             IpcRequest req{};
             if (!DecodeIpcRequest(payload.data(), payload.size(), &req)) break;
             if (req.session_id != 0u) last_sid = req.session_id;

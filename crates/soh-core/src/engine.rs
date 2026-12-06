@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::candidate::{
     Candidate, CandidateGenerator, CandidateSource, DictionaryFirstRanker, Ranker, ScriptForm,
@@ -12,14 +13,13 @@ use crate::candidate::{
 };
 use crate::composer::{Reading, StrayRomaji};
 use crate::context::{
-    base_right_transitions, is_single_char_particle, segment_reading_spans, ConversionBias,
-    EphemeralVocabularyGenerator, ADAPTATION_BONUS, CONTEXT_PLAN_PATHS, EPHEMERAL_CANDIDATE_COST,
-    RIGHT_CONN_CLASH_THRESHOLD,
+    base_right_transitions, is_single_char_particle, personal_oov_cost_for_reading,
+    segment_reading_spans, ConversionBias, EphemeralVocabularyGenerator, ADAPTATION_BONUS,
+    CONTEXT_PLAN_PATHS, EPHEMERAL_CANDIDATE_COST, RIGHT_CONN_CLASH_THRESHOLD,
 };
 use crate::dict::{Dictionary, IndexKind, View};
 use crate::generate::{word_of, LatticeGenerator, ScriptFormGenerator, MAX_READING_CHARS};
 use crate::lattice::{Lattice, Node, NodeKind};
-use crate::learner::PERSONAL_OOV_COST;
 use crate::ranking::PairRanker;
 use crate::romaji::RomajiTable;
 use crate::text::{is_emoji_surface, to_katakana};
@@ -85,6 +85,51 @@ const LM_CTX_VETO_SUSPECT_NATS: f64 = 4.0;
 /// Maximum number of out-of-top-K 2-candidate LM sanity checks run when
 /// verifying uncontextualized bias overrides per conversion.
 const MAX_LM_BIAS_VETO_CHECKS: usize = 2;
+
+/// Maximum LM-penalty cost points a purely passive `B2` work-context term
+/// (not `ephemeral`, `M3`, or `M4`) may overcome on top of pre-LM Mozc
+/// dictionary rarity compensation when `Soh-LM` scored both paths.
+///
+/// Allows rare domain homophones (`pre_lm_gap` + up to `~5.1–6.4 nats` of LM
+/// preference) to win cleanly while stopping near-tied background words
+/// (`ctx="兵器"` against `こうなってたけど平気？` at `+8.46 nats`) from
+/// overriding decisive LM semantic/grammatical certainty.
+const B2_LM_OVERRIDE_BUDGET: i64 = 2_200;
+
+/// Maximum LM log-likelihood drop tolerated for a purely passive `B2`
+/// work-context override that shifts segment POS IDs (e.g. `平気 1931 -> 兵器 1851`).
+const LM_B2_CROSS_POS_VETO_NATS: f64 = 7.2;
+
+/// Maximum LM log-likelihood drop tolerated for a purely passive `B2`
+/// work-context override that keeps the same segment POS IDs.
+const LM_B2_SAME_POS_VETO_NATS: f64 = 8.2;
+
+/// Context-conditioned drop threshold above which a purely passive cross-POS
+/// `B2` override is re-checked context-free to defeat induction-head masking
+/// (same-POS passive `B2` keeps [`LM_CTX_VETO_SUSPECT_NATS`] so normal
+/// same-POS homophones at `-3.0 nats` pay zero extra LM calls).
+const LM_B2_CROSS_POS_CTX_SUSPECT_NATS: f64 = 3.0;
+
+/// Total wall-clock LM budget across all stages of a single conversion
+/// (primary Stage 4 rerank plus any secondary veto or multi-slot stray-consonant
+/// follow-up calls). Primary Stage 4 remains strictly capped at
+/// [`LM_RERANK_BUDGET_MS`] (`80 ms`), and each individual secondary call is
+/// capped at `min(remaining, LM_RERANK_BUDGET_MS)`, preventing unbounded
+/// multi-stage latency while giving slower 4-vCPU hosts headroom for 1 veto
+/// check or a 2-slot stray-consonant sentence.
+const LM_CONVERSION_DEADLINE_MS: u32 = 200;
+
+/// Minimum remaining milliseconds inside a conversion's
+/// [`LM_CONVERSION_DEADLINE_MS`] deadline required to launch a secondary LM call
+/// (veto sanity check or follow-up stray-consonant pass).
+const MIN_SECONDARY_LM_BUDGET_MS: u32 = 10;
+
+/// Maximum contextual dictionary cost gap above `best_non_emoji` allowed when
+/// an uncontextualized single-character hiragana unigram (`M3`/`M4` non-pair)
+/// tries to override a segment in a multi-segment sentence (prevents rare
+/// single-kanji entries like `す -> 簾` at `+2,506` from hijacking sentences
+/// while keeping common 1-char homophones like `気/木`, `目/芽`, `歯/葉`).
+const SINGLE_CHAR_UNIGRAM_MAX_COST_GAP: i64 = 2_200;
 
 /// Minimum `conn(r, 。) - conn(r, EOS)` connection-cost gap identifying a
 /// clause-final kanji noun (e.g. `使用` +1,791, `仕様` +1,393, `思想` +1,918,
@@ -432,6 +477,9 @@ impl Engine {
         let mut factorized_override: Option<FactorizedOverride> = None;
         let mut lm_veto_checks = 0usize;
         let mut lm_veto_timed_out = false;
+        let mut lm_vetoed_surfaces: Vec<String> = Vec::new();
+        let mut lm_deadline =
+            Instant::now() + Duration::from_millis(u64::from(LM_CONVERSION_DEADLINE_MS));
         let chosen = if paths.is_empty() {
             0
         } else if bias.is_some() || lm.is_some() {
@@ -444,7 +492,10 @@ impl Engine {
             if !valid_costs && lm.is_some() {
                 base_costs = paths.iter().map(|path| path.cost).collect();
             }
+            let pre_lm_costs = base_costs.clone();
             if let Some(reranker) = lm {
+                lm_deadline =
+                    Instant::now() + Duration::from_millis(u64::from(LM_CONVERSION_DEADLINE_MS));
                 let (outcome, fact) = apply_lm_rerank_factorized(
                     view,
                     &mut base_costs,
@@ -476,12 +527,16 @@ impl Engine {
             if let Some(active_bias) = bias.as_deref().filter(|b| b.has_ranking_bias()) {
                 let base_spans = segment_reading_spans(text, &paths[base_chosen]);
                 let base_transitions = base_right_transitions(view, text, &paths[base_chosen]);
-                let mut scored: Vec<(i64, usize)> = paths
+                let lm_scores_ref = match &lm_outcome {
+                    LmRerankOutcome::Scored { scores, .. } => Some(scores.as_slice()),
+                    _ => None,
+                };
+                let mut scored: Vec<(i64, usize, bool)> = paths
                     .iter()
                     .enumerate()
                     .map(|(index, path)| {
                         let base = base_costs.get(index).copied().unwrap_or(path.cost);
-                        let extra = active_bias.sentence_bonus(
+                        let breakdown = active_bias.sentence_bonus_breakdown(
                             view,
                             text,
                             &paths[base_chosen],
@@ -489,15 +544,47 @@ impl Engine {
                             &base_spans,
                             &base_transitions,
                         );
-                        (base.saturating_sub(extra), index)
+                        let is_passive_b2_only =
+                            breakdown.b2_passive > 0 && breakdown.explicit_or_ephemeral == 0;
+                        let both_lm_scored = lm_scores_ref.is_some_and(|scores| {
+                            scores.get(base_chosen).copied().flatten().is_some()
+                                && scores.get(index).copied().flatten().is_some()
+                        });
+                        let extra = if index != base_chosen && is_passive_b2_only && both_lm_scored
+                        {
+                            let pre_lm_gap = pre_lm_costs
+                                .get(index)
+                                .copied()
+                                .unwrap_or(path.cost)
+                                .saturating_sub(
+                                    pre_lm_costs
+                                        .get(base_chosen)
+                                        .copied()
+                                        .unwrap_or(paths[base_chosen].cost),
+                                )
+                                .max(0);
+                            breakdown
+                                .b2_passive
+                                .min(pre_lm_gap.saturating_add(B2_LM_OVERRIDE_BUDGET))
+                        } else {
+                            breakdown.total
+                        };
+                        (base.saturating_sub(extra), index, is_passive_b2_only)
                     })
                     .collect();
-                scored.sort_by_key(|&(effective, index)| (effective, index));
+                scored.sort_by_key(|&(effective, index, _)| (effective, index));
                 let mut best_index = base_chosen;
-                if let (Some(reranker), LmRerankOutcome::Scored(ref scores)) = (lm, &lm_outcome) {
+                if let (
+                    Some(reranker),
+                    LmRerankOutcome::Scored {
+                        ref scores,
+                        virtual_period,
+                    },
+                ) = (lm, &lm_outcome)
+                {
                     if paths[base_chosen].segments.len() >= 2 {
                         let mut base_surface_cache: Option<(String, f64)> = None;
-                        for (effective, idx) in scored {
+                        for (effective, idx, is_passive_b2_only) in scored {
                             if idx == base_chosen {
                                 chosen_effective_cost = effective;
                                 best_index = idx;
@@ -514,6 +601,22 @@ impl Engine {
                                 break;
                             }
                             let left_ctx_active = lm_left_context.is_some_and(|c| !c.is_empty());
+                            let cross_pos = is_passive_b2_only
+                                && path_changes_segment_pos(&paths[base_chosen], &paths[idx]);
+                            let veto_nats = if is_passive_b2_only {
+                                if cross_pos {
+                                    LM_B2_CROSS_POS_VETO_NATS
+                                } else {
+                                    LM_B2_SAME_POS_VETO_NATS
+                                }
+                            } else {
+                                LM_BIAS_OVERRIDE_VETO_NATS
+                            };
+                            let suspect_nats = if is_passive_b2_only && cross_pos {
+                                LM_B2_CROSS_POS_CTX_SUSPECT_NATS
+                            } else {
+                                LM_CTX_VETO_SUSPECT_NATS
+                            };
                             let cached_delta = match (
                                 scores.get(base_chosen).copied().flatten(),
                                 scores.get(idx).copied().flatten(),
@@ -522,44 +625,52 @@ impl Engine {
                                 _ => None,
                             };
                             let vetoed = match cached_delta {
-                                Some(delta) if delta < -LM_BIAS_OVERRIDE_VETO_NATS => true,
-                                Some(delta)
-                                    if !left_ctx_active || delta >= -LM_CTX_VETO_SUSPECT_NATS =>
-                                {
-                                    false
-                                }
+                                Some(delta) if delta < -veto_nats => true,
+                                Some(delta) if !left_ctx_active || delta >= -suspect_nats => false,
                                 // Either the candidate was outside top-K or a context-conditioned
-                                // score dropped below `-LM_CTX_VETO_SUSPECT_NATS`, where a
-                                // stronger LM's induction head can mask a catastrophic grammatical
-                                // break (`沿う感じましたか？` at -7.14 with ctx vs -16.84 without).
+                                // score dropped below `-suspect_nats`, where a stronger LM's
+                                // induction head can mask a catastrophic grammatical break
+                                // (`沿う感じましたか？` at -7.14 with ctx vs -16.84 without, or
+                                // `こうなってたけど兵器？` under ctx="こうなってたけど兵器？").
                                 // Re-check grammatical sanity context-free (`None`).
                                 _ => {
                                     if lm_veto_timed_out {
                                         false
                                     } else if lm_veto_checks >= MAX_LM_BIAS_VETO_CHECKS {
                                         true
-                                    } else {
+                                    } else if let Some(budget_ms) =
+                                        remaining_secondary_budget_ms(lm_deadline)
+                                    {
                                         lm_veto_checks += 1;
                                         let (base_surf, base_prior) = base_surface_cache
                                             .get_or_insert_with(|| {
+                                                let mut s = paths[base_chosen].surface();
+                                                if virtual_period.is_some() {
+                                                    s.push('。');
+                                                }
                                                 (
-                                                    paths[base_chosen].surface(),
+                                                    s,
                                                     heteronym_log_reading_prior(
                                                         view,
                                                         &paths[base_chosen],
                                                     ),
                                                 )
                                             });
-                                        let cand_surf = paths[idx].surface();
+                                        let mut cand_surf = paths[idx].surface();
+                                        if virtual_period.is_some() {
+                                            cand_surf.push('。');
+                                        }
                                         let cand_prior =
                                             heteronym_log_reading_prior(view, &paths[idx]);
-                                        match lm_check_override(
+                                        match lm_check_override_with_threshold(
                                             reranker,
                                             None,
                                             base_surf,
                                             &cand_surf,
                                             *base_prior,
                                             cand_prior,
+                                            veto_nats,
+                                            budget_ms,
                                         ) {
                                             LmVetoCheck::Veto => true,
                                             LmVetoCheck::Allow => false,
@@ -568,6 +679,9 @@ impl Engine {
                                                 false
                                             }
                                         }
+                                    } else {
+                                        lm_veto_timed_out = true;
+                                        false
                                     }
                                 }
                             };
@@ -576,12 +690,13 @@ impl Engine {
                                 best_index = idx;
                                 break;
                             }
+                            lm_vetoed_surfaces.push(paths[idx].surface());
                         }
-                    } else if let Some(&(effective, idx)) = scored.first() {
+                    } else if let Some(&(effective, idx, _)) = scored.first() {
                         chosen_effective_cost = effective;
                         best_index = idx;
                     }
-                } else if let Some(&(effective, idx)) = scored.first() {
+                } else if let Some(&(effective, idx, _)) = scored.first() {
                     chosen_effective_cost = effective;
                     best_index = idx;
                 }
@@ -731,6 +846,7 @@ impl Engine {
                     .is_some_and(|right_id| right_id != specials.eos_left)
                     && segments[seg_idx].shown == seg_reading
                     && is_single_char_particle(seg_reading);
+                let is_multi_segment = segments.len() >= 2;
                 if let Some(adapted) = active_bias.adapted_surface(seg_reading) {
                     if segments[seg_idx].shown != adapted
                         && !base_particle_guard
@@ -745,6 +861,7 @@ impl Engine {
                             seg_right_ctx,
                             base_right_conn,
                             true,
+                            is_multi_segment,
                         )
                         && !segment_override_vetoed_by_lm(
                             veto_reranker,
@@ -756,6 +873,8 @@ impl Engine {
                             seg_idx,
                             seg_reading,
                             adapted,
+                            lm_deadline,
+                            &lm_vetoed_surfaces,
                             &mut lm_veto_checks,
                             &mut lm_veto_timed_out,
                         )
@@ -783,6 +902,7 @@ impl Engine {
                             seg_right_ctx,
                             base_right_conn,
                             !is_pair,
+                            is_multi_segment,
                         )
                         && (is_pair
                             || !segment_override_vetoed_by_lm(
@@ -795,6 +915,8 @@ impl Engine {
                                 seg_idx,
                                 seg_reading,
                                 preferred,
+                                lm_deadline,
+                                &lm_vetoed_surfaces,
                                 &mut lm_veto_checks,
                                 &mut lm_veto_timed_out,
                             ))
@@ -852,6 +974,7 @@ impl Engine {
                     bias.as_deref(),
                     reranker,
                     lm_left_context,
+                    lm_deadline,
                 ) {
                     return ConversionPlan {
                         segments: recovered_segments,
@@ -888,6 +1011,7 @@ impl Engine {
         bias: Option<&ConversionBias>,
         reranker: &dyn SentenceReranker,
         lm_left_context: Option<&str>,
+        lm_deadline: Instant,
     ) -> Option<Vec<SegmentPlan>> {
         let stray_list = reading.stray_romaji_in(range.clone());
         if stray_list.is_empty() || stray_list.len() > MAX_STRAY_RECOVERIES {
@@ -1025,12 +1149,15 @@ impl Engine {
                 }
             }
 
+            let Some(budget_ms) = remaining_secondary_budget_ms(lm_deadline) else {
+                break;
+            };
             let batch_refs: Vec<&str> = batch.iter().map(String::as_str).collect();
             let scores = match lm_left_context {
                 Some(ctx) if !ctx.is_empty() => {
-                    reranker.score_candidates_with_context(ctx, &batch_refs, LM_RERANK_BUDGET_MS)
+                    reranker.score_candidates_with_context(ctx, &batch_refs, budget_ms)
                 }
-                _ => reranker.score_candidates(&batch_refs, LM_RERANK_BUDGET_MS),
+                _ => reranker.score_candidates(&batch_refs, budget_ms),
             };
             let Some(scores) = scores else {
                 // Timeout: fail closed and stop further LM work in this pass.
@@ -1180,6 +1307,7 @@ impl Engine {
         // Preserve any non-stray ephemeral / adaptation / personal-learning
         // exact-reading preference on unaffected segments of the same sentence.
         if let Some(active_bias) = bias.filter(|b| b.has_ranking_bias()) {
+            let is_multi_segment = mapped_segments.len() >= 2;
             let mut prev_shown: Option<String> = None;
             for seg in &mut mapped_segments {
                 if seg.clean_reading.is_none() {
@@ -1203,7 +1331,8 @@ impl Engine {
                                 seg.left_context,
                                 seg.right_context,
                                 None,
-                                false,
+                                true,
+                                is_multi_segment,
                             )
                         {
                             seg.shown = adapted.to_owned();
@@ -1224,6 +1353,7 @@ impl Engine {
                                 seg.right_context,
                                 None,
                                 !is_pair,
+                                is_multi_segment,
                             )
                         {
                             seg.shown = preferred.to_owned();
@@ -1370,6 +1500,8 @@ impl Engine {
             }
         }
 
+        let lm_deadline =
+            Instant::now() + Duration::from_millis(u64::from(LM_CONVERSION_DEADLINE_MS));
         let batch_refs: Vec<&str> = batch.iter().map(String::as_str).collect();
         let (scores, alpha) = match lm_left_context {
             Some(ctx) if !ctx.is_empty() => (
@@ -1498,10 +1630,14 @@ impl Engine {
                         }
                         let refs: Vec<&str> = confirm.iter().map(String::as_str).collect();
                         let confirm_scores =
-                            match lm_left_context {
-                                Some(ctx) if !ctx.is_empty() => reranker
-                                    .score_candidates_with_context(ctx, &refs, LM_RERANK_BUDGET_MS),
-                                _ => reranker.score_candidates(&refs, LM_RERANK_BUDGET_MS),
+                            if let Some(budget_ms) = remaining_secondary_budget_ms(lm_deadline) {
+                                match lm_left_context {
+                                    Some(ctx) if !ctx.is_empty() => reranker
+                                        .score_candidates_with_context(ctx, &refs, budget_ms),
+                                    _ => reranker.score_candidates(&refs, budget_ms),
+                                }
+                            } else {
+                                None
                             };
                         if let Some(cs) = confirm_scores {
                             if cs.len() == confirm.len() && cs.iter().all(|s| s.is_finite()) {
@@ -1906,7 +2042,12 @@ impl Engine {
         if let Some(bias) = bias {
             EphemeralVocabularyGenerator::new(bias.ephemeral_entries())
                 .generate(request, &mut generated);
-            bias.generate_personal_oov_candidates(self.dictionary.view(), request, &mut generated);
+            bias.generate_personal_oov_candidates(
+                self.dictionary.view(),
+                request,
+                prev_surface,
+                &mut generated,
+            );
         }
 
         let mut unique = merge_duplicates(generated);
@@ -2195,7 +2336,10 @@ fn unpunctuated_clause_final_period_id(
 enum LmRerankOutcome {
     Skipped,
     TimedOut,
-    Scored(Vec<Option<f64>>),
+    Scored {
+        scores: Vec<Option<f64>>,
+        virtual_period: Option<u16>,
+    },
 }
 
 enum LmVetoCheck {
@@ -2204,24 +2348,70 @@ enum LmVetoCheck {
     TimedOut,
 }
 
+fn remaining_secondary_budget_ms(deadline: Instant) -> Option<u32> {
+    let rem = deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis()
+        .min(u128::from(LM_RERANK_BUDGET_MS)) as u32;
+    (rem >= MIN_SECONDARY_LM_BUDGET_MS).then_some(rem)
+}
+
+/// True when any differing segment between `base` and `cand` changes the
+/// `(left, right)` POS pair of its words (e.g. `平気 1931 -> 兵器 1851`),
+/// or when segment counts/boundaries differ.
+fn path_changes_segment_pos(base: &SentencePath, cand: &SentencePath) -> bool {
+    if base.segments.len() != cand.segments.len() {
+        return true;
+    }
+    for (b_range, c_range) in base.segments.iter().zip(cand.segments.iter()) {
+        let (Some(b_words), Some(c_words)) = (
+            base.words.get(b_range.clone()),
+            cand.words.get(c_range.clone()),
+        ) else {
+            return true;
+        };
+        let b_read: String = b_words.iter().map(|w| w.reading.as_str()).collect();
+        let c_read: String = c_words.iter().map(|w| w.reading.as_str()).collect();
+        if b_read != c_read {
+            return true;
+        }
+        let b_surf: String = b_words.iter().map(|w| w.surface.as_str()).collect();
+        let c_surf: String = c_words.iter().map(|w| w.surface.as_str()).collect();
+        if b_surf != c_surf {
+            if b_words.len() != c_words.len() {
+                return true;
+            }
+            for (bw, cw) in b_words.iter().zip(c_words.iter()) {
+                if bw.surface != cw.surface && (bw.left != cw.left || bw.right != cw.right) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Evaluates whether the local LM decisively vetoes replacing `base_surface`
-/// with `cand_surface` (`adjusted_cand - adjusted_base < -LM_BIAS_OVERRIDE_VETO_NATS`).
+/// with `cand_surface` (`adjusted_cand - adjusted_base < -veto_nats`).
 /// Reports [`LmVetoCheck::TimedOut`] on timeout or non-finite scores so callers
 /// fail open and short-circuit any further veto checks in the same conversion.
-fn lm_check_override(
+#[allow(clippy::too_many_arguments)]
+fn lm_check_override_with_threshold(
     reranker: &dyn SentenceReranker,
     left_context: Option<&str>,
     base_surface: &str,
     cand_surface: &str,
     base_prior: f64,
     cand_prior: f64,
+    veto_nats: f64,
+    budget_ms: u32,
 ) -> LmVetoCheck {
     let candidates = [base_surface, cand_surface];
     let scores = match left_context {
         Some(ctx) if !ctx.is_empty() => {
-            reranker.score_candidates_with_context(ctx, &candidates, LM_RERANK_BUDGET_MS)
+            reranker.score_candidates_with_context(ctx, &candidates, budget_ms)
         }
-        _ => reranker.score_candidates(&candidates, LM_RERANK_BUDGET_MS),
+        _ => reranker.score_candidates(&candidates, budget_ms),
     };
     let Some(scores) = scores else {
         return LmVetoCheck::TimedOut;
@@ -2231,7 +2421,7 @@ fn lm_check_override(
     }
     let s_base = f64::from(scores[0]) + LM_HETERONYM_PRIOR_GAMMA * base_prior;
     let s_cand = f64::from(scores[1]) + LM_HETERONYM_PRIOR_GAMMA * cand_prior;
-    if s_cand - s_base < -LM_BIAS_OVERRIDE_VETO_NATS {
+    if s_cand - s_base < -veto_nats {
         LmVetoCheck::Veto
     } else {
         LmVetoCheck::Allow
@@ -2249,6 +2439,8 @@ fn segment_override_vetoed_by_lm(
     seg_idx: usize,
     seg_reading: &str,
     override_surface: &str,
+    lm_deadline: Instant,
+    already_vetoed_surfaces: &[String],
     lm_veto_checks: &mut usize,
     lm_veto_timed_out: &mut bool,
 ) -> bool {
@@ -2261,10 +2453,6 @@ fn segment_override_vetoed_by_lm(
     {
         return false;
     }
-    if *lm_veto_checks >= MAX_LM_BIAS_VETO_CHECKS {
-        return true;
-    }
-    *lm_veto_checks += 1;
     let mut base_sentence = String::new();
     let mut cand_sentence = String::new();
     for (idx, seg) in segments.iter().enumerate() {
@@ -2275,8 +2463,28 @@ fn segment_override_vetoed_by_lm(
             cand_sentence.push_str(&seg.shown);
         }
     }
+    if already_vetoed_surfaces.iter().any(|s| s == &cand_sentence) {
+        return true;
+    }
+    if *lm_veto_checks >= MAX_LM_BIAS_VETO_CHECKS {
+        return true;
+    }
+    let Some(budget_ms) = remaining_secondary_budget_ms(lm_deadline) else {
+        *lm_veto_timed_out = true;
+        return false;
+    };
+    *lm_veto_checks += 1;
     let _ = left_context;
-    match lm_check_override(reranker, None, &base_sentence, &cand_sentence, 0.0, 0.0) {
+    match lm_check_override_with_threshold(
+        reranker,
+        None,
+        &base_sentence,
+        &cand_sentence,
+        0.0,
+        0.0,
+        LM_BIAS_OVERRIDE_VETO_NATS,
+        budget_ms,
+    ) {
         LmVetoCheck::Veto => true,
         LmVetoCheck::Allow => false,
         LmVetoCheck::TimedOut => {
@@ -2397,19 +2605,24 @@ fn apply_lm_rerank_factorized(
     }
 
     if let Some(period_left) = virtual_period {
-        let gaps: Vec<i64> = top_k
+        let all_gaps: Vec<i64> = paths
             .iter()
-            .map(|&idx| {
-                paths[idx]
-                    .words
+            .map(|p| {
+                p.words
                     .last()
                     .map_or(0, |w| period_vs_eos_gap(view, w.right, period_left))
             })
             .collect();
-        let min_gap = gaps.iter().copied().min().unwrap_or(0);
-        for (rank, (&idx, &gap)) in top_k.iter().zip(gaps.iter()).enumerate() {
+        let min_gap = top_k
+            .iter()
+            .filter_map(|&idx| all_gaps.get(idx).copied())
+            .min()
+            .unwrap_or(0);
+        for (idx, &gap) in all_gaps.iter().enumerate() {
             let delta = gap.saturating_sub(min_gap).max(0);
             base_costs[idx] = base_costs[idx].saturating_add(delta);
+        }
+        for (rank, &idx) in top_k.iter().enumerate() {
             orig_base_costs[rank] = base_costs[idx];
         }
     }
@@ -2458,7 +2671,13 @@ fn apply_lm_rerank_factorized(
     }
 
     if !enable_recombination {
-        return (LmRerankOutcome::Scored(scored_by_path), None);
+        return (
+            LmRerankOutcome::Scored {
+                scores: scored_by_path,
+                virtual_period,
+            },
+            None,
+        );
     }
 
     // Zero-cost first-order factorized recombination across non-overlapping
@@ -2525,7 +2744,13 @@ fn apply_lm_rerank_factorized(
         None
     };
 
-    (LmRerankOutcome::Scored(scored_by_path), factorized)
+    (
+        LmRerankOutcome::Scored {
+            scores: scored_by_path,
+            virtual_period,
+        },
+        factorized,
+    )
 }
 
 /// True when `preferred` is a plausible non-emoji exact-reading candidate for
@@ -2533,12 +2758,16 @@ fn apply_lm_rerank_factorized(
 /// - Ephemeral vocabulary entries always pass (no base dictionary POS).
 /// - Otherwise, evaluates each dictionary entry's full contextual cost
 ///   `connection(left, entry.left) + entry.cost + connection(entry.right, right)`
-///   against the best non-emoji contextual entry (`< max_bonus`).
+///   against the best non-emoji contextual entry (`< effective_max_bonus`).
 /// - When `check_right_clash` is true and `right_context` is an internal
 ///   following word (`!= eos_left`), also rejects entries whose right-neighbor
 ///   connection degrades by more than [`RIGHT_CONN_CLASH_THRESHOLD`] relative
 ///   to `base_right_conn`, preventing cross-POS unigram overrides (e.g. Noun
 ///   `下記` before V2 `終えてる`) while preserving same-POS homophones.
+/// - On multi-segment sentences, uncontextualized single-character hiragana
+///   overrides (`check_right_clash && is_multi_segment`) cap `effective_max_bonus`
+///   at [`SINGLE_CHAR_UNIGRAM_MAX_COST_GAP`] so rare single-kanji entries
+///   (`す -> 簾`) never hijack unrelated sentences.
 #[allow(clippy::too_many_arguments)]
 fn is_plausible_override(
     view: View<'_>,
@@ -2551,6 +2780,7 @@ fn is_plausible_override(
     right_context: Option<u16>,
     base_right_conn: Option<i64>,
     check_right_clash: bool,
+    is_multi_segment: bool,
 ) -> bool {
     if bias
         .ephemeral_entries()
@@ -2562,6 +2792,15 @@ fn is_plausible_override(
     if is_emoji_surface(preferred) {
         return false;
     }
+    let effective_max_bonus = if is_multi_segment
+        && check_right_clash
+        && seg_reading.chars().count() == 1
+        && seg_reading.chars().all(is_hiragana_char)
+    {
+        max_bonus.min(SINGLE_CHAR_UNIGRAM_MAX_COST_GAP)
+    } else {
+        max_bonus
+    };
     let eos_left = view.specials().eos_left;
     let has_internal_right = right_context.is_some_and(|r| r != eos_left);
     let is_personal_oov = bias.is_personal_oov_for(view, prev_surface, seg_reading, preferred);
@@ -2610,13 +2849,15 @@ fn is_plausible_override(
                 .is_some_and(|base_rc| rc.saturating_sub(base_rc) > RIGHT_CONN_CLASH_THRESHOLD);
         if !clashes_right {
             preferred_cost = Some(
-                lc.saturating_add(i64::from(PERSONAL_OOV_COST))
+                lc.saturating_add(i64::from(personal_oov_cost_for_reading(seg_reading)))
                     .saturating_add(rc),
             );
         }
     }
     match preferred_cost {
-        Some(cost) if best_non_emoji < i64::MAX => cost.saturating_sub(best_non_emoji) < max_bonus,
+        Some(cost) if best_non_emoji < i64::MAX => {
+            cost.saturating_sub(best_non_emoji) < effective_max_bonus
+        }
         Some(_) => true,
         None => false,
     }
@@ -3908,8 +4149,8 @@ mod tests {
             }
         };
 
-        // (a) Context-conditioned -7.0 nats (< -LM_CTX_VETO_SUSPECT_NATS) triggers one
-        // context-free check (-16.0 < -9.0) and vetoes the ungrammatical override.
+        // (a1) Passive B2 cross-POS -7.0 nat drop is now rejected immediately by
+        // B2's bounded LM-override budget / cross-POS veto with zero extra LM calls!
         let mut s_veto = Session::new(Arc::clone(&engine));
         s_veto.set_lm(Some(Arc::clone(&lm)));
         s_veto.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
@@ -3921,8 +4162,35 @@ mod tests {
         );
         assert_eq!(
             mock.ctx_free_calls.load(Ordering::Relaxed),
+            0,
+            "passive B2 -7.0 nat cross-POS drop should be blocked without an extra LM call"
+        );
+
+        // (a2) Explicit M4 unigram with -7.0 nat drop under left context
+        // (< -LM_CTX_VETO_SUSPECT_NATS, >= -LM_BIAS_OVERRIDE_VETO_NATS) triggers
+        // one context-free check (-16.0 < -9.0) and vetoes the ungrammatical override.
+        let learner = Arc::new(crate::learner::PersonalLearner::new());
+        learner
+            .record_explicit_choice(None, "そう", "沿う")
+            .expect("record unigram");
+        let mut s_veto_m4 = Session::new(Arc::clone(&engine));
+        s_veto_m4.set_lm(Some(Arc::clone(&lm)));
+        s_veto_m4.set_learner(Some(Arc::clone(&learner)));
+        s_veto_m4.set_features(
+            SessionFeatures::WORK_CONTEXT
+                | SessionFeatures::LM_RERANK
+                | SessionFeatures::PERSONAL_LEARNING,
+        );
+        s_veto_m4.set_context(1, "直前文脈");
+        type_str(&mut s_veto_m4, "soukanji");
+        assert_eq!(
+            s_veto_m4.handle_key(KeyEvent::plain(Key::Space)).preedit,
+            "そう感じ"
+        );
+        assert_eq!(
+            mock.ctx_free_calls.load(Ordering::Relaxed),
             1,
-            "suspicious -7.0 nat drop under left context must run one context-free check"
+            "suspicious -7.0 nat M4 drop under left context must run one context-free check"
         );
 
         // (b) Context-conditioned -3.0 nats (>= -LM_CTX_VETO_SUSPECT_NATS) skips the

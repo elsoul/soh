@@ -14,8 +14,8 @@
 #   macos/scripts/package-pkg.sh [options]
 #
 # Options:
-#   --version <ver>        Release version string (default: 0.3.2)
-#   --build-number <num>   Numeric CFBundleVersion (default: 32)
+#   --version <ver>        Release version string (default: 0.3.3)
+#   --build-number <num>   Numeric CFBundleVersion (default: 33)
 #   --skip-core            Reuse target/release/libsoh_ffi.a
 #   --allow-minimal        Allow building without target/dict or target/lm (testing only)
 #   --sign-app <identity>  Developer ID Application signing identity (default: ad-hoc `-`)
@@ -26,7 +26,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 version="$SOH_VERSION"
-build_number="32"
+build_number="33"
 build_core=1
 allow_minimal=0
 sign_app="-"
@@ -236,8 +236,14 @@ codesign --verify --strict "$PKG_WORK/payload/Library/Input Methods/$REL_APP_NAM
 cat >"$PKG_WORK/scripts/preinstall" <<'EOF'
 #!/bin/sh
 set -eu
-# Stop any running Soh input method process before replacing the bundle.
+# Stop any running Soh input method process and wait briefly for its
+# synchronous SIGTERM personal-learning flush before replacing the bundle.
 pkill -x Soh 2>/dev/null || true
+i=0
+while [ "$i" -lt 20 ] && pgrep -x Soh >/dev/null 2>&1; do
+  sleep 0.1
+  i=$((i + 1))
+done
 exit 0
 EOF
 chmod 0755 "$PKG_WORK/scripts/preinstall"

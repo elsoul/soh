@@ -32,10 +32,66 @@ bool soh_ibus_is_secure_content(uint32_t purpose, uint32_t hints) {
     if (purpose == SOH_IBUS_PURPOSE_PASSWORD || purpose == SOH_IBUS_PURPOSE_PIN) {
         return true;
     }
-    if ((hints & SOH_IBUS_HINT_PRIVATE) != 0u) {
+    if ((hints & (SOH_IBUS_HINT_PRIVATE | SOH_IBUS_HINT_HIDDEN_TEXT)) != 0u) {
         return true;
     }
     return false;
+}
+
+void soh_ibus_focus_state_init(SohIBusFocusState *state) {
+    if (state == NULL) {
+        return;
+    }
+    state->secure_field = false;
+    state->client_supports_surrounding = false;
+}
+
+void soh_ibus_focus_state_on_focus_in(SohIBusFocusState *state) {
+    /* Intentional no-op: Wayland text-input-v3 can deliver set_content_type
+     * (e.g. PASSWORD) or set_surrounding_text immediately before focus_in. */
+    (void)state;
+}
+
+void soh_ibus_focus_state_on_focus_out(SohIBusFocusState *state) {
+    if (state == NULL) {
+        return;
+    }
+    state->secure_field = false;
+    state->client_supports_surrounding = false;
+}
+
+void soh_ibus_focus_state_on_enable(SohIBusFocusState *state) {
+    /* Intentional no-op: preserve any content-type/surrounding signal delivered
+     * immediately before enable. */
+    (void)state;
+}
+
+void soh_ibus_focus_state_on_disable(SohIBusFocusState *state) {
+    if (state == NULL) {
+        return;
+    }
+    state->secure_field = false;
+    state->client_supports_surrounding = false;
+}
+
+bool soh_ibus_focus_state_on_set_content_type(SohIBusFocusState *state,
+                                              uint32_t purpose,
+                                              uint32_t hints) {
+    if (state == NULL) {
+        return false;
+    }
+    const bool secure = soh_ibus_is_secure_content(purpose, hints);
+    const bool changed = (secure != state->secure_field);
+    state->secure_field = secure;
+    return changed;
+}
+
+void soh_ibus_focus_state_on_set_surrounding_text(SohIBusFocusState *state,
+                                                  bool has_text) {
+    if (state == NULL) {
+        return;
+    }
+    state->client_supports_surrounding = has_text;
 }
 
 bool soh_ibus_is_modifier_keyval(uint32_t keyval) {

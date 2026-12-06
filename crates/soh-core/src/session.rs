@@ -17,7 +17,7 @@ use crate::dict::View;
 use crate::engine::{ConversionPlan, ConvertedSegment, Engine, ListedCandidate};
 use crate::key::{Key, KeyEvent};
 use crate::learner::PersonalLearner;
-use crate::text::utf16_len;
+use crate::text::{is_emoji_surface, utf16_len};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum State {
@@ -1144,7 +1144,8 @@ impl Session {
                             && !conversion.reading.has_stray_romaji_in(seg.start..seg.end)
                         {
                             if let Some(item) = seg.items.get(seg.selected) {
-                                if !item.source.is_script_form() {
+                                if !item.source.is_script_form() && !is_emoji_surface(&item.surface)
+                                {
                                     if adapt {
                                         self.adaptation.record(&seg.reading, &item.surface);
                                     }

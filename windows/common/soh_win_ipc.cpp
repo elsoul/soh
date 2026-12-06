@@ -133,6 +133,32 @@ bool WriteExactOverlapped(HANDLE h,
     return true;
 }
 
+bool ReadTokenUserSid(HANDLE token, std::vector<uint8_t> *out_buf, PSID *out_sid) {
+    if (!token || !out_buf || !out_sid) return false;
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+    if (needed == 0) return false;
+    out_buf->resize(needed);
+    if (!GetTokenInformation(token, TokenUser, out_buf->data(), needed, &needed)) {
+        return false;
+    }
+    *out_sid = reinterpret_cast<TOKEN_USER *>(out_buf->data())->User.Sid;
+    return (*out_sid != nullptr) && (IsValidSid(*out_sid) != FALSE);
+}
+
+bool IsNonIdempotentOp(IpcOp op) {
+    switch (op) {
+        case IpcOp::Key:
+        case IpcOp::ToggleMode:
+        case IpcOp::PickDigit:
+        case IpcOp::PageMove:
+        case IpcOp::ChooseCandidate:
+            return true;
+        default:
+            return false;
+    }
+}
+
 } /* namespace */
 
 std::wstring GetCurrentUserSidString() {
@@ -193,6 +219,49 @@ bool CreateUserAndAppContainerSecurityDescriptor(PSECURITY_DESCRIPTOR *out_sd) {
                sddl.c_str(), SDDL_REVISION_1, out_sd, nullptr) != 0;
 }
 
+bool VerifyNamedPipeClientSameUser(HANDLE pipe) {
+    if (pipe == INVALID_HANDLE_VALUE || pipe == nullptr) {
+        return false;
+    }
+    HANDLE self_token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &self_token)) {
+        return false;
+    }
+    std::vector<uint8_t> self_buf;
+    PSID self_sid = nullptr;
+    const bool have_self = ReadTokenUserSid(self_token, &self_buf, &self_sid);
+    CloseHandle(self_token);
+    if (!have_self) {
+        return false;
+    }
+
+    if (!ImpersonateNamedPipeClient(pipe)) {
+        return false;
+    }
+    HANDLE client_token = nullptr;
+    /* OpenAsSelf = TRUE performs the access check under soh-server.exe's token so
+     * same-user AppContainer client tokens can always be inspected with TOKEN_QUERY. */
+    const BOOL opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &client_token);
+    /* Always revert immediately before inspecting the token or returning. */
+    const BOOL reverted = RevertToSelf();
+    if (!reverted) {
+        if (opened && client_token) CloseHandle(client_token);
+        return false;
+    }
+    if (!opened || !client_token) {
+        return false;
+    }
+
+    std::vector<uint8_t> client_buf;
+    PSID client_sid = nullptr;
+    const bool have_client = ReadTokenUserSid(client_token, &client_buf, &client_sid);
+    CloseHandle(client_token);
+    if (!have_client) {
+        return false;
+    }
+    return EqualSid(client_sid, self_sid) != FALSE;
+}
+
 bool WriteFramedMessageOverlapped(HANDLE pipe,
                                   const std::vector<uint8_t> &frame,
                                   DWORD timeout_ms,
@@ -241,6 +310,29 @@ PipeClient::PipeClient(std::wstring pipe_name)
     : pipe_name_(pipe_name.empty() ? BuildUserPipeName() : std::move(pipe_name)) {}
 
 PipeClient::~PipeClient() { Close(); }
+
+void PipeClient::WarmUpServer() {
+    if (pipe_ != INVALID_HANDLE_VALUE || IsRunningInAppContainer()) {
+        return;
+    }
+    /* Fast non-blocking probe: pass 1 ms (never 0, which means NMPWAIT_USE_DEFAULT_WAIT).
+     * When the pipe does not exist, WaitNamedPipeW returns FALSE/ERROR_FILE_NOT_FOUND immediately. */
+    if (WaitNamedPipeW(pipe_name_.c_str(), 1u) || GetLastError() != ERROR_FILE_NOT_FOUND) {
+        return;
+    }
+    /* Also check the single-instance server mutex so we do not spawn a duplicate
+     * process while soh-server.exe is still initializing its dictionary. */
+    const std::wstring sid = GetCurrentUserSidString();
+    if (!sid.empty()) {
+        const std::wstring mutex_name = L"Local\\SohImeServer-" + sid;
+        HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, mutex_name.c_str());
+        if (m != nullptr) {
+            CloseHandle(m);
+            return;
+        }
+    }
+    TryAutoLaunchServer();
+}
 
 void PipeClient::Close() {
     if (pipe_ != INVALID_HANDLE_VALUE) {
@@ -348,16 +440,25 @@ bool PipeClient::Call(const IpcRequest &req,
             return false;
         }
         DWORD rem = RemainingWaitMs(deadline, true);
-        if (rem > 0u && WriteFramedMessageOverlapped(pipe_, frame, rem)) {
-            rem = RemainingWaitMs(deadline, true);
-            std::vector<uint8_t> payload;
-            if (rem > 0u &&
-                ReadFramedMessageOverlapped(pipe_, &payload, rem) &&
-                DecodeIpcResponse(payload.data(), payload.size(), resp)) {
-                return true;
+        bool write_ok = false;
+        if (rem > 0u) {
+            write_ok = WriteFramedMessageOverlapped(pipe_, frame, rem);
+            if (write_ok) {
+                rem = RemainingWaitMs(deadline, true);
+                std::vector<uint8_t> payload;
+                if (rem > 0u &&
+                    ReadFramedMessageOverlapped(pipe_, &payload, rem) &&
+                    DecodeIpcResponse(payload.data(), payload.size(), resp)) {
+                    return true;
+                }
             }
         }
         Close();
+        /* Do NOT retry mutating/non-idempotent requests (e.g. IpcOp::Key) once the
+         * write succeeded, preventing duplicate keystrokes on mid-reply disconnect. */
+        if (write_ok && IsNonIdempotentOp(req.op)) {
+            break;
+        }
         /* Only retry once if we failed on a previously cached pipe and still have time left. */
         if (!had_existing || RemainingWaitMs(deadline, true) == 0u) {
             break;

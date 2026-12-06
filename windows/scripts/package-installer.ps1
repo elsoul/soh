@@ -5,7 +5,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.3.2",
+    [string]$Version = "0.3.3",
     [string]$BuildDir = "",
     [string]$DictPath = "",
     [string]$LmPath = "",
@@ -24,10 +24,38 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $DictNoticesDir = Join-Path (Split-Path -Parent $DictPath) "notices"
 $LmNoticesDir = Join-Path (Split-Path -Parent $LmPath) "notices"
 
-foreach ($req in @((Join-Path $BuildDir "soh_tsf.dll"), (Join-Path $BuildDir "soh-server.exe"), $DictPath, $LmPath, $DictNoticesDir, $LmNoticesDir)) {
+foreach ($req in @(
+    (Join-Path $BuildDir "soh_tsf.dll"),
+    (Join-Path $BuildDir "soh-server.exe"),
+    $DictPath,
+    $LmPath,
+    $DictNoticesDir,
+    $LmNoticesDir,
+    (Join-Path $Root "LICENSE"),
+    (Join-Path $Root "NOTICE"),
+    (Join-Path $Root "THIRD_PARTY_NOTICES.md")
+)) {
     if (-not (Test-Path $req)) {
         throw "Required packaging input missing: $req"
     }
+}
+
+$RequiredDictNotices = @(
+    "mozc-LICENSE",
+    "mozc-src_data_dictionary_oss_README.txt"
+)
+foreach ($notice in $RequiredDictNotices) {
+    $noticePath = Join-Path $DictNoticesDir $notice
+    if (-not (Test-Path -Path $noticePath -PathType Leaf)) {
+        throw "system.sohdict ($DictPath) must be accompanied by $notice in $DictNoticesDir"
+    }
+}
+
+$HasLmV2Notices = (Test-Path -Path (Join-Path $LmNoticesDir "llm-jp-3-Apache-2.0-LICENSE") -PathType Leaf) -and `
+                  (Test-Path -Path (Join-Path $LmNoticesDir "soh-lm-v2-NOTICE.txt") -PathType Leaf)
+$HasRinnaNotice = Test-Path -Path (Join-Path $LmNoticesDir "rinna-LICENSE") -PathType Leaf
+if (-not ($HasLmV2Notices -or $HasRinnaNotice)) {
+    throw "system.sohlm ($LmPath) must be accompanied by recognized LM license notices in $LmNoticesDir (llm-jp-3-Apache-2.0-LICENSE + soh-lm-v2-NOTICE.txt or rinna-LICENSE)"
 }
 
 $Iscc = $null

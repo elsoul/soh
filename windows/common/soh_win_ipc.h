@@ -31,6 +31,12 @@ std::wstring BuildUserPipeName(const std::wstring &suffix = L"");
  * Caller must free `*out_sd` with `LocalFree`. */
 bool CreateUserAndAppContainerSecurityDescriptor(PSECURITY_DESCRIPTOR *out_sd);
 
+/* Verifies that the client connected to `pipe` belongs to the same Windows user SID
+ * as the current process (including same-user AppContainer clients). Must be called
+ * after at least one byte has been read from `pipe` so ImpersonateNamedPipeClient
+ * has a message security context. Fail-closed on any API error. */
+bool VerifyNamedPipeClientSameUser(HANDLE pipe);
+
 /* Overlapped framed read/write helpers over a FILE_FLAG_OVERLAPPED pipe HANDLE.
  * Enforces `timeout_ms` (or `INFINITE`) and aborts cleanly if `cancel_event` is signaled. */
 bool WriteFramedMessageOverlapped(HANDLE pipe,
@@ -61,6 +67,10 @@ public:
               IpcResponse *resp,
               DWORD timeout_ms = 150u,
               bool allow_launch = true);
+
+    /* Non-blocking warm-up launch of `soh-server.exe` when outside AppContainer
+     * and the per-user pipe is not already listening. Never waits for readiness. */
+    void WarmUpServer();
 
     void Close();
 

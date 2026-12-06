@@ -449,7 +449,7 @@ fn ranking_options_compile_verify_info_determinism_and_errors() {
     );
     assert!(output.status.success(), "{}", stderr(&output));
     let report = stdout(&output);
-    assert!(report.contains("soh from-mozc rules 7"), "{report}");
+    assert!(report.contains("soh from-mozc rules 8"), "{report}");
     assert!(report.contains("ranking-pairs"), "{report}");
     assert!(report.contains("ranking-preferences"), "{report}");
     assert!(report.contains("ranking pairs read: 1"), "{report}");

@@ -93,6 +93,23 @@
 //!   normal adnominal-to-noun attraction for compound nouns like `この非効率`,
 //!   `この非効率的`, `この非効率性`, `その非効率`, and `この未対応` without
 //!   raising any cost or penalizing valid words (`この日`, `日`, `効率`, `好み`).
+//! - Fullwidth romaji-table sentence-closing punctuation (`？`, `！`) missing
+//!   from Mozc OSS mirrors the exact POS and cost of its ASCII counterpart
+//!   (`?`, `!`), eliminating the `NodeKind::Symbol` (`記号,一般`) distortion
+//!   against `名詞,形容動詞語幹` and sentence-final particles before `？`/`！`
+//!   while leaving parentheticals (`（`/`）`) untouched so `（漢字）` is not
+//!   pulled toward furigana hiragana glosses.
+//! - Verb conjugation `になっ -> 担っ` (`動詞,自立,五段・ワ行促音便,連用タ接続`)
+//!   receives a cost calibration ([`NINATTE_VERB_COST_OFFSET`], `+1400`, moving
+//!   raw `2600` to `4000`, still below hiragana `になっ` `4577` and the POS
+//!   median `6141`) so bare/post-adverb `になってる`/`になってた`/`になってます`
+//!   win even without LM while `役割を担ってる`/`責任を担ってる`/`一翼を担っている`/`担う`
+//!   remain firmly ahead.
+//! - Na-adjective stem `へいき -> 平気` (`名詞,形容動詞語幹`) receives a cost
+//!   calibration ([`HEIKI_NA_ADJ_COST_OFFSET`], `-600`, moving raw `4277` to
+//!   `3677`) while leaving `兵器` (`名詞,一般`, `4751`) untouched so `平気？`/
+//!   `こうなってたけど平気？` win cleanly under `B0+P` without disturbing `X兵器`
+//!   vs `Xへ行き` margins.
 
 use std::collections::{HashMap, HashSet};
 
@@ -121,6 +138,29 @@ const MACHI_SUFFIX_COST_OFFSET: i32 = -700;
 /// by 1,600–1,700 points, while keeping `〇〇編` (`ログイン編`, `東京編`,
 /// `ログイン編です`, and all pre-composed `基礎編`/`最終編`/`特別編`) firmly ahead.
 const HEN_SUFFIX_COST_OFFSET: i32 = 600;
+
+/// Cost calibration applied strictly to `になっ -> 担っ`
+/// (`動詞,自立,*,*,五段・ワ行促音便,連用タ接続,*`, raw Mozc cost `2600` vs
+/// POS median `6141` and hiragana `になっ` `4577`). Prevents bare/post-adverb
+/// `になってる`/`になってた`/`になってます` from defaulting to `担ってる〜`
+/// under `B0+P` (or segment resize) while preserving `役割を担ってる` (+1,148),
+/// `責任を担ってる` (+1,148), `一翼を担っている` (+5,304), and `担う`.
+const NINATTE_VERB_COST_OFFSET: i32 = 1_400;
+
+/// Cost calibration applied strictly to na-adjective stem `へいき -> 平気`
+/// (`名詞,形容動詞語幹,*,*,*,*,*`, raw Mozc cost `4277` -> `3677`, still above
+/// `安心 3160` / `綺麗 3442` / `元気 2754`), leaving `兵器` (`名詞,一般`, `4751`)
+/// untouched so `平気？`/`こうなってたけど平気？`/`これで平気` win under `B0+P`
+/// without narrowing `X兵器` vs `Xへ行き` margins.
+const HEIKI_NA_ADJ_COST_OFFSET: i32 = -600;
+
+/// Halfwidth sentence-closing punctuation entries present in Mozc OSS whose
+/// fullwidth counterparts are emitted by Soh's romaji table
+/// (`crates/soh-core/src/romaji.rs`) but absent from Mozc OSS, causing a
+/// fallback to `NodeKind::Symbol` (`記号,一般`). Parentheses (`（`, `）`) are
+/// intentionally excluded because Mozc's `記号,括弧開` (`2656`) favors
+/// hiragana reading glosses (`漢字（ひらがな）`) over kanji nouns (`東京（日本）`).
+const FULLWIDTH_PUNCT_MIRRORS: [(&str, &str); 2] = [("?", "？"), ("!", "！")];
 
 /// The ten files of the base dictionary, in the order they are read.
 pub const DICTIONARY_FILES: [&str; 10] = [
@@ -235,7 +275,7 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
         None => String::from("ranking: none\n"),
     };
     format!(
-        "soh from-mozc rules 7\n\
+        "soh from-mozc rules 8\n\
          boundary.def folded into the connection costs of the sentence edges\n\
          unknown kana: {UNKNOWN_FEATURE}, cost {UNKNOWN_KANA_COST} + {UNKNOWN_KANA_COST_PER_CHAR} per character, \
          at most {UNKNOWN_KANA_MAX_CHARS} characters in one word\n\
@@ -245,9 +285,12 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
          path cost margin: {PATH_COST_MARGIN}\n\
          no boundary between {NUMBER_FEATURE} and {COUNTER_FEATURE_PREFIX}\n\
          U+FF5E in a reading is written as U+301C\n\
+         fullwidth romaji punctuation mirrored from ASCII: ?->？, !->！\n\
          emoji: {SYMBOL_FEATURE}, cost {EMOJI_COST} (ZWJ {EMOJI_ZWJ_COST}), hiragana and U+30FC readings only\n\
          suffix 待ち (名詞,接尾,一般): cost offset {MACHI_SUFFIX_COST_OFFSET}\n\
          suffix 編 (名詞,接尾,一般): cost offset +{HEN_SUFFIX_COST_OFFSET}\n\
+         verb 担っ (になっ, 動詞,自立,五段・ワ行促音便,連用タ接続): cost offset +{NINATTE_VERB_COST_OFFSET}\n\
+         na-adj 平気 (へいき, 名詞,形容動詞語幹): cost offset {HEIKI_NA_ADJ_COST_OFFSET}\n\
          adnominal-to-noun-prefix connection cap: 連体詞 -> productive 接頭詞,名詞接続 capped by は/が offset over 名詞,一般\n\
          {ranking_line}"
     )
@@ -388,6 +431,8 @@ pub struct Report {
     pub boundary_cells: usize,
     pub counter_cells_joined: usize,
     pub adnominal_prefix_cells_normalized: usize,
+    /// Fullwidth romaji punctuation entries mirrored from ASCII Mozc entries.
+    pub fullwidth_punct_mirrored: usize,
     /// Words whose reading had U+FF5E and got U+301C in its place.
     pub readings_rewritten: usize,
     pub unknown_id: u16,
@@ -915,6 +960,12 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
         .collect();
 
     let suffix_general_id = id_of.get("名詞,接尾,一般,*,*,*,*").copied();
+    let wa_godan_renyou_ta_id = id_of
+        .get("動詞,自立,*,*,五段・ワ行促音便,連用タ接続,*")
+        .copied();
+    let na_adj_stem_id = id_of.get("名詞,形容動詞語幹,*,*,*,*,*").copied();
+    let mut halfwidth_punct: Vec<(&'static str, u16, u16, i16)> = Vec::new();
+    let mut existing_fullwidth_punct: HashSet<(String, String, u16, u16)> = HashSet::new();
     let mut entries: Vec<PartEntry> = Vec::new();
     for (file, text) in inputs.dictionaries.iter().enumerate() {
         let file = InputFile::Dictionary(file);
@@ -988,9 +1039,35 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
                 } else {
                     cost
                 }
+            } else if left == right
+                && Some(left) == wa_godan_renyou_ta_id
+                && reading == "になっ"
+                && surface == "担っ"
+            {
+                (i32::from(cost) + NINATTE_VERB_COST_OFFSET).clamp(0, i32::from(i16::MAX)) as i16
+            } else if left == right
+                && Some(left) == na_adj_stem_id
+                && reading == "へいき"
+                && surface == "平気"
+            {
+                (i32::from(cost) + HEIKI_NA_ADJ_COST_OFFSET).clamp(0, i32::from(i16::MAX)) as i16
             } else {
                 cost
             };
+            if reading == surface {
+                for &(ascii, fullwidth) in &FULLWIDTH_PUNCT_MIRRORS {
+                    if reading == ascii {
+                        halfwidth_punct.push((fullwidth, left, right, cost));
+                    } else if reading == fullwidth {
+                        existing_fullwidth_punct.insert((
+                            fullwidth.to_owned(),
+                            fullwidth.to_owned(),
+                            left,
+                            right,
+                        ));
+                    }
+                }
+            }
             entries.push(PartEntry {
                 reading: typed_reading(reading, &mut report),
                 surface: surface.to_owned(),
@@ -998,6 +1075,23 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
                 right,
                 cost,
             });
+        }
+    }
+    for (fullwidth, left, right, cost) in halfwidth_punct {
+        if existing_fullwidth_punct.insert((
+            fullwidth.to_owned(),
+            fullwidth.to_owned(),
+            left,
+            right,
+        )) {
+            entries.push(PartEntry {
+                reading: fullwidth.to_owned(),
+                surface: fullwidth.to_owned(),
+                left,
+                right,
+                cost,
+            });
+            report.fullwidth_punct_mirrored += 1;
         }
     }
 
@@ -1973,7 +2067,7 @@ mod tests {
         assert_eq!(shown, vec!["猫が", "犬を", "観る"]);
 
         let rules = own_rules_with_ranking(Some(RankingConfig::default()));
-        assert!(rules.contains("soh from-mozc rules 7"));
+        assert!(rules.contains("soh from-mozc rules 8"));
         assert!(rules.contains("rerank_n=30, pair_bonus=800, pref_bonus=50, window=3"));
         assert!(rules.contains("morphosyntax=true"));
     }
@@ -2258,5 +2352,78 @@ mod tests {
         assert_eq!(cost_of(3, "編"), Some(2786 + HEN_SUFFIX_COST_OFFSET as i16));
         assert_eq!(cost_of(2, "編"), Some(5544));
         assert_eq!(cost_of(3, "片"), Some(4098));
+    }
+
+    #[test]
+    fn v033_ninatte_heiki_and_fullwidth_punct_calibrations() {
+        let id_def = "\
+0 BOS/EOS,*,*,*,*,*,*
+1 動詞,自立,*,*,五段・ワ行促音便,連用タ接続,*
+2 名詞,サ変接続,*,*,*,*,*
+3 名詞,一般,*,*,*,*,*
+4 名詞,形容動詞語幹,*,*,*,*,*
+5 名詞,数,アラビア数字,*,*,*,*
+6 記号,一般,*,*,*,*,*
+7 記号,句点,*,*,*,*,!
+8 記号,句点,*,*,*,*,?
+9 記号,括弧閉,*,*,*,*,*
+10 記号,括弧開,*,*,*,*,*
+";
+        let ids = 11usize;
+        let mut conn_text = format!("{ids}\n");
+        for _ in 0..(ids * ids) {
+            conn_text.push_str("1000\n");
+        }
+        let dict_text = "\
+になっ\t1\t1\t2600\t担っ
+になっ\t1\t1\t4577\tになっ
+へいき\t4\t4\t4277\t平気
+へいき\t3\t3\t5097\t平気
+へいき\t3\t3\t4751\t兵器
+!\t7\t7\t0\t!
+?\t8\t8\t0\t?
+)\t9\t9\t504\t)
+(\t10\t10\t492\t(
+";
+        let inp = Inputs {
+            id_def: id_def.to_owned(),
+            connection: conn_text,
+            dictionaries: vec![dict_text.to_owned()],
+            filter: String::new(),
+            aux: String::new(),
+            segmenter: "BOS/EOS *\ttrue\n* BOS/EOS\ttrue\n".to_owned(),
+            boundary: String::new(),
+            manual: None,
+            extra_words: None,
+            emoji: None,
+            ranking: None,
+        };
+        let (parts, report) = convert(&inp, "v033-cal@test").unwrap();
+        assert_eq!(report.fullwidth_punct_mirrored, 2);
+        let cost_of = |reading: &str, left: u16, surf: &str| {
+            parts
+                .entries
+                .iter()
+                .find(|e| e.reading == reading && e.left == left && e.surface == surf)
+                .map(|e| e.cost)
+        };
+        assert_eq!(
+            cost_of("になっ", 1, "担っ"),
+            Some(2600 + NINATTE_VERB_COST_OFFSET as i16)
+        );
+        assert_eq!(cost_of("になっ", 1, "になっ"), Some(4577));
+        assert_eq!(
+            cost_of("へいき", 4, "平気"),
+            Some(4277 + HEIKI_NA_ADJ_COST_OFFSET as i16)
+        );
+        // General-noun `平気` and `兵器` remain untouched.
+        assert_eq!(cost_of("へいき", 3, "平気"), Some(5097));
+        assert_eq!(cost_of("へいき", 3, "兵器"), Some(4751));
+        // Fullwidth closing punctuation mirrored with exact POS and cost;
+        // parentheses are intentionally left unmirrored.
+        assert_eq!(cost_of("！", 7, "！"), Some(0));
+        assert_eq!(cost_of("？", 8, "？"), Some(0));
+        assert_eq!(cost_of("）", 9, "）"), None);
+        assert_eq!(cost_of("（", 10, "（"), None);
     }
 }

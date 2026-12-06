@@ -96,9 +96,10 @@ extern "C" {
 #define SOH_IBUS_RELEASE_MASK      (1u << 30)
 
 /* IBus input purpose / hints values (matching IBusInputPurpose / IBusInputHints). */
-#define SOH_IBUS_PURPOSE_PASSWORD  5u
-#define SOH_IBUS_PURPOSE_PIN       6u
-#define SOH_IBUS_HINT_PRIVATE      (1u << 7)
+#define SOH_IBUS_PURPOSE_PASSWORD   8u
+#define SOH_IBUS_PURPOSE_PIN        9u
+#define SOH_IBUS_HINT_PRIVATE       (1u << 11)
+#define SOH_IBUS_HINT_HIDDEN_TEXT   (1u << 12)
 
 typedef enum SohIBusActionKind {
     SOH_ACTION_IGNORE = 0,       /* Pass through untouched (release, bare modifier) */
@@ -117,10 +118,50 @@ typedef struct SohIBusAction {
     uint32_t digit; /* 1..9 when kind == SOH_ACTION_PICK_DIGIT */
 } SohIBusAction;
 
-/* True when the IBus content type represents a password, PIN, or private input
- * field where work context, LM reranking, and personal learning must be fully
- * disabled (5-layer cutoff). */
+/* True when the IBus content type represents a password, PIN, private, or
+ * hidden-text input field where work context, LM reranking, and personal
+ * learning must be fully disabled (5-layer cutoff). */
 bool soh_ibus_is_secure_content(uint32_t purpose, uint32_t hints);
+
+/* Per-engine focus/security/surrounding lifecycle state.
+ *
+ * Wayland text-input-v3 / GNOME Shell can deliver `set_content_type` (e.g.
+ * PASSWORD) or `set_surrounding_text` immediately BEFORE `focus_in`, whereas
+ * many clients never emit either callback when focusing a normal field after a
+ * password or surrounding-capable field. Resetting on `focus_out` and `disable`
+ * (and preserving across `focus_in` and `enable`) prevents both sticky
+ * secure-field lockouts and cross-window surrounding-text leaks without
+ * dropping Wayland pre-focus signals. */
+typedef struct SohIBusFocusState {
+    bool secure_field;
+    bool client_supports_surrounding;
+} SohIBusFocusState;
+
+/* Initializes focus state to non-secure with no surrounding-text capability. */
+void soh_ibus_focus_state_init(SohIBusFocusState *state);
+
+/* Focus gained: intentionally preserves `secure_field` and
+ * `client_supports_surrounding` so pre-focus_in Wayland signals survive. */
+void soh_ibus_focus_state_on_focus_in(SohIBusFocusState *state);
+
+/* Focus lost: resets both `secure_field` and `client_supports_surrounding`. */
+void soh_ibus_focus_state_on_focus_out(SohIBusFocusState *state);
+
+/* Engine enabled: intentionally preserves pre-enable signals. */
+void soh_ibus_focus_state_on_enable(SohIBusFocusState *state);
+
+/* Engine disabled: resets both `secure_field` and `client_supports_surrounding`. */
+void soh_ibus_focus_state_on_disable(SohIBusFocusState *state);
+
+/* Updates `secure_field` from IBus content type. Returns true if the secure
+ * state changed. */
+bool soh_ibus_focus_state_on_set_content_type(SohIBusFocusState *state,
+                                              uint32_t purpose,
+                                              uint32_t hints);
+
+/* Updates `client_supports_surrounding` when IBus delivers surrounding text. */
+void soh_ibus_focus_state_on_set_surrounding_text(SohIBusFocusState *state,
+                                                  bool has_text);
 
 /* True when `keyval` is a bare modifier key (Shift/Ctrl/Alt/Super/CapsLock/etc.)
  * that must never be forwarded as SOH_KEY_OTHER. */

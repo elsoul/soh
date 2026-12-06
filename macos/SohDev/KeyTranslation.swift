@@ -107,6 +107,24 @@ enum KeyTranslation {
         }
     }
 
+    /// Keys that grow or shrink the focused conversion segment while `CONVERTING`:
+    /// Shift+Left, Shift+Right, Control+I, and Control+O (contract section 4.5).
+    /// Routed through `conversionQueue` so tail re-planning with the local LM
+    /// stays on interactive performance cores.
+    static func isSegmentResizeKey(_ key: SohKeyEvent) -> Bool {
+        let relevant = commandModifiers | SOH_MOD_SHIFT
+        if key.kind == SOH_KEY_LEFT || key.kind == SOH_KEY_RIGHT {
+            return key.modifiers & relevant == SOH_MOD_SHIFT
+        }
+        if key.kind == SOH_KEY_CHAR && key.modifiers & relevant == SOH_MOD_CONTROL {
+            switch key.codepoint {
+            case 0x49, 0x69, 0x4F, 0x6F: return true
+            default: return false
+            }
+        }
+        return false
+    }
+
     // MARK: Pieces
 
     private static func namedKind(keyCode: Int) -> UInt32? {

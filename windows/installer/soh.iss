@@ -3,7 +3,7 @@
 ; registration (ja-JP), automatic logon launch, and clean upgrade/uninstall.
 
 #ifndef AppVersion
-  #define AppVersion "0.3.2"
+  #define AppVersion "0.3.3"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\..\target\windows"
@@ -81,11 +81,38 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM soh-server.exe"; Flags: runh
 Filename: "{sys}\regsvr32.exe"; Parameters: "/u /s ""{app}\soh_tsf.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregSohTsf"
 
 [Code]
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+procedure StopSohServerGracefully();
 var
   ResultCode: Integer;
+  Attempt: Integer;
+begin
+  // Attempt graceful WM_CLOSE shutdown so soh-server.exe flushes personal learning on upgrade/uninstall.
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM soh-server.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    if ResultCode = 0 then
+    begin
+      for Attempt := 1 to 10 do
+      begin
+        Sleep(200);
+        if (not Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM soh-server.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+          Break;
+      end;
+    end;
+  end;
+  // Fallback force-kill if still running (no-op when already exited cleanly).
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM soh-server.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  // Stop any running soh-server.exe before upgrading files.
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM soh-server.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  StopSohServerGracefully();
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    StopSohServerGracefully();
+  end;
 end;

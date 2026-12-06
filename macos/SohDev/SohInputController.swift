@@ -160,6 +160,8 @@ class SohInputController: IMKInputController {
         if appliedFeatures != 0, Self.isSecureEventInputEnabled() {
             disableForSecureInput(client: client)
             Diagnostics.contextSync(.secureInput, lengthUTF16: 0)
+        } else if appliedFeatures == 0, !Self.isSecureEventInputEnabled() {
+            syncSecureInputWhenIdle(client: client)
         }
 
         // 英数 and かな switch the input mode; the core has no key for that
@@ -188,12 +190,22 @@ class SohInputController: IMKInputController {
             if keys.count > 1 { Diagnostics.multipleCharacters(count: keys.count, given: given) }
         }
         for key in keys {
-            let isConversionTrigger = KeyTranslation.isConversionTrigger(key)
-            if isConversionTrigger {
+            let currentState: UInt32? = {
+                if case .success(let snap) = core.snapshot() {
+                    return snap.state
+                }
+                return nil
+            }()
+            let isConversionStart =
+                currentState == SOH_STATE_COMPOSING && KeyTranslation.isConversionTrigger(key)
+            let isResize =
+                currentState == SOH_STATE_CONVERTING && KeyTranslation.isSegmentResizeKey(key)
+            if isConversionStart {
                 prepareContextForConversion(client: client)
             }
             let keyResult =
-                isConversionTrigger ? core.handleConversionKey(key) : core.handleKey(key)
+                (isConversionStart || isResize)
+                ? core.handleConversionKey(key) : core.handleKey(key)
             switch keyResult {
             case .failure(let failure):
                 recover(after: .handleKey, status: failure.status, client: client)
@@ -308,6 +320,13 @@ class SohInputController: IMKInputController {
                 .selectionTooLong, selectionLenUTF16: selection.length, status: SOH_STATUS_OK)
             return false
         }
+        if Self.isSecureEventInputEnabled() {
+            disableForSecureInput(client: client)
+            Diagnostics.contextSync(.secureInput, lengthUTF16: 0)
+        } else if ensureDefaultFeatures(client: client), attachLmIfReady(client: client) {
+            _ = attachLearnerIfReady(client: client)
+        }
+
         // A client may give back more or less than it was asked for. Only
         // exactly the selection is converted, because the result replaces
         // exactly the selection.
@@ -320,10 +339,10 @@ class SohInputController: IMKInputController {
             return false
         }
 
-        if Self.isSecureEventInputEnabled() {
-            disableForSecureInput(client: client)
-        } else if ensureDefaultFeatures(client: client), attachLmIfReady(client: client) {
-            _ = attachLearnerIfReady(client: client)
+        if !Self.isSecureEventInputEnabled(),
+            effectiveFeatures & SOH_FEATURE_WORK_CONTEXT != 0
+        {
+            syncSurroundingContext(from: client)
         }
 
         switch core.reconvert(text) {
@@ -555,7 +574,18 @@ class SohInputController: IMKInputController {
 
     @objc func togglePersonalLearning(_ sender: Any?) {
         learnerStore.setEnabled(!learnerStore.isEnabled)
-        syncSecureInputWhenIdle(client: client())
+        guard clientCall == nil else { return }
+        if Self.isSecureEventInputEnabled() {
+            disableForSecureInput(client: client())
+        } else {
+            // `soh_session_set_features` and `soh_session_set_learner` never
+            // mutate an open candidate list while CONVERTING (contract 4.12),
+            // so applying immediately stops an imminent Enter from learning
+            // when the user turns Personal Learning OFF mid-conversion.
+            if ensureDefaultFeatures(client: client()) {
+                _ = attachLearnerIfReady(client: client())
+            }
+        }
     }
 
     @objc func forgetLastLearning(_ sender: Any?) {
@@ -564,6 +594,7 @@ class SohInputController: IMKInputController {
 
     @objc func resetAllLearning(_ sender: Any?) {
         learnerStore.resetAll()
+        _ = core.clearAdaptation()
     }
 
     // MARK: Applying a response (contract section 4, steps 1 to 3)
@@ -812,6 +843,7 @@ class SohInputController: IMKInputController {
         case .success(let response):
             if !response.commit.isEmpty {
                 insert(response.commit, into: client)
+                learnerStore.scheduleSaveIfDirty()
             } else if !renderedPreedit.isEmpty {
                 // The core is idle, so it owns no marked text. The copy is
                 // wrong; nothing is inserted from it.
@@ -822,6 +854,13 @@ class SohInputController: IMKInputController {
             Diagnostics.flushed(
                 event, committed: !response.commit.isEmpty,
                 lengthUTF16: response.commit.utf16.count)
+            if event == .deactivate || event == .sourceLeft {
+                // Prevent cross-field/cross-tab context and `recent_committed`
+                // leakage when IMKit reuses one controller across views.
+                _ = core.clearContext()
+                lastContextDigest = nil
+                _ = core.cancel()
+            }
         }
         hideCandidates()
     }
@@ -835,6 +874,10 @@ class SohInputController: IMKInputController {
         if case .failure(let failure) = core.cancel() {
             Diagnostics.coreFailure(.cancel, status: failure.status, renderedLenUTF16: lengthUTF16)
             resetCoreSession()
+        }
+        if event == .deactivate || event == .sourceLeft || event == .willClose {
+            _ = core.clearContext()
+            lastContextDigest = nil
         }
         Diagnostics.flushed(event, committed: false, lengthUTF16: lengthUTF16)
         hideCandidates()
@@ -933,6 +976,10 @@ class SohInputController: IMKInputController {
         guard attachLearnerIfReady(client: client) else { return }
         guard effectiveFeatures & SOH_FEATURE_WORK_CONTEXT != 0 else { return }
 
+        syncSurroundingContext(from: client)
+    }
+
+    private func syncSurroundingContext(from client: IMKTextInput) {
         let endsBefore = endCount
         let surrounding = readSurroundingContext(from: client)
         // The client may have ended the composition while answering.

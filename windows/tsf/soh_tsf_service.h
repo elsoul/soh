@@ -86,6 +86,7 @@ private:
     bool DecodeKeyEvent(WPARAM wParam, LPARAM lParam, uint32_t *out_mods, uint32_t *out_scalar) const;
     bool ReadContextAndCaret(ITfContext *pic, bool read_context, std::string *out_ctx, IpcRect *out_rect, bool *has_rect);
     void ApplyResponse(ITfContext *pic, const IpcResponse &resp);
+    void FinalizeComposition(ITfContext *pic);
     void CommitActiveContext(ITfDocumentMgr *doc_mgr);
 
     static LRESULT CALLBACK NotifyWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

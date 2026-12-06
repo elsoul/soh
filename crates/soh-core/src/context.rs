@@ -78,6 +78,83 @@ pub const CONTEXT_EXACT_SEGMENT_BONUS: i64 = 4_500;
 /// passive work context. Provisional.
 pub const ADAPTATION_BONUS: i64 = 6_000;
 
+/// Maximum reading length (Unicode scalar values) eligible for dynamic
+/// `NodeKind::Personal` OOV lattice injection. Prevents whole multi-word
+/// clauses from being injected as flat-cost proper nouns.
+const MAX_PERSONAL_OOV_READING_CHARS: usize = 16;
+
+/// Additional lattice-cost slope per reading character beyond 2 for dynamic
+/// `NodeKind::Personal` entries so un-boosted OOV nodes never unfairly beat
+/// multi-morpheme dictionary paths in raw Viterbi before bonuses/guards run.
+const PERSONAL_OOV_COST_PER_EXTRA_CHAR: i32 = 600;
+
+/// True when `surface` has the shape of a compact content word / compound /
+/// proper name eligible for dynamic `NodeKind::Personal` lattice injection and
+/// OOV LM-veto exemption, rather than a multi-word inflected Japanese bunsetsu
+/// or clause (such as `済んでいますか`, `確認しました`, `ポスターを`).
+pub(crate) fn is_eligible_personal_oov_surface(surface: &str) -> bool {
+    if surface.is_empty() || is_emoji_surface(surface) {
+        return false;
+    }
+    let has_content_script = surface
+        .chars()
+        .any(|c| is_cjk_ideograph(c) || is_katakana(c) || c.is_ascii_alphanumeric());
+    if !has_content_script {
+        return false;
+    }
+    let trailing_hiragana = surface
+        .chars()
+        .rev()
+        .take_while(|&c| is_hiragana(c))
+        .count();
+    if trailing_hiragana >= 3 {
+        return false;
+    }
+    if trailing_hiragana > 0 {
+        if let Some(last) = surface.chars().next_back() {
+            if matches!(
+                last,
+                'は' | 'が'
+                    | 'を'
+                    | 'に'
+                    | 'へ'
+                    | 'で'
+                    | 'と'
+                    | 'も'
+                    | 'の'
+                    | 'か'
+                    | 'よ'
+                    | 'ね'
+                    | 'た'
+                    | 'だ'
+            ) {
+                return false;
+            }
+        }
+        for tail in ["です", "ます", "ない", "てる", "でる", "てた", "でた"] {
+            if surface.ends_with(tail) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Length-scaled lattice cost assigned to a dynamic `NodeKind::Personal` node.
+pub(crate) fn personal_oov_cost_for_reading(reading: &str) -> i32 {
+    let extra_chars = i32::try_from(reading.chars().count().saturating_sub(2)).unwrap_or(0);
+    PERSONAL_OOV_COST.saturating_add(PERSONAL_OOV_COST_PER_EXTRA_CHAR.saturating_mul(extra_chars))
+}
+
+/// Breakdown of whole-sentence bias bonus into passive `B2` work context vs
+/// explicit (`M3`/`M4`) and ephemeral signals, preserving `b2_passive + explicit_or_ephemeral == total`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SentenceBonusBreakdown {
+    pub total: i64,
+    pub b2_passive: i64,
+    pub explicit_or_ephemeral: i64,
+}
+
 /// Bounded cost bonus for an adapted `(reading, surface)` on a sentence path
 /// whose segment boundaries differ from the baseline path. Keeps short
 /// adapted readings from splitting longer compound words. Provisional.
@@ -519,13 +596,23 @@ impl ConversionBias {
     /// Filtering against `text` before checking the base dictionary and before
     /// enforcing [`MAX_EXTRA_LATTICE_WORDS`] guarantees that unrelated session
     /// adaptations can never crowd out matching persisted M4 OOV entries.
-    /// Strictly excludes single-character readings, emoji surfaces, and entries
-    /// already present as exact `(reading, surface)` words in the base
-    /// dictionary.
+    /// Strictly excludes single-character readings, overlong clauses, emoji,
+    /// inflected multi-word bunsetsu surfaces, and entries already present as
+    /// exact `(reading, surface)` words in the base dictionary.
     pub(crate) fn personal_oov_words<'a>(
         &'a self,
         view: View<'_>,
         text: &str,
+        exact_only: bool,
+    ) -> Vec<LatticeExtraWord<'a>> {
+        self.personal_oov_words_for(view, text, None, exact_only)
+    }
+
+    pub(crate) fn personal_oov_words_for<'a>(
+        &'a self,
+        view: View<'_>,
+        text: &str,
+        prev_surface: Option<&str>,
         exact_only: bool,
     ) -> Vec<LatticeExtraWord<'a>> {
         if text.is_empty() {
@@ -536,11 +623,11 @@ impl ConversionBias {
             if out.len() >= MAX_EXTRA_LATTICE_WORDS {
                 return;
             }
-            if reading.chars().count() < 2
-                || surface.is_empty()
+            let r_chars = reading.chars().count();
+            if !(2..=MAX_PERSONAL_OOV_READING_CHARS).contains(&r_chars)
+                || !is_eligible_personal_oov_surface(surface)
                 || (exact_only && reading != text)
                 || (!exact_only && !text.contains(reading))
-                || is_emoji_surface(surface)
                 || has_base_entry(view, reading, surface)
             {
                 return;
@@ -554,7 +641,7 @@ impl ConversionBias {
             out.push(LatticeExtraWord {
                 reading,
                 surface,
-                cost: PERSONAL_OOV_COST,
+                cost: personal_oov_cost_for_reading(reading),
             });
         };
 
@@ -565,15 +652,24 @@ impl ConversionBias {
             for (reading, entry) in learner.unigrams() {
                 push_if_oov(reading, &entry.surface);
             }
-            for (_prev, reading, entry) in learner.pairs() {
-                push_if_oov(reading, &entry.surface);
+            for (pair_prev, reading, entry) in learner.pairs() {
+                let pair_eligible = if exact_only {
+                    prev_surface == Some(pair_prev.as_str())
+                } else {
+                    // Context pairs only apply to 2nd+ segments, so require a
+                    // non-empty prefix before `reading` in whole-sentence mode.
+                    text.len() > reading.len() && text.rfind(reading).is_some_and(|pos| pos > 0)
+                };
+                if pair_eligible {
+                    push_if_oov(reading, &entry.surface);
+                }
             }
         }
         out
     }
 
-    /// True when `(reading, surface)` is a learned out-of-base-dictionary word
-    /// preferred in `prev_surface` context by M3 session adaptation or M4
+    /// True when `(reading, surface)` is a learned out-of-base-dictionary content
+    /// word preferred in `prev_surface` context by M3 session adaptation or M4
     /// personal learning.
     pub(crate) fn is_personal_oov_for(
         &self,
@@ -582,9 +678,9 @@ impl ConversionBias {
         reading: &str,
         surface: &str,
     ) -> bool {
-        if reading.chars().count() < 2
-            || surface.is_empty()
-            || is_emoji_surface(surface)
+        let r_chars = reading.chars().count();
+        if !(2..=MAX_PERSONAL_OOV_READING_CHARS).contains(&r_chars)
+            || !is_eligible_personal_oov_surface(surface)
             || has_base_entry(view, reading, surface)
         {
             return false;
@@ -604,12 +700,13 @@ impl ConversionBias {
         &self,
         view: View<'_>,
         request: &SegmentRequest<'_>,
+        prev_surface: Option<&str>,
         out: &mut Vec<Candidate>,
     ) {
         if request.reading.chars().count() < 2 {
             return;
         }
-        let extras = self.personal_oov_words(view, request.reading, true);
+        let extras = self.personal_oov_words_for(view, request.reading, prev_surface, true);
         if extras.is_empty() {
             return;
         }
@@ -710,13 +807,12 @@ impl ConversionBias {
                 if self.is_ephemeral(seg_reading, &surface) {
                     return true;
                 }
-                if self.is_personal_oov_for(view, prev, seg_reading, &surface)
-                    && !splits_single_base_word(reading, base_path, start, end)
-                {
+                let seg_breaks = breaks_single_base_word(reading, base_path, start, end);
+                if !seg_breaks && self.is_personal_oov_for(view, prev, seg_reading, &surface) {
                     return true;
                 }
                 if let Some(words) = cand_path.words.get(seg.clone()) {
-                    if words.len() >= 2 {
+                    if !seg_breaks && words.len() >= 2 {
                         let head = &words[0];
                         let head_end = start.saturating_add(head.reading.len()).min(end);
                         if self.is_personal_oov_for(view, prev, &head.reading, &head.surface)
@@ -822,7 +918,36 @@ impl ConversionBias {
         seg_breaks_base_word: bool,
         word_breaks_base: &[bool],
     ) -> i64 {
-        let mut total = 0i64;
+        self.segment_bonus_breakdown_with_guard(
+            prev_surface,
+            seg_reading,
+            seg_surface,
+            words,
+            same_boundaries,
+            right_clash,
+            seg_breaks_base_word,
+            word_breaks_base,
+        )
+        .total
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn segment_bonus_breakdown_with_guard(
+        &self,
+        prev_surface: Option<&str>,
+        seg_reading: &str,
+        seg_surface: &str,
+        words: &[Word],
+        same_boundaries: bool,
+        right_clash: bool,
+        seg_breaks_base_word: bool,
+        word_breaks_base: &[bool],
+    ) -> SentenceBonusBreakdown {
+        if is_emoji_surface(seg_surface) {
+            return SentenceBonusBreakdown::default();
+        }
+        let mut b2_passive = 0i64;
+        let mut explicit_or_ephemeral = 0i64;
         let is_ephemeral = self
             .ephemeral
             .iter()
@@ -847,11 +972,15 @@ impl ConversionBias {
             } else {
                 0
             };
-            total = total.saturating_add(ctx_bonus);
+            if is_ephemeral {
+                explicit_or_ephemeral = explicit_or_ephemeral.saturating_add(ctx_bonus);
+            } else {
+                b2_passive = b2_passive.saturating_add(ctx_bonus);
+            }
         }
 
         let adapted = self.adapted_surface(seg_reading);
-        if !right_clash {
+        if !right_clash && !seg_breaks_base_word {
             if let Some(preferred) = adapted {
                 if preferred == seg_surface {
                     let adapt_bonus = if same_boundaries {
@@ -859,14 +988,14 @@ impl ConversionBias {
                     } else {
                         ADAPTATION_CROSS_BOUNDARY_BONUS
                     };
-                    total = total.saturating_add(adapt_bonus);
+                    explicit_or_ephemeral = explicit_or_ephemeral.saturating_add(adapt_bonus);
                 }
             }
         }
 
         if let Some(learner) = &self.learner {
             if !learner.is_empty() {
-                let personal_bonus = if right_clash {
+                let personal_bonus = if right_clash || seg_breaks_base_word {
                     prev_surface
                         .and_then(|prev| learner.pair_entry(prev, seg_reading))
                         .filter(|pair| pair.surface == seg_surface)
@@ -886,17 +1015,25 @@ impl ConversionBias {
                         adapted.is_some(),
                     )
                 };
-                total = total.saturating_add(personal_bonus);
+                explicit_or_ephemeral = explicit_or_ephemeral.saturating_add(personal_bonus);
             }
         }
 
-        total.min(MAX_SEGMENT_BIAS)
+        let total = b2_passive
+            .saturating_add(explicit_or_ephemeral)
+            .min(MAX_SEGMENT_BIAS);
+        let clamped_explicit = explicit_or_ephemeral.min(MAX_SEGMENT_BIAS);
+        let clamped_b2 = total.saturating_sub(clamped_explicit).max(0);
+        SentenceBonusBreakdown {
+            total,
+            b2_passive: clamped_b2,
+            explicit_or_ephemeral: clamped_explicit,
+        }
     }
 
-    /// Total bounded bonus across all segments of `path`, compared against the
-    /// baseline path's segment reading spans (`base_spans`) and inter-word
-    /// right-neighbor transitions (`base_transitions`).
-    pub(crate) fn sentence_bonus(
+    /// Total bounded bonus across all segments of `path`, broken down into
+    /// passive `B2` work context vs explicit (`M3`/`M4`)/ephemeral bonuses.
+    pub(crate) fn sentence_bonus_breakdown(
         &self,
         view: View<'_>,
         reading: &str,
@@ -904,8 +1041,10 @@ impl ConversionBias {
         path: &SentencePath,
         base_spans: &[(usize, usize)],
         base_transitions: &[BaseRightTransition],
-    ) -> i64 {
+    ) -> SentenceBonusBreakdown {
         let mut total = 0i64;
+        let mut total_b2 = 0i64;
+        let mut total_explicit = 0i64;
         let mut byte_pos = 0usize;
         let mut prev_surface = String::new();
         let mut surface = String::new();
@@ -927,8 +1066,8 @@ impl ConversionBias {
             let seg_breaks_base = breaks_single_base_word(reading, base_path, start, end);
             let prev = (seg_idx > 0 && !prev_surface.is_empty()).then_some(prev_surface.as_str());
             let same_boundaries = base_spans.contains(&(start, end))
-                || (self.is_personal_oov_for(view, prev, seg_reading, &surface)
-                    && !splits_single_base_word(reading, base_path, start, end));
+                || (!seg_breaks_base
+                    && self.is_personal_oov_for(view, prev, seg_reading, &surface));
             let right_clash = if seg_idx + 1 < path.segments.len() {
                 let cand_last = seg_words.last();
                 let cand_next = path.words.get(path.segments[seg_idx + 1].start);
@@ -950,7 +1089,7 @@ impl ConversionBias {
             } else {
                 false
             };
-            let mut bonus = self.segment_bonus_with_guard(
+            let mut seg_bd = self.segment_bonus_breakdown_with_guard(
                 prev,
                 seg_reading,
                 &surface,
@@ -965,32 +1104,40 @@ impl ConversionBias {
             // `ELSOUL + です`), `seg_reading` includes the suffix while the
             // learned key is `seg_words[0]`. Rewarding the head OOV word
             // equally prevents a spurious split (`未達 | 禍`, `未達 | デス`)
-            // from stealing the bare-segment bonus over the natural bunsetsu.
-            if seg_words.len() >= 2 {
+            // from stealing the bare-segment bonus over the natural bunsetsu,
+            // while refusing to reward segments that slice across a base word.
+            if !seg_breaks_base && seg_words.len() >= 2 {
                 let head = &seg_words[0];
                 let head_end = start.saturating_add(head.reading.len()).min(end);
                 if self.is_personal_oov_for(view, prev, &head.reading, &head.surface) {
-                    let head_same = base_spans.contains(&(start, head_end))
-                        || !splits_single_base_word(reading, base_path, start, head_end);
-                    let head_breaks = breaks_single_base_word(reading, base_path, start, head_end);
-                    let head_bonus = self.segment_bonus_with_guard(
+                    let head_splits = splits_single_base_word(reading, base_path, start, head_end);
+                    let head_same = base_spans.contains(&(start, head_end)) || !head_splits;
+                    let head_bd = self.segment_bonus_breakdown_with_guard(
                         prev,
                         &head.reading,
                         &head.surface,
                         &seg_words[..1],
                         head_same,
                         right_clash,
-                        head_breaks,
-                        &[head_breaks],
+                        head_splits,
+                        &[head_splits],
                     );
-                    bonus = bonus.max(head_bonus);
+                    if head_bd.total > seg_bd.total {
+                        seg_bd = head_bd;
+                    }
                 }
             }
-            total = total.saturating_add(bonus);
+            total = total.saturating_add(seg_bd.total);
+            total_b2 = total_b2.saturating_add(seg_bd.b2_passive);
+            total_explicit = total_explicit.saturating_add(seg_bd.explicit_or_ephemeral);
             prev_surface.clear();
             prev_surface.push_str(&surface);
         }
-        total
+        SentenceBonusBreakdown {
+            total,
+            b2_passive: total_b2,
+            explicit_or_ephemeral: total_explicit,
+        }
     }
 
     /// Per-candidate bounded bonuses for one segment's candidate list.

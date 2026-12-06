@@ -1614,3 +1614,224 @@ row 3  0 0 0 0
     );
     s.cancel();
 }
+
+#[test]
+fn passive_b2_budget_and_cross_pos_veto_protect_strong_lm_preference() {
+    use soh_core::dict::compile::{compile, Source};
+    use soh_core::{Dictionary, Image};
+
+    struct CrossPosMockLm;
+    impl SentenceReranker for CrossPosMockLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "けど平気？" => -41.43,
+                        "けど兵器？" => -49.89, // -8.46 nats context-free
+                        "交渉を" => -20.0,
+                        "高商を" => -22.5, // -2.5 nats legitimate same-POS domain homophone
+                        _ => -60.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn score_candidates_with_context(
+            &self,
+            left_context: &str,
+            surfaces: &[&str],
+            _budget_ms: u32,
+        ) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "けど平気？" => -41.43,
+                        // Simulate induction-head repetition when `兵器` is in left_context:
+                        // compresses -8.46 nats to -3.5 nats.
+                        "けど兵器？" if left_context.contains("兵器") => -44.93,
+                        "けど兵器？" => -49.89,
+                        "交渉を" => -20.0,
+                        "高商を" => -22.0,
+                        _ => -60.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "cross-pos-b2-mock"
+        }
+    }
+
+    // POS ids: 0=BOS/EOS, 1=conj(けど), 2=na-adj(平気), 3=noun(兵器/交渉/高商), 4=punct(？), 5=particle(を)
+    let meta = "\
+label\tb2-cross-pos-guard
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t3\t3\t8000\t2000
+number\t3\t3\t3000
+literal\t3\t3\t6000
+symbol\t4\t4\t3000
+path_cost_margin\t7000
+";
+    let entries = "\
+けど\tけど\t1\t1\t500
+へいき\t平気\t2\t2\t3677
+へいき\t兵器\t3\t3\t4751
+？\t？\t4\t4\t0
+こうしょう\t交渉\t3\t3\t3000
+こうしょう\t高商\t3\t3\t5200
+を\tを\t5\t5\t500
+";
+    let connection = "\
+6 6
+* * 500
+";
+    let boundary = "\
+* * 1
+";
+    let compiled = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .unwrap();
+    let engine = Arc::new(Engine::with_dictionary(
+        Dictionary::from_image(Image::new(compiled.image)).unwrap(),
+    ));
+    let lm: Arc<dyn SentenceReranker> = Arc::new(CrossPosMockLm);
+
+    let mut s = Session::new(Arc::clone(&engine));
+    s.set_lm(Some(Arc::clone(&lm)));
+    s.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+
+    // 1. Cross-paragraph passive B2 `兵器` must NOT flip `けど平気？` (-8.46 nats).
+    s.set_context(1, "通常兵器の議論。\n");
+    type_str(&mut s, "kedoheiki?");
+    assert_eq!(
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "けど平気？",
+        "cross-paragraph passive B2 兵器 must not override +8.46 nat LM certainty for 平気？"
+    );
+    s.cancel();
+
+    // 2. Same-paragraph verbatim `けど兵器？` (induction-head masking to -3.5 nats)
+    //    must STILL be blocked by the cross-POS context-free sanity check.
+    s.set_context(2, "こうなってたけど兵器？");
+    type_str(&mut s, "kedoheiki?");
+    assert_eq!(
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "けど平気？",
+        "same-paragraph induction-head masking must not flip cross-POS 平気？ to 兵器？"
+    );
+    s.cancel();
+
+    // 3. Legitimate same-POS rare domain homophone (`高商` +2,200 lattice gap, -2.0 nats LM)
+    //    must STILL win cleanly under B2 + LM.
+    s.set_context(3, "高商のOB会で");
+    type_str(&mut s, "koushouwo");
+    assert_eq!(
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "高商を",
+        "rare same-POS domain homophone in B2 must still win"
+    );
+    s.cancel();
+}
+
+#[test]
+fn m4_inflected_bunsetsu_and_rare_single_char_cannot_corrupt_unrelated_verb() {
+    use soh_core::dict::compile::{compile, Source};
+    use soh_core::{Dictionary, Image};
+
+    // Reproduces the exact Item 5 failure chain:
+    // User previously chose inflected bunsetsu `すんでいますか -> 済んでいますか`
+    // and rare 1-char kanji `す -> 簾` (cost 6861 vs `す` 4355, gap 2506).
+    // Typing `うまくすすんでいますか` MUST stay `うまく進んでいますか`, never
+    // `うまくす済んでいますか` or `うまく簾済んでいますか`.
+    // POS ids: 0=BOS/EOS, 1=noun/unknown, 2=adv(うまく), 3=verb(進ん/済ん), 4=aux(でいますか)
+    let meta = "\
+label\tm4-item5-guard
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t1\t1\t9000\t2000
+number\t1\t1\t3000
+literal\t1\t1\t6000
+symbol\t1\t1\t3000
+path_cost_margin\t7000
+";
+    let entries = "\
+うまく\tうまく\t2\t2\t1500
+すすん\t進ん\t3\t3\t2340
+すん\t済ん\t3\t3\t3492
+すん\t住ん\t3\t3\t3100
+でいますか\tでいますか\t4\t4\t1800
+す\tす\t1\t1\t4355
+す\t簾\t1\t1\t6861
+まえご\t前語\t1\t1\t1500
+しんご\t信号\t1\t1\t2000
+";
+    let connection = "\
+5 5
+* * 1200
+3 4 200
+2 3 800
+";
+    let boundary = "\
+* * 1
+3 4 0
+";
+    let compiled = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .unwrap();
+    let engine = Arc::new(Engine::with_dictionary(
+        Dictionary::from_image(Image::new(compiled.image)).unwrap(),
+    ));
+
+    let learner = Arc::new(PersonalLearner::new());
+    // Poison learner with the inflected bunsetsu AND rare 1-char kanji `す -> 簾`,
+    // plus a context-specific OOV pair `("前語", "しんご") -> "新語X"`.
+    learner
+        .record_explicit_choice(None, "すんでいますか", "済んでいますか")
+        .unwrap();
+    learner.record_explicit_choice(None, "す", "簾").unwrap();
+    learner
+        .record_explicit_choice(Some("前語"), "しんご", "新語X")
+        .unwrap();
+
+    let mut s = Session::new(Arc::clone(&engine));
+    s.set_learner(Some(Arc::clone(&learner)));
+    s.set_features(SessionFeatures::PERSONAL_LEARNING);
+
+    // 1. `うまくすすんでいますか` must NOT be sliced by `済んでいますか` or `簾`.
+    type_str(&mut s, "umakususundeimasuka");
+    assert_eq!(
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "うまく進んでいますか",
+        "inflected bunsetsu 済んでいますか and rare 1-char 簾 must never slice 進んでいますか"
+    );
+    s.cancel();
+
+    // 2. Context-specific OOV pair `("前語", "しんご") -> "新語X"` must NOT leak
+    //    into standalone `しんご` (zero pair contamination).
+    type_str(&mut s, "shingo");
+    assert_eq!(
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "信号",
+        "M4 pair OOV must not leak into standalone reading without matching prev_surface"
+    );
+    s.cancel();
+
+    // 3. When prev_surface DOES match (`前語`), the pair OOV activates cleanly.
+    type_str(&mut s, "maegoshingo");
+    assert_eq!(
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+        "前語新語X",
+        "M4 pair OOV activates when prev_surface matches"
+    );
+    s.cancel();
+}

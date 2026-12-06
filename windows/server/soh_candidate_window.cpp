@@ -83,14 +83,26 @@ bool CandidateWindow::Create(HINSTANCE instance) {
 }
 
 void CandidateWindow::Destroy() {
+    Hide(0u);
     if (hwnd_) {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
 }
 
-void CandidateWindow::Hide() {
+void CandidateWindow::Hide(uint64_t owner_session_id) {
+    if (owner_session_id != 0u && owner_session_id != model_.owner_session_id) {
+        return;
+    }
     model_.visible = false;
+    model_.owner_session_id = 0u;
+    model_.notify_hwnd = 0u;
+    model_.candidate_list_id = 0u;
+    model_.total_count = 0u;
+    model_.page_start = 0u;
+    model_.selected_index = 0u;
+    model_.rows.clear();
+    model_.rows.shrink_to_fit();
     hover_row_ = -1;
     if (hwnd_ && IsWindowVisible(hwnd_)) {
         ShowWindow(hwnd_, SW_HIDE);
@@ -98,13 +110,13 @@ void CandidateWindow::Hide() {
 }
 
 void CandidateWindow::Update(const CandidatePopupModel &model) {
+    if (!model.visible || model.rows.empty()) {
+        Hide(model.owner_session_id);
+        return;
+    }
     model_ = model;
     hover_row_ = -1;
     if (!hwnd_) return;
-    if (!model_.visible || model_.rows.empty()) {
-        Hide();
-        return;
-    }
     PositionAndResize();
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
     InvalidateRect(hwnd_, nullptr, TRUE);

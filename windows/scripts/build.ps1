@@ -7,6 +7,7 @@
 param(
     [switch]$SkipCore,
     [switch]$SkipTests,
+    [string]$Version = "0.3.3",
     [string]$DictPath = "",
     [string]$LmPath = ""
 )
@@ -57,7 +58,7 @@ if (-not (Test-Path $FfiLib)) {
 
 $IncRoot = Join-Path $Root "include"
 $WinDir = Join-Path $Root "windows"
-$CommonFlags = @("/nologo", "/utf-8", "/std:c++17", "/MT", "/O2", "/EHsc", "/W4", "/WX", "/DUNICODE", "/D_UNICODE", "/DWIN32_LEAN_AND_MEAN", "/DNOMINMAX", "/I$IncRoot", "/I$WinDir")
+$CommonFlags = @("/nologo", "/utf-8", "/std:c++17", "/MT", "/O2", "/EHsc", "/W4", "/WX", "/DUNICODE", "/D_UNICODE", "/DWIN32_LEAN_AND_MEAN", "/DNOMINMAX", "/DSOH_VERSION=$Version", "/I$IncRoot", "/I$WinDir")
 # Rust std's single-CGU staticlib references WinSock symbols in unused std::net
 # code; MSVC /OPT:REF strips them completely, and the dumpbin /imports audit
 # below enforces zero ws2_32.dll imports in the final soh-server.exe binary.
@@ -116,6 +117,7 @@ Write-Host "== Building host_harness.exe"
 $HarnessSrc = @(
     (Join-Path $WinDir "common\soh_win_logic.cpp"),
     (Join-Path $WinDir "common\soh_win_ipc.cpp"),
+    (Join-Path $WinDir "server\soh_win_learner.cpp"),
     (Join-Path $WinDir "tests\host_harness.cpp")
 )
 $HarnessArgs = $CommonFlags + $HarnessSrc + @(
@@ -123,7 +125,7 @@ $HarnessArgs = $CommonFlags + $HarnessSrc + @(
     "/Fe:$(Join-Path $OutDir 'host_harness.exe')",
     "/link", "/SUBSYSTEM:CONSOLE", "/OPT:REF",
     $FfiLib,
-    "user32.lib", "ole32.lib", "oleaut32.lib", "uuid.lib"
+    "user32.lib", "shell32.lib", "ole32.lib", "oleaut32.lib", "uuid.lib"
 ) + $RustSysLibs
 & cl.exe @HarnessArgs
 if ($LASTEXITCODE -ne 0) { throw "cl.exe host_harness.exe failed" }

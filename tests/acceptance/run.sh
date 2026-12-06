@@ -89,7 +89,12 @@ fi
   lib_time="$(stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S' "$LIB")"
   echo "コア: ${LIB} (sha256 ${lib_hash}..., ${lib_time})"
   echo "実行器の sanitizer: ${SANITIZE_NOTE}"
-  echo "契約: core-boundary.md sha256 $(shasum -a 256 "$ROOT/docs/architecture/core-boundary.md" | cut -c1-16)..., soh_core.h sha256 $(shasum -a 256 "$HEADER" | cut -c1-16)..."
+  if [ -f "$ROOT/docs/architecture/core-boundary.md" ]; then
+    boundary_hash="$(shasum -a 256 "$ROOT/docs/architecture/core-boundary.md" | cut -c1-16)..."
+  else
+    boundary_hash="n/a"
+  fi
+  echo "契約: core-boundary.md sha256 ${boundary_hash}, soh_core.h sha256 $(shasum -a 256 "$HEADER" | cut -c1-16)..."
   echo ""
 } | tee "$REPORT"
 

@@ -664,17 +664,26 @@ final class CoreSession {
         qos: .userInteractive
     )
 
-    /// Re-asserts interactive QoS and foreground performance-core task role so
-    /// macOS RunningBoard / launchd does not leave this `LSUIElement` IMKServer
-    /// throttled on efficiency cores after idle deactivation or input-source
-    /// switches. Safe to call on startup and from `activateServer(_:)`.
+    /// Threshold (milliseconds) above which conversion/resize scheduling metrics
+    /// (QoS class and Low Power Mode flag, zero user text) are recorded.
+    private static let slowConversionLogThresholdMs = 50
+    nonisolated(unsafe) private static var loggedForegroundPolicyFailure = false
+
+    /// Re-asserts interactive QoS, clears Darwin background priority, and sets
+    /// foreground performance-core task role so macOS RunningBoard / launchd
+    /// does not leave this `LSUIElement` IMKServer throttled on efficiency cores
+    /// after idle deactivation or input-source switches. Safe to call on startup
+    /// and from `activateServer(_:)`.
     static func ensureForegroundPerformancePolicy() {
         _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
+        errno = 0
+        let prioResult = setpriority(PRIO_DARWIN_PROCESS, 0, 0)
+        let prioErrno: Int32 = prioResult == 0 ? 0 : errno
         var foregroundRole = task_category_policy_data_t(role: TASK_FOREGROUND_APPLICATION)
         let foregroundRoleCount = mach_msg_type_number_t(
             MemoryLayout<task_category_policy_data_t>.size / MemoryLayout<integer_t>.size
         )
-        _ = withUnsafeMutablePointer(to: &foregroundRole) { ptr in
+        let policyStatus = withUnsafeMutablePointer(to: &foregroundRole) { ptr in
             ptr.withMemoryRebound(to: integer_t.self, capacity: Int(foregroundRoleCount)) { raw in
                 task_policy_set(
                     mach_task_self_,
@@ -683,6 +692,11 @@ final class CoreSession {
                     foregroundRoleCount
                 )
             }
+        }
+        if (prioErrno != 0 || policyStatus != KERN_SUCCESS), !loggedForegroundPolicyFailure {
+            loggedForegroundPolicyFailure = true
+            Diagnostics.foregroundPolicyStatus(
+                priorityErrno: prioErrno, taskPolicyStatus: Int32(policyStatus))
         }
     }
 
@@ -726,11 +740,20 @@ final class CoreSession {
         let box = DetachedWorkBox(body)
         let sem = DispatchSemaphore(value: 0)
         let item = DispatchWorkItem(qos: .userInteractive, flags: [.enforceQoS, .detached]) {
+            _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
+            let started = DispatchTime.now().uptimeNanoseconds
             do {
                 if let fn = box.work {
                     box.work = nil
                     box.result = fn()
                 }
+            }
+            let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000)
+            if elapsedMs >= CoreSession.slowConversionLogThresholdMs {
+                Diagnostics.slowConversion(
+                    elapsedMs: elapsedMs,
+                    qosRaw: qos_class_self().rawValue,
+                    lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
             }
             sem.signal()
         }

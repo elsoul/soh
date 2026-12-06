@@ -3062,6 +3062,72 @@ func runSystemDictionary() {
         cAfterSecure.press(Key.escape)
     }
 
+    scenario("v0.3.3 host lifecycle: resize key classification, deactivate context isolation, mid-converting toggle OFF, and ResetAll clears M3", engine: system) {
+        _ in
+        // 1. KeyTranslation.isSegmentResizeKey matches Shift+Left/Right and Ctrl+I/O only.
+        func isResize(_ event: NSEvent) -> Bool {
+            KeyTranslation.isSegmentResizeKey(KeyTranslation.keyEvents(from: event)[0])
+        }
+        expect(isResize(Key.shiftLeft), true, "Shift+Left is resize")
+        expect(isResize(Key.shiftRight), true, "Shift+Right is resize")
+        expect(isResize(keyDown("\u{09}", ignoringModifiers: "i", keyCode: kVK_ANSI_I, flags: .control)), true, "Ctrl+I is resize")
+        expect(isResize(keyDown("\u{0F}", ignoringModifiers: "o", keyCode: kVK_ANSI_O, flags: .control)), true, "Ctrl+O is resize")
+        expect(isResize(Key.left), false, "plain Left is not resize")
+        expect(isResize(Key.space), false, "Space is not resize")
+
+        // 2. deactivateServer clears WorkContext so a reused controller with nil surrounding
+        //    text never leaks Field 1's work context into Field 2.
+        let c = Context(engine: system)
+        let relevant = "キーボードで文字を打つ練習"
+        c.client.setDocument(
+            relevant, selected: NSRange(location: (relevant as NSString).length, length: 0))
+        c.type("utteiru")
+        expect(c.press(Key.space), true, "prime WorkContext in field 1")
+        expect(c.client.markedString, "打っている", "field 1 sees 打っている")
+        c.controller.deactivateServer(c.client)
+        c.client.returnNilForAttributedSubstring = true
+        c.type("utteiru")
+        expect(c.press(Key.space), true, "convert in field 2 with nil attributedSubstring")
+        expect(
+            c.client.markedString, "売っている",
+            "deactivateServer cleared WorkContext before field 2")
+        c.press(Key.escape)
+        c.press(Key.escape)
+
+        // 3. Toggling Personal Learning OFF while CONVERTING keeps the open list frozen
+        //    AND prevents Enter from recording a new personal-learning entry.
+        let store = makeEphemeralLearnerStore(storagePath: nil, debounceSeconds: 60)
+        SohInputController.defaultLearnerStoreProvider = { store }
+        let m = Context(engine: system)
+        m.type("miraikouseki")
+        expect(m.press(Key.space), true, "start converting miraikouseki")
+        expect(selectConvertedSurface(m, targetMarked: "未来鉱石"), true, "select 未来鉱石")
+        let revBefore = ((try? store.learner.stats().get()) ?? .empty).revision
+        let rowsBefore = CandidatePanel.shown?.rows ?? []
+        m.controller.togglePersonalLearning(nil)
+        expect(store.isEnabled, false, "personal learning toggled OFF mid-converting")
+        expect(CandidatePanel.shown?.rows ?? [], rowsBefore, "open candidate list stayed frozen")
+        expect(m.press(Key.enter), true, "Enter commits after mid-converting OFF toggle")
+        let revAfter = ((try? store.learner.stats().get()) ?? .empty).revision
+        expect(revAfter, revBefore, "Enter did NOT record to learner after mid-converting OFF toggle")
+
+        // 4. resetAllLearning clears in-memory M3 session adaptation as well as M4.
+        let r = Context(engine: system)
+        r.type("uchisokone")
+        expect(r.press(Key.space), true, "convert uchisokone")
+        expect(selectConvertedSurface(r, targetMarked: "うち損ね"), true, "select うち損ね")
+        expect(r.press(Key.enter), true, "commit explicit adaptation")
+        r.client.setDocument("", selected: NSRange(location: 0, length: 0))
+        r.controller.resetAllLearning(nil)
+        r.type("uchisokone")
+        expect(r.press(Key.space), true, "convert uchisokone after resetAllLearning")
+        expect(
+            r.client.markedString != "うち損ね", true,
+            "resetAllLearning cleared active session M3 adaptation immediately")
+        r.press(Key.escape)
+        r.press(Key.escape)
+    }
+
     if let loadedLmForDirect = loadedLmForM4 {
         scenario(
             "system dictionary + LM: Direct-mode digit & English left-context survives mode switch and respects mid-session Secure Input"
@@ -3105,6 +3171,22 @@ func runSystemDictionary() {
             expect(
                 c.client.markedString, "習慣",
                 "secure-field Direct '2' was never recorded into recent_committed -> stateless 習慣")
+            c.press(Key.escape)
+            c.press(Key.escape)
+
+            // Leaving Secure Event Input without activateServer MUST re-enable Direct-mode
+            // recent_committed immediately on subsequent Direct keystrokes.
+            expect(c.press(Key.eisu), true, "switch to Soh 英数 before second secure round-trip")
+            SohInputController.isSecureEventInputEnabled = { true }
+            expect(c.press(keyDown("9", keyCode: kVK_ANSI_9)), false, "Direct passes '9' during secure input")
+            SohInputController.isSecureEventInputEnabled = { false }
+            expect(c.press(keyDown("2", keyCode: kVK_ANSI_2)), false, "Direct '2' after leaving secure input (no activateServer) resumes capture")
+            expect(c.press(Key.kana), true, "switch back to Soh かな")
+            c.type("shuukan")
+            expect(c.press(Key.space), true, "convert shuukan after post-secure Direct '2'")
+            expect(
+                c.client.markedString, "週間",
+                "Direct-mode recent_committed recovered without activateServer -> 週間")
             c.press(Key.escape)
             c.press(Key.escape)
         }

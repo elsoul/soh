@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   windows-x64:
-    runs-on: ${{ github.repository == 'elsoul/soh' && 'elsoul-windows' || 'windows-2022' }}
+    runs-on: windows-2022
     steps:
       - name: Configure Git LF line endings and long paths
         shell: pwsh
@@ -99,7 +99,7 @@ jobs:
       - name: Package Inno Setup one-click installer
         shell: pwsh
         run: |
-          & .\windows\scripts\package-installer.ps1 -Version "0.3.2"
+          & .\windows\scripts\package-installer.ps1 -Version "0.3.3"
 
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

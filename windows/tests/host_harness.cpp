@@ -34,6 +34,7 @@
 #include "../common/soh_win_guids.h"
 #include "../common/soh_win_ipc.h"
 #include "../common/soh_win_logic.h"
+#include "../server/soh_win_learner.h"
 
 namespace {
 
@@ -96,7 +97,7 @@ void TestPureLogic() {
                   .kind == ActionKind::Ignore,
           "Direct mode passes 'a' through");
 
-    /* 4. F6–F10 script-form shortcuts while composing. */
+    /* 4. F6–F10 script-form shortcuts while composing + TriggersConversion alignment (H3). */
     const std::pair<uint32_t, uint32_t> fkeys[] = {
         {kVkF6, 'j'}, {kVkF7, 'k'}, {kVkF8, ';'}, {kVkF9, 'l'}, {kVkF10, ':'},
     };
@@ -105,7 +106,45 @@ void TestPureLogic() {
         Check(act.kind == ActionKind::CoreKey && act.key_event.kind == SOH_KEY_CHAR &&
                   act.key_event.codepoint == cp && act.key_event.modifiers == SOH_MOD_CONTROL,
               "F6-F10 script-form mapping");
+        Check(TriggersConversion(SOH_STATE_COMPOSING, act.key_event),
+              "F6-F10 triggers conversion in COMPOSING");
     }
+    Check(TriggersConversion(SOH_STATE_COMPOSING, SohKeyEvent{SOH_KEY_SPACE, 0u, 0u}),
+          "Space triggers conversion in COMPOSING");
+    Check(TriggersConversion(SOH_STATE_COMPOSING, SohKeyEvent{SOH_KEY_SPACE, 0u, SOH_MOD_SHIFT}),
+          "Shift+Space triggers conversion in COMPOSING");
+    Check(!TriggersConversion(SOH_STATE_COMPOSING, SohKeyEvent{SOH_KEY_DOWN, 0u, 0u}),
+          "Down arrow does NOT trigger conversion in COMPOSING");
+    Check(TriggersConversion(SOH_STATE_COMPOSING,
+                             SohKeyEvent{SOH_KEY_CHAR, static_cast<uint32_t>('j'), SOH_MOD_CONTROL}),
+          "Ctrl+J triggers conversion in COMPOSING");
+    Check(TriggersConversion(SOH_STATE_COMPOSING,
+                             SohKeyEvent{SOH_KEY_CHAR, static_cast<uint32_t>('K'), SOH_MOD_CONTROL}),
+          "Ctrl+K triggers conversion in COMPOSING");
+    Check(TriggersConversion(SOH_STATE_COMPOSING,
+                             SohKeyEvent{SOH_KEY_CHAR, static_cast<uint32_t>('l'), SOH_MOD_CONTROL}),
+          "Ctrl+L triggers conversion in COMPOSING");
+    Check(!TriggersConversion(
+              SOH_STATE_COMPOSING,
+              SohKeyEvent{SOH_KEY_CHAR, static_cast<uint32_t>('j'), SOH_MOD_CONTROL | SOH_MOD_SHIFT}),
+          "Ctrl+Shift+J does NOT trigger conversion");
+    Check(TriggersConversion(
+              SOH_STATE_COMPOSING,
+              SohKeyEvent{SOH_KEY_CHAR, static_cast<uint32_t>(':'), SOH_MOD_CONTROL | SOH_MOD_SHIFT}),
+          "Ctrl+Shift+: triggers conversion");
+    Check(TriggersConversion(SOH_STATE_COMPOSING,
+                             SohKeyEvent{SOH_KEY_CHAR, static_cast<uint32_t>(';'), SOH_MOD_CONTROL}),
+          "Ctrl+; triggers conversion");
+    Check(!TriggersConversion(SOH_STATE_COMPOSING,
+                              SohKeyEvent{SOH_KEY_CHAR, static_cast<uint32_t>('a'), SOH_MOD_CONTROL}),
+          "Ctrl+A does NOT trigger conversion");
+    Check(!TriggersConversion(SOH_STATE_COMPOSING,
+                              SohKeyEvent{SOH_KEY_SPACE, 0u, SOH_MOD_OPTION}),
+          "Alt+Space does NOT trigger conversion");
+    Check(!TriggersConversion(SOH_STATE_IDLE, SohKeyEvent{SOH_KEY_SPACE, 0u, 0u}),
+          "Space in IDLE does NOT trigger conversion");
+    Check(!TriggersConversion(SOH_STATE_CONVERTING, SohKeyEvent{SOH_KEY_SPACE, 0u, 0u}),
+          "Space in CONVERTING does NOT trigger conversion");
 
     /* 5. Digit pick & candidate paging while candidate popup visible. */
     {
@@ -143,21 +182,48 @@ void TestPureLogic() {
         Check(bounded_whole.size() == 258u && bounded_whole.substr(0, 4) == "\xF0\x9F\x9A\x80",
               "surrogate-safe left bound preserves intact pair at boundary");
         Check(bounded_whole.find("\xEF\xBF\xBD") == std::string::npos, "no U+FFFD from intact surrogate");
+
+        /* Case C (L1): leading orphaned low surrogate at index 0 (size <= max_units). */
+        std::u16string leading_low = {0xDE80u, u'a', u'b', u'c'};
+        std::string bounded_lead = BoundLeftContextUtf16ToUtf8(leading_low, 256u, 1024u);
+        Check(bounded_lead == "abc", "surrogate-safe left bound skips leading low surrogate at index 0");
+        std::u16string only_low = {0xDC00u};
+        Check(BoundLeftContextUtf16ToUtf8(only_low, 256u, 1024u).empty(),
+              "surrogate-safe left bound yields empty on lone low surrogate");
     }
 
-    /* 8. 5-layer secure policy. */
+    /* 8. 5-layer secure policy + GUID_PROP_INPUTSCOPE classification (C3; TS_SS_NOHIDDENTEXT removed). */
     Check(!IsSecureField(0u), "non-secure flags");
     Check(IsSecureField(kSecureTfSecureMode), "TF_TMAE_SECUREMODE");
-    Check(IsSecureField(kSecureTsNoHiddenText), "TS_SS_NOHIDDENTEXT");
+    Check(IsSecureField(kSecureInputScopePassword), "InputScope IS_PASSWORD / IS_NUMERIC_PASSWORD");
+    Check(IsSecureField(kSecureInputScopePrivate), "InputScope IS_PRIVATE");
     Check(IsSecureField(kSecureEsPassword), "ES_PASSWORD");
     Check(IsSecureField(kSecureKeyboardDisabled), "GUID_COMPARTMENT_KEYBOARD_DISABLED");
     Check(IsSecureField(kSecureEmPasswordChar), "EM_GETPASSWORDCHAR");
     Check(IsSecureField(kSecureEmptyContext), "GUID_COMPARTMENT_EMPTYCONTEXT");
+    {
+        Check(ClassifyInputScopes(nullptr, 0u) == 0u, "ClassifyInputScopes(null, 0) == 0");
+        const uint32_t normal_scopes[] = {kInputScopeDefault, 1u /* IS_URL */, 50u /* IS_SEARCH */, 57u /* IS_TEXT */};
+        Check(ClassifyInputScopes(normal_scopes, 4u) == 0u, "normal InputScopes are not secure");
+        const uint32_t pw_scope[] = {kInputScopePassword};
+        Check(ClassifyInputScopes(pw_scope, 1u) == kSecureInputScopePassword,
+              "IS_PASSWORD -> kSecureInputScopePassword");
+        const uint32_t num_pw_scope[] = {kInputScopeNumericPassword};
+        Check(ClassifyInputScopes(num_pw_scope, 1u) == kSecureInputScopePassword,
+              "IS_NUMERIC_PASSWORD -> kSecureInputScopePassword");
+        const uint32_t priv_scope[] = {kInputScopePrivate};
+        Check(ClassifyInputScopes(priv_scope, 1u) == kSecureInputScopePrivate,
+              "IS_PRIVATE -> kSecureInputScopePrivate");
+        const uint32_t mixed_scopes[] = {kInputScopeDefault, kInputScopePassword, kInputScopePrivate};
+        Check(ClassifyInputScopes(mixed_scopes, 3u) ==
+                  (kSecureInputScopePassword | kSecureInputScopePrivate),
+              "mixed InputScopes combine password and private flags");
+    }
     Check(EffectiveFeatureMask(true, true) == 0u, "secure forces feature mask 0");
     Check(EffectiveFeatureMask(false, true) == kFeaturesAll, "normal learning on");
     Check(EffectiveFeatureMask(false, false) == kFeaturesNoLearning, "normal learning off");
 
-    /* 9. Binary IPC codec roundtrip & malformed rejection. */
+    /* 9. Binary IPC codec roundtrip (incl. has_secure & FocusChanged) & malformed rejection. */
     {
         IpcRequest req{};
         req.op = IpcOp::Key;
@@ -168,14 +234,27 @@ void TestPureLogic() {
         req.context_utf8 = "Skeet";
         req.has_caret_rect = true;
         req.caret_rect = {100, 200, 180, 230};
+        req.has_secure = true;
+        req.secure = false;
         std::vector<uint8_t> frame;
         Check(EncodeIpcRequest(req, &frame) && frame.size() > 4u, "encode IpcRequest");
         IpcRequest dec{};
         Check(DecodeIpcRequest(frame.data() + 4, frame.size() - 4, &dec), "decode IpcRequest");
         Check(dec.op == req.op && dec.session_id == req.session_id &&
-                  dec.context_utf8 == "Skeet" && dec.caret_rect.top == 200,
-              "IpcRequest roundtrip equality");
+                  dec.context_utf8 == "Skeet" && dec.caret_rect.top == 200 &&
+                  dec.has_secure && !dec.secure,
+              "IpcRequest roundtrip equality (incl. has_secure=true, secure=false)");
         Check(!DecodeIpcRequest(frame.data() + 4, 8, &dec), "truncated IpcRequest rejected");
+
+        IpcRequest fc{};
+        fc.op = IpcOp::FocusChanged;
+        fc.session_id = 99u;
+        fc.has_secure = true;
+        fc.secure = true;
+        Check(EncodeIpcRequest(fc, &frame), "encode FocusChanged");
+        Check(DecodeIpcRequest(frame.data() + 4, frame.size() - 4, &dec) &&
+                  dec.op == IpcOp::FocusChanged && dec.has_secure && dec.secure,
+              "decode FocusChanged roundtrip");
     }
 }
 
@@ -270,6 +349,134 @@ void TestDirectCoreAndLearner(const std::string &dict_path, const std::string &l
 
     if (sess) soh_session_free(sess);
     if (lm) soh_lm_free(lm);
+    soh_engine_free(engine);
+}
+
+void TestWinLearnerShutdownDrain(const std::string &dict_path) {
+    SohEngine *engine = nullptr;
+    if (!dict_path.empty() && std::filesystem::is_regular_file(dict_path)) {
+        if (soh_engine_new_with_dictionary(
+                SOH_ABI_VERSION,
+                reinterpret_cast<const uint8_t *>(dict_path.data()),
+                dict_path.size(),
+                &engine) != SOH_STATUS_OK) {
+            engine = nullptr;
+        }
+    }
+    if (!engine) {
+        soh_engine_new(SOH_ABI_VERSION, &engine);
+    }
+    if (!engine) {
+        Check(false, "learner drain test engine creation");
+        return;
+    }
+
+    SohSession *sess = nullptr;
+    Check(soh_session_new(engine, &sess) == SOH_STATUS_OK && sess != nullptr,
+          "learner drain test session creation");
+    if (!sess) {
+        soh_engine_free(engine);
+        return;
+    }
+    soh_session_set_features(sess, SOH_FEATURE_PERSONAL_LEARNING);
+
+    auto record_explicit_choice = [&](const char *romaji) {
+        SohResponse r{};
+        for (const char *p = romaji; *p; ++p) {
+            SohKeyEvent ev{SOH_KEY_CHAR, static_cast<uint32_t>(static_cast<unsigned char>(*p)), 0u};
+            soh_session_handle_key(sess, &ev, &r);
+        }
+        SohKeyEvent sp{SOH_KEY_SPACE, 0u, 0u};
+        soh_session_handle_key(sess, &sp, &r); /* start conversion */
+        soh_session_handle_key(sess, &sp, &r); /* explicitly select 2nd candidate */
+        SohKeyEvent ent{SOH_KEY_ENTER, 0u, 0u};
+        soh_session_handle_key(sess, &ent, &r); /* commit -> records learning */
+    };
+
+    wchar_t tmp_dir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmp_dir);
+    const std::wstring learn_w =
+        std::wstring(tmp_dir) + L"soh-win-learner-drain-" + std::to_wstring(GetCurrentProcessId()) + L".sohlearn";
+    const std::string learn_u8 = Utf16ToUtf8(
+        std::u16string(reinterpret_cast<const char16_t *>(learn_w.c_str()), learn_w.size()));
+    soh_learner_delete_file(reinterpret_cast<const uint8_t *>(learn_u8.data()), learn_u8.size());
+
+    /* 1. Initial learn -> immediate Shutdown flushes without waiting for 1500 ms debounce. */
+    {
+        WinLearnerStore store;
+        Check(store.Start(learn_u8, 1500u), "WinLearnerStore initial Start");
+        soh_session_set_learner(sess, store.handle());
+        record_explicit_choice("kanji");
+        store.NotifyMaybeMutated();
+        SohLearnerStats st{};
+        Check(soh_learner_stats(store.handle(), &st) == SOH_STATUS_OK && st.unigram_count >= 1u,
+              "WinLearnerStore recorded explicit kanji choice");
+        soh_session_set_learner(sess, nullptr);
+        store.Shutdown();
+    }
+
+    /* 2. H6 regression: reset_all (ClearAll) -> learn -> immediate Shutdown -> reload. */
+    {
+        WinLearnerStore store;
+        Check(store.Start(learn_u8, 1500u), "WinLearnerStore reload before ClearAll");
+        SohLearnerStats loaded_st{};
+        Check(soh_learner_stats(store.handle(), &loaded_st) == SOH_STATUS_OK &&
+                  loaded_st.unigram_count >= 1u,
+              "WinLearnerStore loaded persisted choice");
+        soh_session_set_learner(sess, store.handle());
+        store.ClearAll();
+        record_explicit_choice("kanji");
+        store.NotifyMaybeMutated();
+        soh_session_set_learner(sess, nullptr);
+        store.Shutdown();
+    }
+    {
+        SohLearner *reloaded = nullptr;
+        SohLearnerStats st{};
+        Check(soh_learner_open_file(SOH_ABI_VERSION,
+                                    reinterpret_cast<const uint8_t *>(learn_u8.data()),
+                                    learn_u8.size(),
+                                    &reloaded) == SOH_STATUS_OK &&
+                  reloaded != nullptr &&
+                  soh_learner_stats(reloaded, &st) == SOH_STATUS_OK &&
+                  st.unigram_count >= 1u,
+              "WinLearnerStore ClearAll -> learn -> Shutdown preserves post-reset learning");
+        if (reloaded) soh_learner_free(reloaded);
+    }
+
+    /* 3. M3 ForgetLast -> Shutdown -> reload reverts the learned entry. */
+    {
+        WinLearnerStore store;
+        Check(store.Start(learn_u8, 1500u), "WinLearnerStore reload before ForgetLast");
+        Check(store.ForgetLast(), "WinLearnerStore ForgetLast reverts last choice");
+        store.Shutdown();
+    }
+    {
+        SohLearner *reloaded = nullptr;
+        SohLearnerStats st{};
+        Check(soh_learner_open_file(SOH_ABI_VERSION,
+                                    reinterpret_cast<const uint8_t *>(learn_u8.data()),
+                                    learn_u8.size(),
+                                    &reloaded) == SOH_STATUS_OK &&
+                  reloaded != nullptr &&
+                  soh_learner_stats(reloaded, &st) == SOH_STATUS_OK &&
+                  st.unigram_count == 0u,
+              "WinLearnerStore ForgetLast persisted empty unigram count");
+        if (reloaded) soh_learner_free(reloaded);
+    }
+
+    /* 4. ClearAll with no subsequent learn -> Shutdown deletes backing file cleanly. */
+    {
+        WinLearnerStore store;
+        Check(store.Start(learn_u8, 1500u), "WinLearnerStore reload before final ClearAll");
+        store.ClearAll();
+        store.Shutdown();
+    }
+    Check(!std::filesystem::exists(learn_w),
+          "WinLearnerStore ClearAll -> Shutdown deletes .sohlearn file");
+
+    soh_learner_delete_file(reinterpret_cast<const uint8_t *>(learn_u8.data()), learn_u8.size());
+    soh_session_free(sess);
     soh_engine_free(engine);
 }
 
@@ -374,20 +581,81 @@ void TestLiveNamedPipeServer(const std::wstring &server_exe,
               "IPC matching candidate_list_id click commits 日本語");
     }
 
-    /* Live IPC left-context + Soh-LM v2 + 5-layer secure-field cutoff & restore. */
+    /* L2: PickDigit out of range falls through to soh_session_handle_key instead of swallowing. */
+    {
+        IpcResponse pr{};
+        for (const char *p = "qxzqxz"; *p; ++p) {
+            IpcRequest k{};
+            k.op = IpcOp::Key;
+            k.session_id = sid;
+            k.key_event = {SOH_KEY_CHAR, static_cast<uint32_t>(static_cast<unsigned char>(*p)), 0u};
+            client.Call(k, &pr, 500u);
+        }
+        IpcRequest conv{};
+        conv.op = IpcOp::Key;
+        conv.session_id = sid;
+        conv.key_event = {SOH_KEY_SPACE, 0u, 0u};
+        Check(client.Call(conv, &pr, 500u) && pr.state == SOH_STATE_CONVERTING && pr.candidate_count < 9u,
+              "IPC PickDigit setup (qxzqxz has < 9 candidates)");
+
+        IpcRequest pick9{};
+        pick9.op = IpcOp::PickDigit;
+        pick9.session_id = sid;
+        pick9.u32_arg = 9u;
+        pick9.key_event = {SOH_KEY_CHAR, static_cast<uint32_t>('9'), 0u};
+        Check(client.Call(pick9, &pr, 500u) &&
+                  pr.state == SOH_STATE_COMPOSING &&
+                  pr.preedit_utf8 == "9" &&
+                  !pr.commit_utf8.empty(),
+              "IPC out-of-range PickDigit falls through to core key instead of swallowing");
+
+        IpcRequest cancel{};
+        cancel.op = IpcOp::Cancel;
+        cancel.session_id = sid;
+        client.Call(cancel, &pr, 500u);
+    }
+
+    /* H3: FocusChanged returns IDLE even if session was composing. */
+    {
+        IpcResponse fr{};
+        for (const char *p = "nihongo"; *p; ++p) {
+            IpcRequest k{};
+            k.op = IpcOp::Key;
+            k.session_id = sid;
+            k.key_event = {SOH_KEY_CHAR, static_cast<uint32_t>(static_cast<unsigned char>(*p)), 0u};
+            client.Call(k, &fr, 500u);
+        }
+        IpcRequest fc{};
+        fc.op = IpcOp::FocusChanged;
+        fc.session_id = sid;
+        Check(client.Call(fc, &fr, 500u) && fr.status == SOH_STATUS_OK &&
+                  fr.state == SOH_STATE_IDLE,
+              "IPC FocusChanged cleanly transitions to IDLE");
+    }
+
+    /* Live IPC left-context + Soh-LM v2 + 5-layer secure-field cutoff & C4/H3 regressions. */
     if (!dict_w.empty() && !lm_w.empty() && hello.lm_loaded == 1u) {
-        auto type_and_convert = [&](const char *romaji, const char *ctx_u8, uint64_t scope) {
+        auto type_and_convert = [&](const char *romaji,
+                                    const char *ctx_u8,
+                                    uint64_t scope,
+                                    bool set_secure_flag = false,
+                                    bool secure_val = false,
+                                    bool commit_after = false) {
             IpcResponse r{};
             for (const char *p = romaji; *p; ++p) {
                 IpcRequest k{};
                 k.op = IpcOp::Key;
                 k.session_id = sid;
+                k.has_secure = set_secure_flag;
+                k.secure = secure_val;
                 k.key_event = {SOH_KEY_CHAR, static_cast<uint32_t>(static_cast<unsigned char>(*p)), 0u};
                 client.Call(k, &r, 500u);
             }
             IpcRequest conv{};
             conv.op = IpcOp::Key;
             conv.session_id = sid;
+            conv.has_secure = set_secure_flag;
+            conv.secure = secure_val;
             conv.key_event = {SOH_KEY_SPACE, 0u, 0u};
             if (ctx_u8 && *ctx_u8) {
                 conv.has_context = true;
@@ -396,10 +664,10 @@ void TestLiveNamedPipeServer(const std::wstring &server_exe,
             }
             client.Call(conv, &r, 1500u);
             std::string pre = r.preedit_utf8;
-            IpcRequest cancel{};
-            cancel.op = IpcOp::Cancel;
-            cancel.session_id = sid;
-            client.Call(cancel, &r, 500u);
+            IpcRequest end_req{};
+            end_req.op = commit_after ? IpcOp::Commit : IpcOp::Cancel;
+            end_req.session_id = sid;
+            client.Call(end_req, &r, 500u);
             return pre;
         };
 
@@ -437,6 +705,110 @@ void TestLiveNamedPipeServer(const std::wstring &server_exe,
               "IPC post-secure restore: left-context promotes 打っている again");
         Check(type_and_convert("toonajinishiyou", "Skeet", 5u) == expected_shiyou,
               "IPC post-secure restore: Skeet + toonajinishiyou -> と同じにしよう");
+
+        /* C4 regression: Key(has_secure=true, secure=true) -> Key(has_secure=true, secure=false)
+         * WITHOUT calling SetSecure(0) must immediately unlatch and restore LM + context! */
+        Check(type_and_convert("utteiru", kb_ctx, 6u, /*set_secure_flag=*/true, /*secure_val=*/true) ==
+                  utteiru_sell,
+              "C4: Key(secure=true) enforces 5-layer cutoff (utteiru -> 売っている)");
+        Check(type_and_convert("utteiru", kb_ctx, 7u, /*set_secure_flag=*/true, /*secure_val=*/false) ==
+                  utteiru_hit,
+              "C4: Key(secure=false) immediately unlatches without SetSecure(0) (utteiru -> 打っている)");
+        Check(type_and_convert("toonajinishiyou", "Skeet", 8u, /*set_secure_flag=*/true,
+                               /*secure_val=*/false) == expected_shiyou,
+              "C4: Key(secure=false) restores LM rerank (Skeet + toonajinishiyou -> と同じにしよう)");
+
+        /* H3 regression A: FocusChanged clears WorkContext across focus switches. */
+        const char *shiyou_ctx = "\xE4\xBD\xBF\xE7\x94\xA8";
+        const std::string shiyou_use =
+            "\xE4\xBD\xBF\xE7\x94\xA8\xE3\x82\x92\xE7\xA2\xBA\xE8\xAA\x8D\xE3\x81\x99\xE3\x82\x8B";
+        const std::string shiyou_spec =
+            "\xE4\xBB\x95\xE6\xA7\x98\xE3\x82\x92\xE7\xA2\xBA\xE8\xAA\x8D\xE3\x81\x99\xE3\x82\x8B";
+        Check(type_and_convert("shiyouwokakuninnsuru", shiyou_ctx, 9u, true, false,
+                               /*commit_after=*/true) == shiyou_use,
+              "H3 setup: WorkContext populated with 使用 promotes 使用を確認する");
+        {
+            IpcRequest fc{};
+            fc.op = IpcOp::FocusChanged;
+            fc.session_id = sid;
+            Check(client.Call(fc, &resp, 500u) && resp.status == SOH_STATUS_OK,
+                  "H3: FocusChanged after WorkContext commit succeeds");
+        }
+        Check(type_and_convert("shiyouwokakuninnsuru", nullptr, 10u, true, false) == shiyou_spec,
+              "H3: FocusChanged clears WorkContext (shiyouwokakuninnsuru -> 仕様を確認する)");
+
+        /* H3 regression B: FocusChanged clears recent_committed across focus switches
+         * while preserving Hiragana input mode. */
+        {
+            const std::string shuukan_week = "\xE9\x80\xB1\xE9\x96\x93";
+            const std::string shuukan_habit = "\xE7\xBF\x92\xE6\x85\xA3";
+            auto feed_direct_digit_2 = [&]() {
+                IpcRequest set_direct{};
+                set_direct.op = IpcOp::SetMode;
+                set_direct.session_id = sid;
+                set_direct.u32_arg = SOH_INPUT_MODE_DIRECT;
+                set_direct.has_secure = true;
+                set_direct.secure = false;
+                client.Call(set_direct, &resp, 500u);
+
+                IpcRequest k{};
+                k.op = IpcOp::Key;
+                k.session_id = sid;
+                k.has_secure = true;
+                k.secure = false;
+                k.key_event = {SOH_KEY_CHAR, static_cast<uint32_t>('2'), 0u};
+                client.Call(k, &resp, 500u);
+
+                IpcRequest set_hira{};
+                set_hira.op = IpcOp::SetMode;
+                set_hira.session_id = sid;
+                set_hira.u32_arg = SOH_INPUT_MODE_HIRAGANA;
+                set_hira.has_secure = true;
+                set_hira.secure = false;
+                client.Call(set_hira, &resp, 500u);
+            };
+
+            /* Positive control: Direct '2' populates recent_committed -> 週間. */
+            feed_direct_digit_2();
+            Check(type_and_convert("shuukan", nullptr, 11u, true, false) == shuukan_week,
+                  "H3 setup: Direct '2' recent_committed promotes 週間 before FocusChanged");
+
+            /* FocusChanged clears recent_committed='2' -> baseline 習慣. */
+            feed_direct_digit_2();
+            IpcRequest fc{};
+            fc.op = IpcOp::FocusChanged;
+            fc.session_id = sid;
+            Check(client.Call(fc, &resp, 500u) && resp.status == SOH_STATUS_OK,
+                  "H3: FocusChanged after recent_committed succeeds");
+            Check(type_and_convert("shuukan", nullptr, 12u, true, false) == shuukan_habit,
+                  "H3: FocusChanged clears recent_committed across focus switches (shuukan -> 習慣)");
+        }
+    }
+
+    /* M4: Client connecting with SECURITY_ANONYMOUS must be rejected by same-user SID check. */
+    {
+        const std::wstring pname = BuildUserPipeName(suffix);
+        HANDLE anon = CreateFileW(
+            pname.c_str(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+            nullptr);
+        if (anon != INVALID_HANDLE_VALUE) {
+            IpcRequest h{};
+            h.op = IpcOp::Hello;
+            std::vector<uint8_t> frame;
+            std::vector<uint8_t> reply;
+            const bool encoded = EncodeIpcRequest(h, &frame);
+            const bool wrote = encoded && WriteFramedMessageOverlapped(anon, frame, 500u);
+            const bool got_reply = wrote && ReadFramedMessageOverlapped(anon, &reply, 500u);
+            Check(!got_reply, "M4: SECURITY_ANONYMOUS Named Pipe client is rejected by SID check");
+            CloseHandle(anon);
+        } else {
+            Check(true, "M4: SECURITY_ANONYMOUS Named Pipe client blocked at connect");
+        }
     }
 
     /* ToggleMode HIRAGANA -> DIRECT -> HIRAGANA. */
@@ -563,6 +935,7 @@ int wmain(int argc, wchar_t **argv) {
 
     TestPureLogic();
     TestDirectCoreAndLearner(dict_u8, lm_u8);
+    TestWinLearnerShutdownDrain(dict_u8);
     TestLiveNamedPipeServer(bin_dir + L"\\soh-server.exe", dict_w, lm_w);
     TestTsfComDll(bin_dir + L"\\soh_tsf.dll");
 

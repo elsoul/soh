@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 0.3.2)"
+        description: "Release version without leading v (e.g. 0.3.3)"
         required: true
-        default: "0.3.2"
+        default: "0.3.3"
       publish_windows_only:
         description: "Build, Authenticode-sign, and attach Windows installer to existing GitHub Release v<version>"
         required: false
@@ -202,7 +202,7 @@ jobs:
       - name: Build, verify, and package Ubuntu .deb
         run: |
           cargo test --release --workspace -- --test-threads=1
-          ./linux/scripts/build.sh --no-cblas
+          ./linux/scripts/build.sh --no-cblas --version "${{ steps.ver.outputs.version }}"
           ./linux/scripts/check.sh
           ./linux/scripts/test-host.sh --skip-core
           ./linux/scripts/package-deb.sh --version "${{ steps.ver.outputs.version }}" --arch amd64
@@ -218,7 +218,7 @@ jobs:
   windows-x64:
     needs: [check-windows-signing]
     if: needs.check-windows-signing.outputs.enabled == 'true' || (github.event_name == 'workflow_dispatch' && !inputs.publish_windows_only)
-    runs-on: ${{ github.repository == 'elsoul/soh' && 'elsoul-windows' || 'windows-2022' }}
+    runs-on: windows-2022
     environment: release
     permissions:
       contents: read
@@ -286,7 +286,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           cargo test --release --workspace -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & .\windows\scripts\build.ps1
+          & .\windows\scripts\build.ps1 -Version "${{ steps.ver.outputs.version }}"
 
       - name: Azure OIDC login (when Azure Artifact Signing profile is configured)
         if: needs.check-windows-signing.outputs.enabled == 'true'
@@ -309,6 +309,17 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+
+      - name: Verify signed Windows binaries before packaging
+        if: needs.check-windows-signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($bin in @("target\windows\soh_tsf.dll", "target\windows\soh-server.exe")) {
+            $sig = Get-AuthenticodeSignature -FilePath $bin
+            Write-Host "Binary Authenticode ($bin): $($sig.Status)"
+            if ($sig.Status -ne "Valid") { throw "Expected Valid Authenticode signature for $bin, got $($sig.Status)" }
+          }
 
       - name: Package Windows one-click installer (.exe)
         shell: pwsh
@@ -347,8 +358,8 @@ jobs:
         with:
           name: windows-x64
           path: |
-            target/packages/Soh-*-x64-setup.exe
-            target/packages/Soh-*-x64-setup.exe.sha256
+            target/packages/Soh-${{ steps.ver.outputs.version }}-x64-setup.exe
+            target/packages/Soh-${{ steps.ver.outputs.version }}-x64-setup.exe.sha256
 
   publish-release:
     if: |

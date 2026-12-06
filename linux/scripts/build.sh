@@ -2,7 +2,7 @@
 # Builds the Linux IBus input method (`ibus-engine-soh`) and stages runtime
 # resources (`system.sohdict`, `system.sohlm`, notices) under target/linux/.
 #
-# Usage: linux/scripts/build.sh [--skip-core] [--cblas | --no-cblas]
+# Usage: linux/scripts/build.sh [--skip-core] [--cblas | --no-cblas] [--version <ver>]
 #
 # Prerequisites on Ubuntu 26.04:
 #   sudo apt install build-essential pkg-config libibus-1.0-dev libglib2.0-dev
@@ -15,20 +15,36 @@ DATA_DIR="$OUT/share/soh"
 COMP_DIR="$OUT/share/ibus/component"
 LIB="$ROOT/target/release/libsoh_ffi.a"
 HEADER_DIR="$ROOT/include"
-VERSION="0.3.2"
+VERSION="0.3.3"
 ICON_SVG="$ROOT/assets/brand/logos/soh-symbol-ruby.svg"
 
 skip_core=0
 # Default to zero-dependency built-in L1-tiled 3x4 AVX2+FMA GEMM on x86_64
 # (faster and lower contention than multi-threaded OpenBLAS; pass --cblas to opt in).
 cblas_mode="off"
-for arg in "$@"; do
-  case "$arg" in
-    --skip-core) skip_core=1 ;;
-    --cblas) cblas_mode="on" ;;
-    --no-cblas) cblas_mode="off" ;;
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --skip-core) skip_core=1; shift ;;
+    --cblas) cblas_mode="on"; shift ;;
+    --no-cblas) cblas_mode="off"; shift ;;
+    --version)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "error: --version requires a non-empty value" >&2
+        exit 2
+      fi
+      VERSION="$2"
+      shift 2
+      ;;
+    --version=*)
+      VERSION="${1#--version=}"
+      if [ -z "$VERSION" ]; then
+        echo "error: --version requires a non-empty value" >&2
+        exit 2
+      fi
+      shift
+      ;;
     -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
-    *) echo "error: unknown argument: $arg" >&2; exit 2 ;;
+    *) echo "error: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
@@ -131,6 +147,7 @@ sed -e "s|@EXEC_PATH@|/usr/local/libexec/ibus-engine-soh|g" \
 
 echo "== resources"
 rm -rf "$DATA_DIR/notices"
+rm -f "$DATA_DIR/system.sohdict" "$DATA_DIR/system.sohlm"
 DICT_SRC="${SOH_DICT_SOURCE:-$ROOT/target/dict/system.sohdict}"
 DICT_NOTICES="${SOH_DICT_NOTICES:-$(dirname "$DICT_SRC")/notices}"
 LM_SRC="${SOH_LM_SOURCE:-$ROOT/target/lm/system.sohlm}"

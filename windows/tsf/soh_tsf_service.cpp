@@ -5,6 +5,7 @@
 
 #include <objbase.h>
 #include <oleauto.h>
+#include <inputscope.h>
 
 #include <algorithm>
 #include <cwchar>
@@ -22,6 +23,16 @@ namespace soh::win {
 
 namespace {
 
+/* Official Microsoft TSF InputScope property GUID & ITfInputScope IID defined
+ * locally so soh_tsf.dll links cleanly across Windows SDK versions without
+ * depending on optional uuid.lib exports. */
+static const GUID kGuidPropInputScope = {
+    0x1713dd5a, 0x68e7, 0x4a5b, {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}
+};
+static const IID kIidITfInputScope = {
+    0xfde1eaee, 0x6924, 0x4cdf, {0x91, 0xe7, 0xda, 0x38, 0xcf, 0xf5, 0x55, 0x9d}
+};
+
 std::atomic<uint64_t> g_next_session_seq{1u};
 
 uint64_t AllocateSessionId() {
@@ -29,6 +40,174 @@ uint64_t AllocateSessionId() {
     uint64_t seq = g_next_session_seq.fetch_add(1u, std::memory_order_relaxed);
     return (pid << 32) | (seq & 0xFFFFFFFFu);
 }
+
+/* Synchronous read-only edit session: queries GUID_PROP_INPUTSCOPE on the
+ * active range and classifies password / PIN / private input scopes. */
+class ReadInputScopeSession final : public ITfEditSession {
+public:
+    explicit ReadInputScopeSession(ITfContext *ctx)
+        : ctx_(ctx) {
+        ctx_->AddRef();
+    }
+
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_INVALIDARG;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+            *ppv = static_cast<ITfEditSession *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override {
+        return static_cast<ULONG>(ref_.fetch_add(1, std::memory_order_relaxed) + 1);
+    }
+    STDMETHODIMP_(ULONG) Release() override {
+        LONG r = ref_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (r == 0) delete this;
+        return static_cast<ULONG>(r);
+    }
+
+    STDMETHODIMP DoEditSession(TfEditCookie ec) override {
+        ITfReadOnlyProperty *prop = nullptr;
+        if (FAILED(ctx_->GetAppProperty(kGuidPropInputScope, &prop)) || !prop) {
+            return S_OK;
+        }
+        ITfRange *range = nullptr;
+        TF_SELECTION sel{};
+        ULONG fetched = 0;
+        if (SUCCEEDED(ctx_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) &&
+            fetched == 1 && sel.range) {
+            range = sel.range;
+        }
+        if (!range) {
+            ctx_->GetStart(ec, &range);
+        }
+        if (range) {
+            VARIANT var;
+            VariantInit(&var);
+            if (SUCCEEDED(prop->GetValue(ec, range, &var)) &&
+                var.vt == VT_UNKNOWN && var.punkVal != nullptr) {
+                ITfInputScope *input_scope = nullptr;
+                if (SUCCEEDED(var.punkVal->QueryInterface(
+                        kIidITfInputScope, reinterpret_cast<void **>(&input_scope))) &&
+                    input_scope) {
+                    InputScope *scopes = nullptr;
+                    UINT count = 0u;
+                    if (SUCCEEDED(input_scope->GetInputScopes(&scopes, &count)) && scopes) {
+                        if (count > 0u) {
+                            uint32_t stack_buf[16];
+                            if (count <= ARRAYSIZE(stack_buf)) {
+                                for (UINT i = 0u; i < count; ++i) {
+                                    stack_buf[i] = static_cast<uint32_t>(scopes[i]);
+                                }
+                                flags_ |= ClassifyInputScopes(stack_buf, count);
+                            } else {
+                                std::vector<uint32_t> heap_buf;
+                                heap_buf.reserve(count);
+                                for (UINT i = 0u; i < count; ++i) {
+                                    heap_buf.push_back(static_cast<uint32_t>(scopes[i]));
+                                }
+                                flags_ |= ClassifyInputScopes(heap_buf.data(), heap_buf.size());
+                            }
+                        }
+                        CoTaskMemFree(scopes);
+                    }
+                    input_scope->Release();
+                }
+            }
+            VariantClear(&var);
+            range->Release();
+        }
+        prop->Release();
+        return S_OK;
+    }
+
+    uint32_t flags() const { return flags_; }
+
+private:
+    ~ReadInputScopeSession() {
+        if (ctx_) ctx_->Release();
+    }
+
+    std::atomic<LONG> ref_{1};
+    ITfContext *ctx_;
+    uint32_t flags_ = 0u;
+};
+
+/* Synchronous read-write edit session: cleanly finalizes a snapshotted TSF
+ * composition (clearing underlines, placing caret at end, calling EndComposition)
+ * when IPC fails open so the composition is never orphaned. */
+class EndCompositionSession final : public ITfEditSession {
+public:
+    EndCompositionSession(SohTextService *svc, ITfContext *ctx, ITfComposition *target_comp)
+        : svc_(svc), ctx_(ctx), target_comp_(target_comp) {
+        svc_->AddRef();
+        ctx_->AddRef();
+        if (target_comp_) target_comp_->AddRef();
+    }
+
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_INVALIDARG;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+            *ppv = static_cast<ITfEditSession *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override {
+        return static_cast<ULONG>(ref_.fetch_add(1, std::memory_order_relaxed) + 1);
+    }
+    STDMETHODIMP_(ULONG) Release() override {
+        LONG r = ref_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (r == 0) delete this;
+        return static_cast<ULONG>(r);
+    }
+
+    STDMETHODIMP DoEditSession(TfEditCookie ec) override {
+        ITfComposition *comp = target_comp_;
+        if (!comp || svc_->composition() != comp) return S_OK;
+
+        ITfProperty *attr_prop = nullptr;
+        ctx_->GetProperty(GUID_PROP_ATTRIBUTE, &attr_prop);
+        ITfRange *comp_range = nullptr;
+        if (SUCCEEDED(comp->GetRange(&comp_range)) && comp_range) {
+            if (attr_prop) attr_prop->Clear(ec, comp_range);
+            ITfRange *end_r = nullptr;
+            if (SUCCEEDED(comp_range->Clone(&end_r)) && end_r) {
+                end_r->Collapse(ec, TF_ANCHOR_END);
+                TF_SELECTION sel{};
+                sel.range = end_r;
+                sel.style.ase = TF_AE_NONE;
+                sel.style.fInterimChar = FALSE;
+                ctx_->SetSelection(ec, 1, &sel);
+                end_r->Release();
+            }
+            comp_range->Release();
+        }
+        comp->EndComposition(ec);
+        if (svc_->composition() == comp) {
+            svc_->set_composition(nullptr);
+        }
+        if (attr_prop) attr_prop->Release();
+        return S_OK;
+    }
+
+private:
+    ~EndCompositionSession() {
+        if (target_comp_) target_comp_->Release();
+        if (ctx_) ctx_->Release();
+        if (svc_) svc_->Release();
+    }
+
+    std::atomic<LONG> ref_{1};
+    SohTextService *svc_;
+    ITfContext *ctx_;
+    ITfComposition *target_comp_;
+};
 
 /* Synchronous read-only edit session: reads up to 256 UTF-16 units strictly
  * left of composition/caret (when `read_context` is true) and caret screen rect. */
@@ -439,6 +618,11 @@ STDMETHODIMP SohTextService::ActivateEx(ITfThreadMgr *ptim, TfClientId tid, DWOR
     InitDisplayAttributeAtoms();
     InitNotifyWindow();
     InitLangBar();
+    /* Non-blocking warm-up of per-user soh-server.exe (skipped in AppContainer
+     * and secure-mode desktop) so the first keystroke never absorbs startup. */
+    if ((dwFlags & TF_TMAE_SECUREMODE) == 0u) {
+        pipe_.WarmUpServer();
+    }
     return S_OK;
 }
 
@@ -489,6 +673,7 @@ STDMETHODIMP SohTextService::Deactivate() {
     client_id_ = TF_CLIENTID_NULL;
     cached_state_ = SOH_STATE_IDLE;
     cached_candidates_visible_ = false;
+    cached_secure_ = false;
     return S_OK;
 }
 
@@ -589,9 +774,18 @@ void SohTextService::ToggleModeFromUi() {
     req.op = IpcOp::ToggleMode;
     req.session_id = session_id_;
     req.notify_hwnd = reinterpret_cast<uintptr_t>(notify_hwnd_);
+    bool sec = false;
+    if (ctx) {
+        sec = IsSecureField(DetectSecureFlags(ctx));
+        req.has_secure = true;
+        req.secure = sec;
+    }
     IpcResponse resp{};
     if (pipe_.Call(req, &resp)) {
-        if (ctx) ApplyResponse(ctx, resp);
+        if (ctx) {
+            cached_secure_ = sec;
+            ApplyResponse(ctx, resp);
+        }
         cached_state_ = resp.state;
         cached_mode_ = resp.input_mode;
         cached_candidates_visible_ =
@@ -638,9 +832,16 @@ uint32_t SohTextService::DetectSecureFlags(ITfContext *pic) const {
         flags |= kSecureTfSecureMode;
     }
     if (pic) {
-        TF_STATUS st{};
-        if (SUCCEEDED(pic->GetStatus(&st)) && (st.dwStaticFlags & TS_SS_NOHIDDENTEXT) != 0u) {
-            flags |= kSecureTsNoHiddenText;
+        if (client_id_ != TF_CLIENTID_NULL) {
+            auto *es = new (std::nothrow) ReadInputScopeSession(pic);
+            if (es) {
+                HRESULT hr_sess = S_OK;
+                HRESULT hr = pic->RequestEditSession(client_id_, es, TF_ES_SYNC | TF_ES_READ, &hr_sess);
+                if (SUCCEEDED(hr) && SUCCEEDED(hr_sess)) {
+                    flags |= es->flags();
+                }
+                es->Release();
+            }
         }
         ITfCompartmentMgr *cm = nullptr;
         if (SUCCEEDED(pic->QueryInterface(IID_ITfCompartmentMgr,
@@ -778,20 +979,51 @@ void SohTextService::ApplyResponse(ITfContext *pic, const IpcResponse &resp) {
     es->Release();
 }
 
+void SohTextService::FinalizeComposition(ITfContext *pic) {
+    if (!composition_) return;
+    if (!pic || client_id_ == TF_CLIENTID_NULL) {
+        set_composition(nullptr);
+        return;
+    }
+    auto *es = new (std::nothrow) EndCompositionSession(this, pic, composition_);
+    if (!es) {
+        set_composition(nullptr);
+        return;
+    }
+    HRESULT hr_sess = S_OK;
+    HRESULT hr = pic->RequestEditSession(client_id_, es, TF_ES_SYNC | TF_ES_READWRITE, &hr_sess);
+    if (hr == TF_E_SYNCHRONOUS) {
+        hr = pic->RequestEditSession(client_id_, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr_sess);
+    }
+    if (FAILED(hr)) {
+        set_composition(nullptr);
+    }
+    es->Release();
+}
+
 void SohTextService::CommitActiveContext(ITfDocumentMgr *doc_mgr) {
     if (!doc_mgr) return;
     ITfContext *ctx = nullptr;
     if (FAILED(doc_mgr->GetTop(&ctx)) || !ctx) return;
 
-    if ((cached_state_ != SOH_STATE_IDLE || composition_ != nullptr) && pipe_.is_connected()) {
-        IpcRequest req{};
-        req.op = IpcOp::Commit;
-        req.session_id = session_id_;
-        IpcResponse resp{};
-        if (pipe_.Call(req, &resp, 80u, /*allow_launch=*/false)) {
-            ApplyResponse(ctx, resp);
-            cached_state_ = resp.state;
-            cached_mode_ = resp.input_mode;
+    if (cached_state_ != SOH_STATE_IDLE || composition_ != nullptr) {
+        bool committed = false;
+        if (pipe_.is_connected()) {
+            IpcRequest req{};
+            req.op = IpcOp::Commit;
+            req.session_id = session_id_;
+            IpcResponse resp{};
+            if (pipe_.Call(req, &resp, 80u, /*allow_launch=*/false)) {
+                ApplyResponse(ctx, resp);
+                cached_state_ = resp.state;
+                cached_mode_ = resp.input_mode;
+                cached_candidates_visible_ = false;
+                committed = true;
+            }
+        }
+        if (!committed && composition_ != nullptr) {
+            FinalizeComposition(ctx);
+            cached_state_ = SOH_STATE_IDLE;
             cached_candidates_visible_ = false;
         }
     }
@@ -809,21 +1041,39 @@ STDMETHODIMP SohTextService::OnSetFocus(ITfDocumentMgr *pdimFocus,
         CommitActiveContext(pdimPrevFocus);
     }
     ++scope_counter_;
+    bool sec = false;
+    bool know_secure = false;
     if (pdimFocus) {
         ITfContext *ctx = nullptr;
         if (SUCCEEDED(pdimFocus->GetTop(&ctx)) && ctx) {
-            const bool sec = IsSecureField(DetectSecureFlags(ctx));
-            if (sec != cached_secure_) {
-                cached_secure_ = sec;
-                IpcRequest req{};
-                req.op = IpcOp::SetSecure;
-                req.session_id = session_id_;
-                req.u32_arg = sec ? 1u : 0u;
-                req.secure = sec;
-                IpcResponse resp{};
-                pipe_.Call(req, &resp, 50u);
-            }
+            sec = IsSecureField(DetectSecureFlags(ctx));
+            know_secure = true;
             ctx->Release();
+        }
+    } else if (cached_secure_) {
+        /* Focus left to null document manager: clear secure state if previously secure. */
+        sec = false;
+        know_secure = true;
+    }
+
+    if (pipe_.is_connected() || (know_secure && sec != cached_secure_)) {
+        IpcRequest req{};
+        req.op = IpcOp::FocusChanged;
+        req.session_id = session_id_;
+        req.scope_id = scope_counter_;
+        req.notify_hwnd = reinterpret_cast<uintptr_t>(notify_hwnd_);
+        if (know_secure) {
+            req.has_secure = true;
+            req.secure = sec;
+        }
+        IpcResponse resp{};
+        if (pipe_.Call(req, &resp, 50u, /*allow_launch=*/false)) {
+            if (know_secure) {
+                cached_secure_ = sec;
+            }
+            cached_state_ = resp.state;
+            cached_mode_ = resp.input_mode;
+            cached_candidates_visible_ = false;
         }
     }
     return S_OK;
@@ -872,11 +1122,14 @@ STDMETHODIMP SohTextService::OnKeyDown(ITfContext *pic,
     }
 
     const bool secure = IsSecureField(DetectSecureFlags(pic));
-    cached_secure_ = secure;
+    const bool triggers_conv =
+        (act.kind == ActionKind::CoreKey) && TriggersConversion(cached_state_, act.key_event);
+    const DWORD timeout_ms = triggers_conv ? 250u : 150u;
 
     IpcRequest req{};
     req.session_id = session_id_;
     req.notify_hwnd = reinterpret_cast<uintptr_t>(notify_hwnd_);
+    req.has_secure = true;
     req.secure = secure;
     req.scope_id = scope_counter_;
 
@@ -895,6 +1148,7 @@ STDMETHODIMP SohTextService::OnKeyDown(ITfContext *pic,
         case ActionKind::PickDigit:
             req.op = IpcOp::PickDigit;
             req.u32_arg = act.digit;
+            req.key_event = act.key_event;
             break;
         case ActionKind::PageUp:
             req.op = IpcOp::PageMove;
@@ -907,7 +1161,7 @@ STDMETHODIMP SohTextService::OnKeyDown(ITfContext *pic,
         case ActionKind::CoreKey: {
             req.op = IpcOp::Key;
             req.key_event = act.key_event;
-            const bool want_ctx = !secure && TriggersConversion(cached_state_, act.key_event);
+            const bool want_ctx = !secure && triggers_conv;
             const bool want_rect = want_ctx || (cached_state_ == SOH_STATE_CONVERTING);
             if (want_ctx || want_rect) {
                 std::string ctx_utf8;
@@ -931,12 +1185,19 @@ STDMETHODIMP SohTextService::OnKeyDown(ITfContext *pic,
     }
 
     IpcResponse resp{};
-    if (!pipe_.Call(req, &resp, 150u)) {
-        /* Fail-open: never freeze typing if server is unavailable or timed out. */
+    if (!pipe_.Call(req, &resp, timeout_ms)) {
+        /* Fail-open: never freeze typing if server is unavailable or timed out.
+         * Finalize any active TSF composition so it is never left orphaned. */
+        if (composition_ != nullptr) {
+            FinalizeComposition(pic);
+        }
+        cached_state_ = SOH_STATE_IDLE;
+        cached_candidates_visible_ = false;
         *pfEaten = FALSE;
         return S_OK;
     }
 
+    cached_secure_ = secure;
     if (resp.handled || !resp.commit_utf8.empty() || !resp.preedit_utf8.empty() ||
         composition_ != nullptr) {
         ApplyResponse(pic, resp);
@@ -954,14 +1215,17 @@ STDMETHODIMP SohTextService::OnKeyDown(ITfContext *pic,
     return S_OK;
 }
 
-STDMETHODIMP SohTextService::OnCompositionTerminated(TfEditCookie, ITfComposition *) {
+STDMETHODIMP SohTextService::OnCompositionTerminated(TfEditCookie, ITfComposition *pComposition) {
+    if (pComposition == nullptr || pComposition != composition_) {
+        return S_OK;
+    }
     set_composition(nullptr);
     if (cached_state_ != SOH_STATE_IDLE) {
         IpcRequest req{};
         req.op = IpcOp::Cancel;
         req.session_id = session_id_;
         IpcResponse resp{};
-        pipe_.Call(req, &resp, 50u);
+        pipe_.Call(req, &resp, 50u, /*allow_launch=*/false);
         cached_state_ = SOH_STATE_IDLE;
         cached_candidates_visible_ = false;
     }

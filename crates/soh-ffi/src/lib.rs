@@ -254,7 +254,7 @@ fn save_learner_atomic(learner: &PersonalLearner, path: &str) -> Result<(), i32>
     use std::io::Write;
     use std::path::Path;
 
-    if path.is_empty() || path.ends_with('/') || path.contains('\0') {
+    if path.is_empty() || path.ends_with(['/', '\\']) || path.contains('\0') {
         return Err(SOH_STATUS_STORAGE);
     }
     let target = Path::new(path);
@@ -334,6 +334,10 @@ fn save_learner_atomic(learner: &PersonalLearner, path: &str) -> Result<(), i32>
     if std::fs::rename(&tmp_path, target).is_err() {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(SOH_STATUS_STORAGE);
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
     }
     Ok(())
 }

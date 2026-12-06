@@ -348,4 +348,20 @@ enum Diagnostics {
             "learner control action=\(action.rawValue, privacy: .public) changed=\(changed, privacy: .public) status=\(status, privacy: .public)"
         )
     }
+
+    /// Logged once if foreground performance policy or priority reset returns a
+    /// non-zero status. Contains only integer status codes, never user text.
+    static func foregroundPolicyStatus(priorityErrno: Int32, taskPolicyStatus: Int32) {
+        log.info(
+            "foreground policy status priorityErrno=\(priorityErrno, privacy: .public) taskPolicyStatus=\(taskPolicyStatus, privacy: .public)"
+        )
+    }
+
+    /// Non-text latency & scheduling diagnostics emitted when a conversion or
+    /// resize takes `>= 50 ms` (approaching the 80 ms LM budget).
+    static func slowConversion(elapsedMs: Int, qosRaw: UInt32, lowPowerMode: Bool) {
+        log.info(
+            "slow conversion elapsedMs=\(elapsedMs, privacy: .public) qos=\(qosRaw, privacy: .public) lowPower=\(lowPowerMode, privacy: .public)"
+        )
+    }
 }

@@ -20,6 +20,7 @@ namespace soh::win {
 
 struct CandidatePopupModel {
     bool visible = false;
+    uint64_t owner_session_id = 0u;
     uint64_t notify_hwnd = 0u;
     uint64_t candidate_list_id = 0u;
     uint32_t total_count = 0u;
@@ -41,7 +42,7 @@ public:
     void Destroy();
 
     void Update(const CandidatePopupModel &model);
-    void Hide();
+    void Hide(uint64_t owner_session_id = 0u);
 
     HWND hwnd() const { return hwnd_; }
 

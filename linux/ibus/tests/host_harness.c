@@ -196,12 +196,204 @@ static void test_utf16_and_surrounding_slicing(void) {
           "max_bytes=10 truncates cleanly to valid UTF-8 boundary (論文を)");
 }
 
-static void test_secure_content_and_core_integration(void) {
-    CHECK(soh_ibus_is_secure_content(SOH_IBUS_PURPOSE_PASSWORD, 0u), "PASSWORD is secure");
-    CHECK(soh_ibus_is_secure_content(SOH_IBUS_PURPOSE_PIN, 0u), "PIN is secure");
-    CHECK(soh_ibus_is_secure_content(0u, SOH_IBUS_HINT_PRIVATE), "PRIVATE hint is secure");
-    CHECK(!soh_ibus_is_secure_content(0u, 0u), "FREE_FORM without PRIVATE is not secure");
+static void test_focus_and_secure_content_lifecycle(void) {
+    /* C1 regression: exact IBus enum values (URL=5, EMAIL=6, INHIBIT_OSK=1<<7
+     * must NOT be treated as secure; PASSWORD=8, PIN=9, PRIVATE=1<<11,
+     * HIDDEN_TEXT=1<<12 MUST be treated as secure). */
+    CHECK(SOH_IBUS_PURPOSE_PASSWORD == 8u, "SOH_IBUS_PURPOSE_PASSWORD == 8");
+    CHECK(SOH_IBUS_PURPOSE_PIN == 9u, "SOH_IBUS_PURPOSE_PIN == 9");
+    CHECK(SOH_IBUS_HINT_PRIVATE == (1u << 11), "SOH_IBUS_HINT_PRIVATE == 1<<11");
+    CHECK(SOH_IBUS_HINT_HIDDEN_TEXT == (1u << 12), "SOH_IBUS_HINT_HIDDEN_TEXT == 1<<12");
 
+    CHECK(!soh_ibus_is_secure_content(0u, 0u), "FREE_FORM without secure hints is not secure");
+    CHECK(!soh_ibus_is_secure_content(5u, 0u), "PURPOSE_URL (5) is not secure");
+    CHECK(!soh_ibus_is_secure_content(6u, 0u), "PURPOSE_EMAIL (6) is not secure");
+    CHECK(!soh_ibus_is_secure_content(0u, (1u << 7)), "HINT_INHIBIT_OSK (1<<7) is not secure");
+    CHECK(!soh_ibus_is_secure_content(5u, (1u << 7)), "URL + INHIBIT_OSK is not secure");
+
+    CHECK(soh_ibus_is_secure_content(8u, 0u), "PURPOSE_PASSWORD (8) is secure");
+    CHECK(soh_ibus_is_secure_content(9u, 0u), "PURPOSE_PIN (9) is secure");
+    CHECK(soh_ibus_is_secure_content(0u, (1u << 11)), "HINT_PRIVATE (1<<11) is secure");
+    CHECK(soh_ibus_is_secure_content(0u, (1u << 12)), "HINT_HIDDEN_TEXT (1<<12) is secure");
+    CHECK(soh_ibus_is_secure_content(SOH_IBUS_PURPOSE_PASSWORD, 0u), "PASSWORD constant is secure");
+    CHECK(soh_ibus_is_secure_content(SOH_IBUS_PURPOSE_PIN, 0u), "PIN constant is secure");
+    CHECK(soh_ibus_is_secure_content(0u, SOH_IBUS_HINT_PRIVATE), "PRIVATE hint constant is secure");
+    CHECK(soh_ibus_is_secure_content(0u, SOH_IBUS_HINT_HIDDEN_TEXT), "HIDDEN_TEXT hint constant is secure");
+    CHECK(soh_ibus_is_secure_content(5u, (1u << 11)), "URL + PRIVATE hint is secure");
+    CHECK(soh_ibus_is_secure_content(6u, (1u << 12)), "EMAIL + HIDDEN_TEXT hint is secure");
+
+    /* C2 + H1 regression: pure SohIBusFocusState lifecycle transitions. */
+    SohIBusFocusState fs;
+    soh_ibus_focus_state_init(&fs);
+    CHECK(!fs.secure_field && !fs.client_supports_surrounding,
+          "focus state initializes non-secure and without surrounding");
+
+    /* 1. set_content_type(PASSWORD) -> focus_out -> focus_in (no set_content_type)
+     *    => secure_field == false (no sticky password lockout). */
+    CHECK(soh_ibus_focus_state_on_set_content_type(&fs, SOH_IBUS_PURPOSE_PASSWORD, 0u),
+          "entering PASSWORD reports change");
+    CHECK(!soh_ibus_focus_state_on_set_content_type(&fs, SOH_IBUS_PURPOSE_PASSWORD, 0u),
+          "duplicate PASSWORD reports no change");
+    CHECK(fs.secure_field, "PASSWORD sets secure_field");
+    soh_ibus_focus_state_on_focus_out(&fs);
+    CHECK(!fs.secure_field, "focus_out clears secure_field");
+    soh_ibus_focus_state_on_focus_in(&fs);
+    CHECK(!fs.secure_field, "focus_in without set_content_type stays non-secure");
+
+    /* 2. focus_out -> set_content_type(PASSWORD) -> focus_in (Wayland text-input-v3
+     *    pre-focus delivery) => secure_field == true. */
+    soh_ibus_focus_state_on_focus_out(&fs);
+    CHECK(soh_ibus_focus_state_on_set_content_type(&fs, SOH_IBUS_PURPOSE_PASSWORD, 0u),
+          "pre-focus PASSWORD reports change");
+    soh_ibus_focus_state_on_focus_in(&fs);
+    CHECK(fs.secure_field, "focus_in preserves pre-focus PASSWORD secure_field");
+
+    /* Same pre-focus delivery with HIDDEN_TEXT hint. */
+    soh_ibus_focus_state_on_focus_out(&fs);
+    CHECK(soh_ibus_focus_state_on_set_content_type(&fs, 0u, SOH_IBUS_HINT_HIDDEN_TEXT),
+          "pre-focus HIDDEN_TEXT reports change");
+    soh_ibus_focus_state_on_focus_in(&fs);
+    CHECK(fs.secure_field, "focus_in preserves pre-focus HIDDEN_TEXT secure_field");
+
+    /* 3. set_content_type(PASSWORD) -> disable -> enable => secure_field == false. */
+    soh_ibus_focus_state_on_focus_out(&fs);
+    (void)soh_ibus_focus_state_on_set_content_type(&fs, SOH_IBUS_PURPOSE_PASSWORD, 0u);
+    CHECK(fs.secure_field, "PASSWORD active before disable");
+    soh_ibus_focus_state_on_disable(&fs);
+    CHECK(!fs.secure_field, "disable clears secure_field");
+    soh_ibus_focus_state_on_enable(&fs);
+    CHECK(!fs.secure_field, "enable after disable stays non-secure");
+
+    /* 4. Window A (set_surrounding_text) -> focus_out -> Window B (no set_surrounding_text)
+     *    => client_supports_surrounding == false (no cross-window cached leak). */
+    soh_ibus_focus_state_on_set_surrounding_text(&fs, true);
+    CHECK(fs.client_supports_surrounding, "Window A advertises surrounding text");
+    soh_ibus_focus_state_on_focus_out(&fs);
+    CHECK(!fs.client_supports_surrounding, "focus_out clears client_supports_surrounding");
+    soh_ibus_focus_state_on_focus_in(&fs);
+    CHECK(!fs.client_supports_surrounding,
+          "Window B without set_surrounding_text has client_supports_surrounding == false");
+
+    /* Also verify disable clears client_supports_surrounding and pre-focus surrounding survives. */
+    soh_ibus_focus_state_on_set_surrounding_text(&fs, true);
+    soh_ibus_focus_state_on_disable(&fs);
+    soh_ibus_focus_state_on_enable(&fs);
+    CHECK(!fs.client_supports_surrounding, "disable clears client_supports_surrounding");
+
+    soh_ibus_focus_state_on_focus_out(&fs);
+    soh_ibus_focus_state_on_set_surrounding_text(&fs, true);
+    soh_ibus_focus_state_on_focus_in(&fs);
+    CHECK(fs.client_supports_surrounding, "focus_in preserves pre-focus surrounding capability");
+}
+
+static void learn_kanji_alt(SohSession *session, SohLearnerStore *store) {
+    SohResponse resp;
+    memset(&resp, 0, sizeof(resp));
+    type_ascii(session, "kanji", &resp);
+    SohKeyEvent sp = {SOH_KEY_SPACE, 0u, 0u};
+    CHECK(soh_session_handle_key(session, &sp, &resp) == SOH_STATUS_OK,
+          "Space converts kanji");
+    CHECK(soh_str_eq(resp.preedit, "漢字"), "baseline kanji -> 漢字");
+
+    uint64_t kanji_alt_id = 0u;
+    for (uint32_t i = 0u; i < resp.candidate_count; ++i) {
+        SohCandidate cand;
+        if (soh_session_candidate(session, i, &cand) == SOH_STATUS_OK &&
+            soh_str_eq(cand.text, "幹事")) {
+            kanji_alt_id = cand.id;
+            break;
+        }
+    }
+    CHECK(kanji_alt_id != 0u, "幹事 present in builtin candidates");
+    CHECK(soh_session_choose_candidate(session, resp.candidate_list_id, kanji_alt_id, &resp) ==
+              SOH_STATUS_OK,
+          "choose 幹事 succeeds");
+    CHECK(soh_str_eq(resp.commit, "幹事"), "choosing single segment commits 幹事");
+    soh_learner_store_note_mutation(store);
+}
+
+static void test_learner_reset_then_learn_shutdown(SohEngine *engine) {
+    /* H6 regression: reset_all -> immediate learn -> immediate shutdown_and_free
+     * must drain pending_delete AND then persist the post-reset learned entry. */
+    char tmp_dir[] = "/tmp/soh-linux-reset-learn-XXXXXX";
+    CHECK(mkdtemp(tmp_dir) != NULL, "mkdtemp for H6 test succeeds");
+    char learn_path[512];
+    snprintf(learn_path, sizeof(learn_path), "%s/learning.sohlearn", tmp_dir);
+
+    /* Seed a persisted learning file first (long debounce so only shutdown flushes). */
+    SohLearnerStore *s_seed = soh_learner_store_new(learn_path, 5000u);
+    CHECK(s_seed != NULL, "H6 seed store opens");
+    SohSession *sess_seed = NULL;
+    CHECK(soh_session_new(engine, &sess_seed) == SOH_STATUS_OK, "H6 seed session created");
+    CHECK(soh_session_set_features(sess_seed, SOH_IBUS_FEATURES_ALL) == SOH_STATUS_OK,
+          "H6 seed features set");
+    CHECK(soh_session_set_learner(sess_seed, soh_learner_store_current(s_seed)) == SOH_STATUS_OK,
+          "H6 seed learner attached");
+    learn_kanji_alt(sess_seed, s_seed);
+    soh_session_free(sess_seed);
+    soh_learner_store_shutdown_and_free(s_seed);
+
+    struct stat sb;
+    CHECK(stat(learn_path, &sb) == 0, "H6 seed learning file exists");
+
+    /* Reopen, trigger reset_all, IMMEDIATELY learn again, and IMMEDIATELY shut down. */
+    SohLearnerStore *s_race = soh_learner_store_new(learn_path, 5000u);
+    CHECK(s_race != NULL, "H6 race store reopens");
+    SohSession *sess_race = NULL;
+    CHECK(soh_session_new(engine, &sess_race) == SOH_STATUS_OK, "H6 race session created");
+    CHECK(soh_session_set_features(sess_race, SOH_IBUS_FEATURES_ALL) == SOH_STATUS_OK,
+          "H6 race features set");
+    CHECK(soh_session_set_learner(sess_race, soh_learner_store_current(s_race)) == SOH_STATUS_OK,
+          "H6 race learner attached");
+
+    soh_learner_store_reset_all(s_race);
+    learn_kanji_alt(sess_race, s_race);
+
+    SohLearnerStats st_before_shutdown = {0, 0, 0};
+    CHECK(soh_learner_store_stats(s_race, &st_before_shutdown) &&
+              st_before_shutdown.unigram_count == 1u,
+          "H6 post-reset learn recorded 1 unigram in memory");
+
+    soh_session_free(sess_race);
+    soh_learner_store_shutdown_and_free(s_race);
+
+    CHECK(stat(learn_path, &sb) == 0,
+          "H6 post-reset learned file persisted after shutdown");
+    CHECK((sb.st_mode & 0777u) == 0600u,
+          "H6 post-reset learned file retains 0600 permissions");
+
+    /* Reopen and verify the post-reset learned entry survived and promotes 幹事 to #1. */
+    SohLearnerStore *s_verify = soh_learner_store_new(learn_path, 5000u);
+    CHECK(s_verify != NULL, "H6 verify store reopens");
+    SohLearnerStats st_reopen = {0, 0, 0};
+    CHECK(soh_learner_store_stats(s_verify, &st_reopen) && st_reopen.unigram_count == 1u,
+          "H6 post-reset learned unigram survived reopen");
+
+    SohSession *sess_verify = NULL;
+    CHECK(soh_session_new(engine, &sess_verify) == SOH_STATUS_OK, "H6 verify session created");
+    CHECK(soh_session_set_features(sess_verify, SOH_IBUS_FEATURES_ALL) == SOH_STATUS_OK,
+          "H6 verify features set");
+    CHECK(soh_session_set_learner(sess_verify, soh_learner_store_current(s_verify)) == SOH_STATUS_OK,
+          "H6 verify learner attached");
+    SohResponse resp;
+    memset(&resp, 0, sizeof(resp));
+    type_ascii(sess_verify, "kanji", &resp);
+    SohKeyEvent sp = {SOH_KEY_SPACE, 0u, 0u};
+    CHECK(soh_session_handle_key(sess_verify, &sp, &resp) == SOH_STATUS_OK,
+          "H6 Space converts kanji");
+    CHECK(soh_str_eq(resp.preedit, "幹事"),
+          "H6 post-reset persisted learning promotes 幹事 to #1 after reopen");
+    (void)soh_session_cancel(sess_verify, &resp);
+
+    /* Cleanup. */
+    soh_learner_store_reset_all(s_verify);
+    soh_session_free(sess_verify);
+    soh_learner_store_shutdown_and_free(s_verify);
+    CHECK(stat(learn_path, &sb) != 0, "H6 cleanup reset_all deleted file");
+    (void)rmdir(tmp_dir);
+}
+
+static void test_secure_content_and_core_integration(void) {
     CHECK(soh_abi_version() == SOH_ABI_VERSION, "linked ABI matches header v6");
 
     SohEngine *engine = NULL;
@@ -295,6 +487,7 @@ static void test_secure_content_and_core_integration(void) {
     CHECK(stat(learn_path, &sb) != 0, "reset_all deleted learning.sohlearn on disk");
 
     (void)rmdir(tmp_dir);
+    test_learner_reset_then_learn_shutdown(engine);
     soh_engine_free(engine);
 }
 
@@ -395,6 +588,7 @@ int main(int argc, char **argv) {
 
     test_key_classification();
     test_utf16_and_surrounding_slicing();
+    test_focus_and_secure_content_lifecycle();
     test_secure_content_and_core_integration();
     test_blas_thread_cap();
     test_real_dict_and_lm_if_present(dict_path, lm_path);

@@ -119,12 +119,37 @@ static void perform_io_step_locked(SohLearnerStore *s) {
     }
 }
 
+static void drain_shutdown_io_locked(SohLearnerStore *s) {
+    if (s->path == NULL || s->path_len == 0u || s->learner == NULL) {
+        s->dirty_save = false;
+        s->pending_delete = false;
+        return;
+    }
+    /* Capture any late mutations before final flush (covers both worker and
+     * !worker_started fallback paths). */
+    SohLearnerStats stats = {0, 0, 0};
+    if (!s->pending_delete &&
+        soh_learner_stats(s->learner, &stats) == SOH_STATUS_OK &&
+        stats.revision != s->last_saved_revision) {
+        s->dirty_save = true;
+    }
+    /* Drain both pending_delete and any subsequent dirty_save (e.g., reset_all
+     * followed immediately by learning before shutdown). Bounded to at most 2
+     * passes so a persistent disk error cannot hang shutdown. */
+    for (int pass = 0; pass < 2; ++pass) {
+        if (!s->pending_delete && !s->dirty_save) {
+            break;
+        }
+        perform_io_step_locked(s);
+    }
+}
+
 static void *worker_main(void *arg) {
     SohLearnerStore *s = (SohLearnerStore *)arg;
     pthread_mutex_lock(&s->mu);
     for (;;) {
         if (s->shutdown) {
-            perform_io_step_locked(s);
+            drain_shutdown_io_locked(s);
             break;
         }
         if (s->pending_delete) {
@@ -206,22 +231,14 @@ void soh_learner_store_shutdown_and_free(SohLearnerStore *store) {
     }
     if (store->worker_started) {
         pthread_mutex_lock(&store->mu);
-        /* Capture any late mutations before final flush. */
-        SohLearnerStats stats = {0, 0, 0};
-        if (store->learner != NULL &&
-            soh_learner_stats(store->learner, &stats) == SOH_STATUS_OK &&
-            stats.revision != store->last_saved_revision &&
-            !store->pending_delete) {
-            store->dirty_save = true;
-        }
         store->shutdown = true;
         pthread_cond_signal(&store->cv);
         pthread_mutex_unlock(&store->mu);
         (void)pthread_join(store->worker, NULL);
         store->worker_started = false;
-    } else if (store->path != NULL && store->learner != NULL) {
+    } else {
         pthread_mutex_lock(&store->mu);
-        perform_io_step_locked(store);
+        drain_shutdown_io_locked(store);
         pthread_mutex_unlock(&store->mu);
     }
 

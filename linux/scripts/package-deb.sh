@@ -4,7 +4,7 @@
 # Debian/Ubuntu binary package (`target/packages/soh-ibus_<version>_<arch>.deb`).
 #
 # Run `linux/scripts/build.sh` and `linux/scripts/check.sh` on Ubuntu first, then:
-#   linux/scripts/package-deb.sh [--version 0.3.2] [--arch amd64]
+#   linux/scripts/package-deb.sh [--version 0.3.3] [--arch amd64]
 #
 # Use `--stage-only` to stage and validate the package tree, control metadata,
 # icons, and legal files without invoking `dpkg-deb` (works on non-Linux hosts
@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE_SRC="$ROOT/target/linux"
 PKG_DIR="$ROOT/target/packages"
 WORK="$STAGE_SRC/deb-work"
-VERSION="0.3.2"
+VERSION="0.3.3"
 ARCH=""
 STAGE_ONLY=0
 ALLOW_MISSING_BIN=0
@@ -73,19 +73,19 @@ if [ -z "$ARCH" ]; then
 fi
 
 BIN_SRC="$STAGE_SRC/libexec/ibus-engine-soh"
-if [ -f "$STAGE_SRC/share/soh/system.sohdict" ]; then
-  DICT_SRC="$STAGE_SRC/share/soh/system.sohdict"
-  DICT_NOTICES="$STAGE_SRC/share/soh/notices"
-else
+if [ -f "$ROOT/target/dict/system.sohdict" ]; then
   DICT_SRC="$ROOT/target/dict/system.sohdict"
   DICT_NOTICES="$ROOT/target/dict/notices"
-fi
-if [ -f "$STAGE_SRC/share/soh/system.sohlm" ]; then
-  LM_SRC="$STAGE_SRC/share/soh/system.sohlm"
-  LM_NOTICES="$STAGE_SRC/share/soh/notices"
 else
+  DICT_SRC="$STAGE_SRC/share/soh/system.sohdict"
+  DICT_NOTICES="$STAGE_SRC/share/soh/notices"
+fi
+if [ -f "$ROOT/target/lm/system.sohlm" ]; then
   LM_SRC="$ROOT/target/lm/system.sohlm"
   LM_NOTICES="$ROOT/target/lm/notices"
+else
+  LM_SRC="$STAGE_SRC/share/soh/system.sohlm"
+  LM_NOTICES="$STAGE_SRC/share/soh/notices"
 fi
 
 ICON_SVG="$ROOT/assets/brand/logos/soh-symbol-ruby.svg"
@@ -147,22 +147,14 @@ chmod 0644 "$PKG_ROOT/usr/share/ibus/component/soh.xml"
 
 if [ -f "$DICT_SRC" ]; then
   install -m 0644 "$DICT_SRC" "$PKG_ROOT/usr/share/soh/system.sohdict"
-  if [ "$DICT_SRC" = "$STAGE_SRC/share/soh/system.sohdict" ] && [ -d "$STAGE_SRC/share/soh/notices" ]; then
-    install -m 0644 "$STAGE_SRC/share/soh/notices/"* "$PKG_ROOT/usr/share/soh/notices/"
-  elif [ -d "$ROOT/target/dict/notices" ]; then
-    install -m 0644 "$ROOT/target/dict/notices/"* "$PKG_ROOT/usr/share/soh/notices/"
-  elif [ -d "$DICT_NOTICES" ]; then
+  if [ -d "$DICT_NOTICES" ]; then
     install -m 0644 "$DICT_NOTICES/"* "$PKG_ROOT/usr/share/soh/notices/"
   fi
 fi
 
 if [ -f "$LM_SRC" ]; then
   install -m 0644 "$LM_SRC" "$PKG_ROOT/usr/share/soh/system.sohlm"
-  if [ "$LM_SRC" = "$STAGE_SRC/share/soh/system.sohlm" ] && [ -d "$STAGE_SRC/share/soh/notices" ]; then
-    install -m 0644 "$STAGE_SRC/share/soh/notices/"* "$PKG_ROOT/usr/share/soh/notices/"
-  elif [ -d "$ROOT/target/lm/notices" ]; then
-    install -m 0644 "$ROOT/target/lm/notices/"* "$PKG_ROOT/usr/share/soh/notices/"
-  elif [ -d "$LM_NOTICES" ]; then
+  if [ -d "$LM_NOTICES" ]; then
     install -m 0644 "$LM_NOTICES/"* "$PKG_ROOT/usr/share/soh/notices/"
   fi
 fi
@@ -258,6 +250,15 @@ if command -v ibus >/dev/null 2>&1; then
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+if [ "$1" = "configure" ]; then
+  if [ -n "${2:-}" ]; then
+    echo "soh-ibus: upgraded from $2. To activate the updated engine in your desktop session, run as your normal user (not sudo):"
+  else
+    echo "soh-ibus: installed. To activate Soh in your desktop session, run as your normal user (not sudo):"
+  fi
+  echo "  ibus write-cache && ibus restart"
+  echo "  (or log out and back in)"
 fi
 exit 0
 EOF
