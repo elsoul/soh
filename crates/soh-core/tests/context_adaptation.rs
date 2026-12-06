@@ -1536,3 +1536,81 @@ row 2  0 500 500
     assert_eq!(shrunk.preedit, "例えばsこのように");
     s.cancel();
 }
+
+#[test]
+fn passive_work_context_does_not_split_single_base_dictionary_word() {
+    use soh_core::dict::compile::{compile, Source};
+    use soh_core::{Dictionary, Image};
+
+    let meta = "\
+label\tb2-split-guard
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t1\t1\t8000\t2000
+number\t1\t1\t3000
+literal\t1\t1\t6000
+symbol\t1\t1\t3000
+path_cost_margin\t7000
+";
+    // `この` (1) + `非効率` (2, cost 1000) beats `この` (1) + `日` (3, cost 600)
+    // + `効率` (2, cost 600) by only 200 points on baseline (1000 vs 1200).
+    // Meanwhile `移動` (cost 1000) vs `異動` (cost 1400) share the exact same
+    // single-word span `いどう`.
+    let entries = "\
+この\tこの\t1\t1\t100
+ひこうりつ\t非効率\t2\t2\t1000
+ひ\t日\t3\t3\t600
+こうりつ\t効率\t2\t2\t600
+いどう\t移動\t2\t2\t1000
+いどう\t異動\t2\t2\t1400
+";
+    let connection = "\
+4 4
+row 0  0 0 0 0
+row 1  0 0 0 0
+row 2  0 0 0 0
+row 3  0 0 0 0
+";
+    // Boundary between `この` (1) and `非効率`/`効率` (2), and between `日` (3)
+    // and `効率` (2), while `この` (1) + `日` (3) join as `この日` so `この日 | 効率`
+    // forms two segments while `この | 非効率` has a single `from_dictionary` word
+    // `非効率` spanning `6..21`.
+    let boundary = "\
+* * 1
+1 3 0
+";
+    let compiled = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .unwrap();
+    let engine = Arc::new(Engine::with_dictionary(
+        Dictionary::from_image(Image::new(compiled.image)).unwrap(),
+    ));
+
+    let mut s = Session::new(Arc::clone(&engine));
+    s.set_features(SessionFeatures::WORK_CONTEXT);
+
+    // Context mentions BOTH `日` and `効率` across a newline; passive B2 must
+    // NOT split the single base dictionary word `非効率` into `この日効率`.
+    s.set_context(1, "12月5日の効率を確認。\n");
+    type_str(&mut s, "konohikouritsu");
+    let r = s.handle_key(KeyEvent::plain(Key::Space));
+    assert_eq!(
+        r.preedit, "この非効率",
+        "passive B2 context must not split single base dictionary word 非効率"
+    );
+    s.cancel();
+
+    // True same-span homophone disambiguation in B2 context remains intact.
+    s.set_context(2, "来月の異動を確認。\n");
+    type_str(&mut s, "idou");
+    let r = s.handle_key(KeyEvent::plain(Key::Space));
+    assert_eq!(
+        r.preedit, "異動",
+        "same-span homophone B2 disambiguation must remain active"
+    );
+    s.cancel();
+}

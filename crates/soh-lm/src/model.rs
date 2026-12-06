@@ -13,28 +13,34 @@
 //! activations while cutting FLOPs by 1.5–2.5x on realistic Japanese sentences.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use crate::format::{
     f16_to_f32, f32_at, u16_at, Gpt2Weights, Header, LlamaWeights, ModelWeights, QuantMatrixRef,
 };
 use crate::gemm::{
-    fast_exp_neg, linear_quant, lm_head_tile_lse_row, lm_head_tile_lse_row_unscaled, sgemm_nt,
-    sgemm_nt_q8, tile_rows_for_lm_head, unpack_q6_0_to_f32,
+    fast_exp_neg, linear_quant_group, lm_head_tile_lse_row, lm_head_tile_lse_row_unscaled,
+    sgemm_nt, sgemm_nt_q8, tile_rows_for_lm_head, unpack_q6_0_to_f32, LinearTarget,
 };
+use crate::pool::{LmPool, WorkerScratch};
 
 const LAYER_NORM_EPS: f32 = 1e-5;
 const SQRT_2_OVER_PI: f32 = 0.797_884_6; // sqrt(2 / pi)
 
-/// Maximum cached capacity per dynamic activation/tile scratch vector (~6 MiB
+/// Minimum `lm_u_count * vocab_size` elements before parallelizing `lm_head`
+/// across worker threads (avoids wake overhead on tiny synthetic vocabularies).
+const PARALLEL_LM_HEAD_MIN_ELEMS: usize = 65_536;
+
+/// Maximum cached capacity per dynamic activation scratch vector (~6 MiB
 /// combined) so repeated calls avoid `mmap`/`munmap` page faults without letting
 /// an unusual long input permanently bloat resident memory.
-const MAX_CACHED_TILE_FLOATS: usize = 1024 * 1024 + 65_536;
 const MAX_CACHED_ACT_FLOATS: usize = 512 * 1024;
 
-/// Reusable numerical scratch buffers for [`score_sequences`]. Never stores user
-/// text; holds only transient `f32`/`f64` layer activations and dequantized tiles.
-#[derive(Default)]
+/// Reusable numerical scratch buffers and optional persistent worker pool for
+/// [`score_sequences`]. Never stores user text; holds only transient
+/// `f32`/`f64` layer activations and dequantized tiles.
 pub(crate) struct ScratchBuffers {
     x: Vec<f32>,
     norm_buf: Vec<f32>,
@@ -46,11 +52,34 @@ pub(crate) struct ScratchBuffers {
     attn_scores: Vec<f32>,
     rope_cos: Vec<f32>,
     rope_sin: Vec<f32>,
-    w_tile: Vec<f32>,
-    y_tile: Vec<f32>,
+    worker_scratch: WorkerScratch,
+    pool: LmPool,
+}
+
+impl Default for ScratchBuffers {
+    fn default() -> ScratchBuffers {
+        ScratchBuffers::with_threads(1)
+    }
 }
 
 impl ScratchBuffers {
+    pub(crate) fn with_threads(total_threads: usize) -> ScratchBuffers {
+        ScratchBuffers {
+            x: Vec::new(),
+            norm_buf: Vec::new(),
+            qkv: Vec::new(),
+            attn_out: Vec::new(),
+            mlp_mid: Vec::new(),
+            mlp_up: Vec::new(),
+            proj_out: Vec::new(),
+            attn_scores: Vec::new(),
+            rope_cos: Vec::new(),
+            rope_sin: Vec::new(),
+            worker_scratch: WorkerScratch::default(),
+            pool: LmPool::new(total_threads),
+        }
+    }
+
     fn shrink_if_oversized(&mut self) {
         fn cap(v: &mut Vec<f32>, limit: usize) {
             if v.capacity() > limit {
@@ -65,8 +94,7 @@ impl ScratchBuffers {
         cap(&mut self.mlp_mid, MAX_CACHED_ACT_FLOATS);
         cap(&mut self.mlp_up, MAX_CACHED_ACT_FLOATS);
         cap(&mut self.proj_out, MAX_CACHED_ACT_FLOATS);
-        cap(&mut self.w_tile, MAX_CACHED_TILE_FLOATS);
-        cap(&mut self.y_tile, MAX_CACHED_TILE_FLOATS);
+        self.worker_scratch.shrink_if_oversized();
     }
 }
 
@@ -265,101 +293,136 @@ pub(crate) fn score_sequences_with_stats(
     };
 
     let lm_norm = &scratch.norm_buf[..lm_u_count * c];
-    let w_tile = &mut scratch.w_tile;
-    let y_tile = &mut scratch.y_tile;
 
     // 4. Tiled `lm_head` (Q8_0 or Q6_0) with online log-sum-exp over only the
-    // `lm_u_count` scored nodes.
+    // `lm_u_count` scored nodes. Parallelizes across vocabulary shards in a
+    // single pool dispatch when multiple threads are available.
     let tile_n = tile_rows_for_lm_head(c).min(vocab_size);
-    if w_tile.len() < tile_n * c {
-        w_tile.resize(tile_n * c, 0.0);
-    }
-    if y_tile.len() < lm_u_count * tile_n {
-        y_tile.resize(lm_u_count * tile_n, 0.0);
-    }
-
     let mut row_max = vec![f32::NEG_INFINITY; lm_u_count];
     let mut row_sum_exp = vec![0.0f32; lm_u_count];
     let mut target_logits = vec![0.0f32; targets.len()];
 
-    let mut tile_start = 0usize;
-    while tile_start < vocab_size {
-        if let Some(dl) = deadline {
-            if Instant::now() >= dl {
+    let threads = scratch.pool.total_threads();
+    if threads <= 1
+        || vocab_size < 64
+        || lm_u_count.saturating_mul(vocab_size) < PARALLEL_LM_HEAD_MIN_ELEMS
+    {
+        let mut target_hits = Vec::new();
+        if !sweep_lm_head_shard(
+            buf,
+            lm_head_weight,
+            lm_norm,
+            lm_u_count,
+            c,
+            0,
+            vocab_size,
+            tile_n,
+            &targets,
+            deadline,
+            None,
+            &mut scratch.worker_scratch,
+            &mut row_max,
+            &mut row_sum_exp,
+            &mut target_hits,
+        ) {
+            return None;
+        }
+        for (slot_idx, val) in target_hits {
+            target_logits[slot_idx] = val;
+        }
+    } else {
+        struct ShardOut {
+            row_max: Vec<f32>,
+            row_sum_exp: Vec<f32>,
+            target_hits: Vec<(usize, f32)>,
+            ok: bool,
+        }
+
+        let blocks = vocab_size.div_ceil(4);
+        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
+        for tid in 0..threads {
+            let b0 = (tid * blocks) / threads;
+            let b1 = ((tid + 1) * blocks) / threads;
+            let v0 = (b0 * 4).min(vocab_size);
+            let v1 = (b1 * 4).min(vocab_size);
+            if v0 < v1 {
+                ranges.push((v0, v1));
+            }
+        }
+
+        let task_count = ranges.len();
+        let shard_slots: Vec<Mutex<Option<ShardOut>>> =
+            (0..task_count).map(|_| Mutex::new(None)).collect();
+        let aborted = AtomicBool::new(false);
+
+        scratch
+            .pool
+            .execute(task_count, &mut scratch.worker_scratch, |tid, ws| {
+                let (v0, v1) = ranges[tid];
+                let mut local_max = vec![f32::NEG_INFINITY; lm_u_count];
+                let mut local_sum = vec![0.0f32; lm_u_count];
+                let mut local_hits = Vec::new();
+                let ok = sweep_lm_head_shard(
+                    buf,
+                    lm_head_weight,
+                    lm_norm,
+                    lm_u_count,
+                    c,
+                    v0,
+                    v1,
+                    tile_n,
+                    &targets,
+                    deadline,
+                    Some(&aborted),
+                    ws,
+                    &mut local_max,
+                    &mut local_sum,
+                    &mut local_hits,
+                );
+                if !ok {
+                    aborted.store(true, Ordering::Relaxed);
+                }
+                if let Ok(mut slot) = shard_slots[tid].lock() {
+                    *slot = Some(ShardOut {
+                        row_max: local_max,
+                        row_sum_exp: local_sum,
+                        target_hits: local_hits,
+                        ok,
+                    });
+                }
+            });
+
+        if aborted.load(Ordering::Relaxed) {
+            return None;
+        }
+        for slot in &shard_slots {
+            let Ok(mut guard) = slot.lock() else {
+                return None;
+            };
+            let shard = guard.take()?;
+            if !shard.ok {
                 return None;
             }
-        }
-        let tile_end = (tile_start + tile_n).min(vocab_size);
-        let tn = tile_end - tile_start;
-        match lm_head_weight {
-            QuantMatrixRef::Q8(w) => {
-                let raw = w.row_bytes(buf, tile_start, tile_end);
-                sgemm_nt_q8(
-                    lm_u_count,
-                    tn,
-                    c,
-                    lm_norm,
-                    raw,
-                    w_tile,
-                    &mut y_tile[..lm_u_count * tn],
-                );
-
-                let scales = &w.scales[tile_start..tile_end];
-                // Capture scaled target logits before `lm_head_tile_lse_row`
-                // overwrites `y_tile` in-place with shifted exponentials.
-                for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
-                    let tid = target_id as usize;
-                    if tid >= tile_start && tid < tile_end {
-                        let local = tid - tile_start;
-                        target_logits[slot_idx] = y_tile[lm_u * tn + local] * scales[local];
-                    }
-                }
-                for lm_u in 0..lm_u_count {
-                    let row = &mut y_tile[lm_u * tn..(lm_u + 1) * tn];
-                    if !lm_head_tile_lse_row(
-                        row,
-                        scales,
-                        &mut row_max[lm_u],
-                        &mut row_sum_exp[lm_u],
-                    ) {
-                        return None;
-                    }
-                }
+            for (slot_idx, val) in shard.target_hits {
+                target_logits[slot_idx] = val;
             }
-            QuantMatrixRef::Q6(w) => {
-                let raw = w.row_bytes(buf, tile_start, tile_end);
-                unpack_q6_0_to_f32(raw, &mut w_tile[..tn * c], tn, c);
-                sgemm_nt(
-                    lm_u_count,
-                    tn,
-                    c,
-                    lm_norm,
-                    &w_tile[..tn * c],
-                    &mut y_tile[..lm_u_count * tn],
-                );
-
-                // Q6_0 unpacking already applied per-block scales.
-                for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
-                    let tid = target_id as usize;
-                    if tid >= tile_start && tid < tile_end {
-                        let local = tid - tile_start;
-                        target_logits[slot_idx] = y_tile[lm_u * tn + local];
-                    }
+            for lm_u in 0..lm_u_count {
+                let m_s = shard.row_max[lm_u];
+                let s_s = shard.row_sum_exp[lm_u];
+                if !m_s.is_finite() {
+                    continue;
                 }
-                for lm_u in 0..lm_u_count {
-                    let row = &mut y_tile[lm_u * tn..(lm_u + 1) * tn];
-                    if !lm_head_tile_lse_row_unscaled(
-                        row,
-                        &mut row_max[lm_u],
-                        &mut row_sum_exp[lm_u],
-                    ) {
-                        return None;
-                    }
-                }
+                let old_max = row_max[lm_u];
+                let new_max = old_max.max(m_s);
+                let carry = if old_max.is_finite() {
+                    row_sum_exp[lm_u] * fast_exp_neg(old_max - new_max)
+                } else {
+                    0.0f32
+                };
+                row_max[lm_u] = new_max;
+                row_sum_exp[lm_u] = carry + s_s * fast_exp_neg(m_s - new_max);
             }
         }
-
-        tile_start = tile_end;
     }
 
     scratch.shrink_if_oversized();
@@ -387,6 +450,124 @@ pub(crate) fn score_sequences_with_stats(
     } else {
         None
     }
+}
+
+/// Sweeps vocabulary rows `vocab_start..vocab_end` in L2-hot tiles of `tile_n`
+/// rows, accumulating online log-sum-exp into `(row_max, row_sum_exp)` and
+/// recording target logits for any target inside `vocab_start..vocab_end`.
+#[allow(clippy::too_many_arguments)]
+fn sweep_lm_head_shard(
+    buf: &[u8],
+    lm_head_weight: &QuantMatrixRef,
+    lm_norm: &[f32],
+    lm_u_count: usize,
+    c: usize,
+    vocab_start: usize,
+    vocab_end: usize,
+    tile_n: usize,
+    targets: &[(usize, usize, u32)],
+    deadline: Option<Instant>,
+    aborted: Option<&AtomicBool>,
+    ws: &mut WorkerScratch,
+    row_max: &mut [f32],
+    row_sum_exp: &mut [f32],
+    target_hits: &mut Vec<(usize, f32)>,
+) -> bool {
+    let w_tile = &mut ws.w_tile;
+    let y_tile = &mut ws.y_tile;
+    let span = vocab_end - vocab_start;
+    let max_tn = tile_n.min(span);
+    if w_tile.len() < max_tn * c {
+        w_tile.resize(max_tn * c, 0.0);
+    }
+    if y_tile.len() < lm_u_count * max_tn {
+        y_tile.resize(lm_u_count * max_tn, 0.0);
+    }
+
+    let mut tile_start = vocab_start;
+    while tile_start < vocab_end {
+        if let Some(flag) = aborted {
+            if flag.load(Ordering::Relaxed) {
+                return false;
+            }
+        }
+        if let Some(dl) = deadline {
+            if Instant::now() >= dl {
+                return false;
+            }
+        }
+        let tile_end = (tile_start + tile_n).min(vocab_end);
+        let tn = tile_end - tile_start;
+        match lm_head_weight {
+            QuantMatrixRef::Q8(w) => {
+                let raw = w.row_bytes(buf, tile_start, tile_end);
+                sgemm_nt_q8(
+                    lm_u_count,
+                    tn,
+                    c,
+                    lm_norm,
+                    raw,
+                    w_tile,
+                    &mut y_tile[..lm_u_count * tn],
+                );
+
+                let scales = &w.scales[tile_start..tile_end];
+                // Capture scaled target logits before `lm_head_tile_lse_row`
+                // overwrites `y_tile` in-place with shifted exponentials.
+                for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
+                    let tid = target_id as usize;
+                    if tid >= tile_start && tid < tile_end {
+                        let local = tid - tile_start;
+                        target_hits.push((slot_idx, y_tile[lm_u * tn + local] * scales[local]));
+                    }
+                }
+                for lm_u in 0..lm_u_count {
+                    let row = &mut y_tile[lm_u * tn..(lm_u + 1) * tn];
+                    if !lm_head_tile_lse_row(
+                        row,
+                        scales,
+                        &mut row_max[lm_u],
+                        &mut row_sum_exp[lm_u],
+                    ) {
+                        return false;
+                    }
+                }
+            }
+            QuantMatrixRef::Q6(w) => {
+                let raw = w.row_bytes(buf, tile_start, tile_end);
+                unpack_q6_0_to_f32(raw, &mut w_tile[..tn * c], tn, c);
+                sgemm_nt(
+                    lm_u_count,
+                    tn,
+                    c,
+                    lm_norm,
+                    &w_tile[..tn * c],
+                    &mut y_tile[..lm_u_count * tn],
+                );
+
+                // Q6_0 unpacking already applied per-block scales.
+                for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
+                    let tid = target_id as usize;
+                    if tid >= tile_start && tid < tile_end {
+                        let local = tid - tile_start;
+                        target_hits.push((slot_idx, y_tile[lm_u * tn + local]));
+                    }
+                }
+                for lm_u in 0..lm_u_count {
+                    let row = &mut y_tile[lm_u * tn..(lm_u + 1) * tn];
+                    if !lm_head_tile_lse_row_unscaled(
+                        row,
+                        &mut row_max[lm_u],
+                        &mut row_sum_exp[lm_u],
+                    ) {
+                        return false;
+                    }
+                }
+            }
+        }
+        tile_start = tile_end;
+    }
+    true
 }
 
 #[inline]
@@ -455,8 +636,8 @@ fn forward_gpt2(
     let mlp_mid = &mut scratch.mlp_mid[..u_count * i_dim];
     let proj_out = &mut scratch.proj_out[..u_count * c];
     let attn_scores = &mut scratch.attn_scores[..max_active_len];
-    let w_tile = &mut scratch.w_tile;
-    let y_tile = &mut scratch.y_tile;
+    let worker_scratch = &mut scratch.worker_scratch;
+    let pool = &mut scratch.pool;
 
     // 2. Transformer layers over unique prefix-tree nodes.
     for layer in &weights.layers {
@@ -474,15 +655,17 @@ fn forward_gpt2(
             &layer.ln_1_bias,
             norm_buf,
         );
-        if !linear_quant(
+        if !linear_quant_group(
             buf,
             norm_buf,
             u_count,
-            &layer.c_attn_weight,
-            Some(&layer.c_attn_bias),
-            qkv,
-            w_tile,
-            y_tile,
+            &mut [LinearTarget {
+                weight: &layer.c_attn_weight,
+                bias: Some(&layer.c_attn_bias),
+                out: qkv,
+            }],
+            pool,
+            worker_scratch,
             deadline,
         ) {
             return false;
@@ -490,15 +673,17 @@ fn forward_gpt2(
 
         causal_attention_tree(qkv, ancestors, c, n_head, head_dim, attn_scores, attn_out);
 
-        if !linear_quant(
+        if !linear_quant_group(
             buf,
             attn_out,
             u_count,
-            &layer.c_proj_weight,
-            Some(&layer.c_proj_bias),
-            proj_out,
-            w_tile,
-            y_tile,
+            &mut [LinearTarget {
+                weight: &layer.c_proj_weight,
+                bias: Some(&layer.c_proj_bias),
+                out: proj_out,
+            }],
+            pool,
+            worker_scratch,
             deadline,
         ) {
             return false;
@@ -513,30 +698,34 @@ fn forward_gpt2(
             &layer.ln_2_bias,
             norm_buf,
         );
-        if !linear_quant(
+        if !linear_quant_group(
             buf,
             norm_buf,
             u_count,
-            &layer.c_fc_weight,
-            Some(&layer.c_fc_bias),
-            mlp_mid,
-            w_tile,
-            y_tile,
+            &mut [LinearTarget {
+                weight: &layer.c_fc_weight,
+                bias: Some(&layer.c_fc_bias),
+                out: mlp_mid,
+            }],
+            pool,
+            worker_scratch,
             deadline,
         ) {
             return false;
         }
         gelu_new_inplace(mlp_mid);
 
-        if !linear_quant(
+        if !linear_quant_group(
             buf,
             mlp_mid,
             u_count,
-            &layer.mlp_proj_weight,
-            Some(&layer.mlp_proj_bias),
-            proj_out,
-            w_tile,
-            y_tile,
+            &mut [LinearTarget {
+                weight: &layer.mlp_proj_weight,
+                bias: Some(&layer.mlp_proj_bias),
+                out: proj_out,
+            }],
+            pool,
+            worker_scratch,
             deadline,
         ) {
             return false;
@@ -620,8 +809,8 @@ fn forward_llama(
     let attn_scores = &mut scratch.attn_scores[..max_active_len];
     let rope_cos = &scratch.rope_cos[..max_active_len * half];
     let rope_sin = &scratch.rope_sin[..max_active_len * half];
-    let w_tile = &mut scratch.w_tile;
-    let y_tile = &mut scratch.y_tile;
+    let worker_scratch = &mut scratch.worker_scratch;
+    let pool = &mut scratch.pool;
 
     // 2. Llama transformer layers over unique prefix-tree nodes.
     for layer in &weights.layers {
@@ -633,41 +822,29 @@ fn forward_llama(
 
         rms_norm(x, u_count, c, &layer.input_layernorm_weight, eps, norm_buf);
 
-        if !linear_quant(
+        if !linear_quant_group(
             buf,
             norm_buf,
             u_count,
-            &layer.q_proj,
-            None,
-            q,
-            w_tile,
-            y_tile,
-            deadline,
-        ) {
-            return false;
-        }
-        if !linear_quant(
-            buf,
-            norm_buf,
-            u_count,
-            &layer.k_proj,
-            None,
-            k,
-            w_tile,
-            y_tile,
-            deadline,
-        ) {
-            return false;
-        }
-        if !linear_quant(
-            buf,
-            norm_buf,
-            u_count,
-            &layer.v_proj,
-            None,
-            v,
-            w_tile,
-            y_tile,
+            &mut [
+                LinearTarget {
+                    weight: &layer.q_proj,
+                    bias: None,
+                    out: q,
+                },
+                LinearTarget {
+                    weight: &layer.k_proj,
+                    bias: None,
+                    out: k,
+                },
+                LinearTarget {
+                    weight: &layer.v_proj,
+                    bias: None,
+                    out: v,
+                },
+            ],
+            pool,
+            worker_scratch,
             deadline,
         ) {
             return false;
@@ -688,15 +865,17 @@ fn forward_llama(
             attn_out,
         );
 
-        if !linear_quant(
+        if !linear_quant_group(
             buf,
             attn_out,
             u_count,
-            &layer.o_proj,
-            None,
-            proj_out,
-            w_tile,
-            y_tile,
+            &mut [LinearTarget {
+                weight: &layer.o_proj,
+                bias: None,
+                out: proj_out,
+            }],
+            pool,
+            worker_scratch,
             deadline,
         ) {
             return false;
@@ -711,43 +890,41 @@ fn forward_llama(
             eps,
             norm_buf,
         );
-        if !linear_quant(
+        if !linear_quant_group(
             buf,
             norm_buf,
             u_count,
-            &layer.gate_proj,
-            None,
-            mlp_mid,
-            w_tile,
-            y_tile,
-            deadline,
-        ) {
-            return false;
-        }
-        if !linear_quant(
-            buf,
-            norm_buf,
-            u_count,
-            &layer.up_proj,
-            None,
-            mlp_up,
-            w_tile,
-            y_tile,
+            &mut [
+                LinearTarget {
+                    weight: &layer.gate_proj,
+                    bias: None,
+                    out: mlp_mid,
+                },
+                LinearTarget {
+                    weight: &layer.up_proj,
+                    bias: None,
+                    out: mlp_up,
+                },
+            ],
+            pool,
+            worker_scratch,
             deadline,
         ) {
             return false;
         }
         swiglu_inplace(mlp_mid, mlp_up);
 
-        if !linear_quant(
+        if !linear_quant_group(
             buf,
             mlp_mid,
             u_count,
-            &layer.down_proj,
-            None,
-            proj_out,
-            w_tile,
-            y_tile,
+            &mut [LinearTarget {
+                weight: &layer.down_proj,
+                bias: None,
+                out: proj_out,
+            }],
+            pool,
+            worker_scratch,
             deadline,
         ) {
             return false;
@@ -1162,6 +1339,105 @@ mod tests {
                 (got - exp).abs() < 1e-5,
                 "swiglu mismatch: got={got} exp={exp}"
             );
+        }
+    }
+
+    #[test]
+    fn parallel_lm_head_and_forward_match_single_threaded_scores() {
+        use crate::format::{
+            encode_sohlm_v2, parse_file, LlamaLayerSpec, LlamaModelSpec, FLAG_UNTIED_LM_HEAD,
+            PIECE_TYPE_CONTROL, PIECE_TYPE_NORMAL, PIECE_TYPE_UNKNOWN, QUANT_Q8_0,
+        };
+
+        // Construct a synthetic Q8_0 Llama model with vocab=4096 so
+        // `lm_u_count * vocab_size >= PARALLEL_LM_HEAD_MIN_ELEMS` (65_536) and
+        // `linear_quant_group` exercises the 4-thread pool on both macOS and Linux.
+        let vocab = 4096usize;
+        let c = 64usize;
+        let i_dim = 128usize;
+        let mut pieces: Vec<(String, u8, f32)> = Vec::with_capacity(vocab);
+        pieces.push(("<unk>".to_owned(), PIECE_TYPE_UNKNOWN, 0.0));
+        pieces.push(("<s>".to_owned(), PIECE_TYPE_CONTROL, 0.0));
+        for idx in 2..vocab {
+            pieces.push((format!("t{idx}"), PIECE_TYPE_NORMAL, -(idx as f32) * 0.001));
+        }
+
+        let make_mat = |rows: usize, cols: usize, seed: usize| -> Vec<f32> {
+            (0..rows * cols)
+                .map(|j| (((j * (seed * 13 + 7) + seed) % 31) as f32 - 15.0) * 0.015)
+                .collect()
+        };
+        let layer = LlamaLayerSpec {
+            input_layernorm_weight: vec![1.0; c],
+            q_proj: make_mat(c, c, 1),
+            k_proj: make_mat(c, c, 2),
+            v_proj: make_mat(c, c, 3),
+            o_proj: make_mat(c, c, 4),
+            post_attention_layernorm_weight: vec![1.0; c],
+            gate_proj: make_mat(i_dim, c, 5),
+            up_proj: make_mat(i_dim, c, 6),
+            down_proj: make_mat(c, i_dim, 7),
+        };
+        let spec = LlamaModelSpec {
+            label: "par-test-llama",
+            vocab_size: vocab as u32,
+            n_positions: 64,
+            n_embd: c as u32,
+            n_layer: 1,
+            n_head: 4,
+            n_kv_head: 4,
+            n_inner: i_dim as u32,
+            quant_kind: QUANT_Q8_0,
+            flags: FLAG_UNTIED_LM_HEAD,
+            bos_id: 1,
+            unk_id: 0,
+            rope_theta: 10_000.0,
+            rms_norm_eps: 1e-5,
+            score_scale: 1.15,
+            pieces,
+            charsmap: Vec::new(),
+            embed_tokens: make_mat(vocab, c, 8),
+            layers: vec![layer],
+            norm_weight: vec![1.0; c],
+            lm_head: Some(make_mat(vocab, c, 9)),
+        };
+        let bytes = encode_sohlm_v2(&spec).unwrap();
+        let parsed = parse_file(&bytes).unwrap();
+
+        // 4 distinct sequences -> >= 20 unique scored nodes (`20 * 4096 = 81_920 >= 65_536`).
+        let sequences: Vec<Vec<u32>> = vec![
+            vec![1, 10, 20, 30, 40, 50, 60, 70],
+            vec![1, 10, 21, 31, 41, 51, 61, 71],
+            vec![1, 10, 22, 32, 42, 52, 62, 72],
+            vec![1, 10, 23, 33, 43, 53, 63, 73],
+        ];
+
+        let mut single = ScratchBuffers::with_threads(1);
+        let mut parallel = ScratchBuffers::with_threads(4);
+        let s1 = score_sequences(
+            &bytes,
+            &parsed.header,
+            &parsed.weights,
+            &sequences,
+            0,
+            None,
+            &mut single,
+        )
+        .expect("single-threaded score");
+        let s4 = score_sequences(
+            &bytes,
+            &parsed.header,
+            &parsed.weights,
+            &sequences,
+            0,
+            None,
+            &mut parallel,
+        )
+        .expect("parallel score");
+
+        assert_eq!(s1.len(), s4.len());
+        for (idx, (&a, &b)) in s1.iter().zip(s4.iter()).enumerate() {
+            assert!((a - b).abs() < 1e-4, "seq {idx}: single={a} parallel={b}");
         }
     }
 }

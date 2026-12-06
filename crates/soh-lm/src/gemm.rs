@@ -15,13 +15,21 @@
 //! - On all other non-macOS targets (e.g. Linux `aarch64` without `cblas`),
 //!   runs pure-Rust fallbacks without external dependencies.
 //!
-//! This module is the only place in `soh-lm` that contains `unsafe` code
-//! (strictly bounds-checked `Accelerate` / `openblas` calls and runtime-checked
-//! `x86_64` AVX2+FMA kernels).
+//! This module and [`crate::pool`] are the only places in `soh-lm` that contain
+//! `unsafe` code (strictly bounds-checked `Accelerate` / `openblas` calls,
+//! runtime-checked `x86_64` AVX2+FMA kernels, disjoint output column stripes,
+//! and the stack-scoped worker-pool trampoline).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use crate::format::{f16_to_f32, QuantMatrixRef, Q6_BLOCK_BYTES, Q6_BLOCK_ELEMS};
+use crate::pool::{LmPool, WorkerScratch};
+
+/// Minimum FMA operations (`m * total_n * k`) required before dispatching a
+/// `linear_quant_group` across worker threads (avoids wake overhead on tiny
+/// matrices while parallelizing every real Transformer projection).
+const PARALLEL_LINEAR_MIN_OPS: usize = 512 * 1024;
 
 /// Target `f32` elements per layer linear-projection tile (`768K * 4 = 3 MiB`).
 /// Sized so every GPT-2 (`1536 × 512`, `1024 × 512`) and Llama (`1536 × 512`,
@@ -1100,7 +1108,9 @@ mod avx2 {
     /// # Safety
     /// Caller must ensure `avx2` + `fma` are enabled, `j + 4 <= n`, `k > 0`,
     /// `a_ptr` points to at least `m * k` valid `f32`s, each `b*_ptr` points to
-    /// at least `k` valid `f32`s, and `c.len() >= m * n`.
+    /// at least `k` valid `f32`s, and `c_ptr` points to a writable matrix of at
+    /// least `m * n` `f32`s whose columns `j..j+4` are exclusively owned by this
+    /// call for every row `0..m`.
     #[cfg(not(feature = "cblas"))]
     #[target_feature(enable = "avx2,fma")]
     #[inline]
@@ -1115,7 +1125,7 @@ mod avx2 {
         b1_ptr: *const f32,
         b2_ptr: *const f32,
         b3_ptr: *const f32,
-        c: &mut [f32],
+        c_ptr: *mut f32,
     ) {
         let k8 = k & !7;
         let mut i = 0usize;
@@ -1209,21 +1219,25 @@ mod avx2 {
                 }
                 s
             };
-            let row0 = i * n + j;
-            c[row0] = sums[0];
-            c[row0 + 1] = sums[1];
-            c[row0 + 2] = sums[2];
-            c[row0 + 3] = sums[3];
-            let row1 = (i + 1) * n + j;
-            c[row1] = sums[4];
-            c[row1 + 1] = sums[5];
-            c[row1 + 2] = sums[6];
-            c[row1 + 3] = sums[7];
-            let row2 = (i + 2) * n + j;
-            c[row2] = sums[8];
-            c[row2 + 1] = sums[9];
-            c[row2 + 2] = sums[10];
-            c[row2 + 3] = sums[11];
+            // SAFETY: Caller guarantees `i + 2 < m`, `j + 3 < n`, and exclusive
+            // write access to columns `j..j+4` of rows `i..i+3` in `c_ptr`.
+            unsafe {
+                let row0 = c_ptr.add(i * n + j);
+                *row0 = sums[0];
+                *row0.add(1) = sums[1];
+                *row0.add(2) = sums[2];
+                *row0.add(3) = sums[3];
+                let row1 = c_ptr.add((i + 1) * n + j);
+                *row1 = sums[4];
+                *row1.add(1) = sums[5];
+                *row1.add(2) = sums[6];
+                *row1.add(3) = sums[7];
+                let row2 = c_ptr.add((i + 2) * n + j);
+                *row2 = sums[8];
+                *row2.add(1) = sums[9];
+                *row2.add(2) = sums[10];
+                *row2.add(3) = sums[11];
+            }
             i += 3;
         }
 
@@ -1296,16 +1310,20 @@ mod avx2 {
                 }
                 s
             };
-            let row0 = i * n + j;
-            c[row0] = sums[0];
-            c[row0 + 1] = sums[1];
-            c[row0 + 2] = sums[2];
-            c[row0 + 3] = sums[3];
-            let row1 = (i + 1) * n + j;
-            c[row1] = sums[4];
-            c[row1 + 1] = sums[5];
-            c[row1 + 2] = sums[6];
-            c[row1 + 3] = sums[7];
+            // SAFETY: Caller guarantees `i + 1 < m`, `j + 3 < n`, and exclusive
+            // write access to columns `j..j+4` of rows `i..i+2` in `c_ptr`.
+            unsafe {
+                let row0 = c_ptr.add(i * n + j);
+                *row0 = sums[0];
+                *row0.add(1) = sums[1];
+                *row0.add(2) = sums[2];
+                *row0.add(3) = sums[3];
+                let row1 = c_ptr.add((i + 1) * n + j);
+                *row1 = sums[4];
+                *row1.add(1) = sums[5];
+                *row1.add(2) = sums[6];
+                *row1.add(3) = sums[7];
+            }
             i += 2;
         }
 
@@ -1340,11 +1358,15 @@ mod avx2 {
                 }
                 s
             };
-            let row0 = i * n + j;
-            c[row0] = sums[0];
-            c[row0 + 1] = sums[1];
-            c[row0 + 2] = sums[2];
-            c[row0 + 3] = sums[3];
+            // SAFETY: Caller guarantees `i < m`, `j + 3 < n`, and exclusive
+            // write access to columns `j..j+4` of row `i` in `c_ptr`.
+            unsafe {
+                let row0 = c_ptr.add(i * n + j);
+                *row0 = sums[0];
+                *row0.add(1) = sums[1];
+                *row0.add(2) = sums[2];
+                *row0.add(3) = sums[3];
+            }
         }
     }
 
@@ -1353,7 +1375,8 @@ mod avx2 {
     /// # Safety
     /// Caller must ensure `avx2` + `fma` are enabled, `j < n`, `k > 0`, `a_ptr`
     /// points to at least `m * k` valid `f32`s, `bj_ptr` points to at least `k`
-    /// valid `f32`s, and `c.len() >= m * n`.
+    /// valid `f32`s, and `c_ptr` points to a writable matrix of at least `m * n`
+    /// `f32`s whose column `j` is exclusively owned by this call for every row `0..m`.
     #[cfg(not(feature = "cblas"))]
     #[target_feature(enable = "avx2,fma")]
     #[inline]
@@ -1364,12 +1387,13 @@ mod avx2 {
         k: usize,
         a_ptr: *const f32,
         bj_ptr: *const f32,
-        c: &mut [f32],
+        c_ptr: *mut f32,
     ) {
         let k8 = k & !7;
         for i in 0..m {
-            // SAFETY: `i < m`, `j < n`, and `k8 <= k` per contract.
-            let sum = unsafe {
+            // SAFETY: `i < m`, `j < n`, `k8 <= k`, and column `j` of row `i`
+            // is exclusively writable per contract.
+            unsafe {
                 let ai_ptr = a_ptr.add(i * k);
                 let mut acc = _mm256_setzero_ps();
                 let mut p = 0usize;
@@ -1384,9 +1408,8 @@ mod avx2 {
                     s = (*ai_ptr.add(p)).mul_add(*bj_ptr.add(p), s);
                     p += 1;
                 }
-                s
-            };
-            c[i * n + j] = sum;
+                *c_ptr.add(i * n + j) = s;
+            }
         }
     }
 
@@ -1414,6 +1437,7 @@ mod avx2 {
 
         let a_ptr = a.as_ptr();
         let b_ptr = b.as_ptr();
+        let c_ptr = c.as_mut_ptr();
         let mut j = 0usize;
         while j + 4 <= n {
             // SAFETY: `j + 3 < n`, `a.len() >= m * k`, `b.len() >= n * k`,
@@ -1429,7 +1453,7 @@ mod avx2 {
                     b_ptr.add((j + 1) * k),
                     b_ptr.add((j + 2) * k),
                     b_ptr.add((j + 3) * k),
-                    c,
+                    c_ptr,
                 );
             }
             j += 4;
@@ -1438,9 +1462,104 @@ mod avx2 {
             // SAFETY: `j < n`, `a.len() >= m * k`, `b.len() >= n * k`,
             // and `c.len() >= m * n`.
             unsafe {
-                sgemm_1row_avx2(m, n, j, k, a_ptr, b_ptr.add(j * k), c);
+                sgemm_1row_avx2(m, n, j, k, a_ptr, b_ptr.add(j * k), c_ptr);
             }
             j += 1;
+        }
+    }
+
+    /// L1d-resident Q8_0 fused unpack + `3×4` register-blocked AVX2+FMA GEMM
+    /// writing columns `col_start..col_end` into row-major `C[m, ldc]`.
+    ///
+    /// # Safety
+    /// Caller must ensure `avx2` + `fma` are active, `col_start <= col_end <= ldc`,
+    /// `a.len() >= m * k`, `b_raw.len() == (col_end - col_start) * k`,
+    /// `w_tile.len() >= (col_end - col_start).min(4) * k`, and `c_ptr` points to
+    /// a writable matrix of at least `m * ldc` `f32`s whose columns
+    /// `col_start..col_end` are exclusively owned by this call across rows `0..m`.
+    #[cfg(not(feature = "cblas"))]
+    #[target_feature(enable = "avx2,fma")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn sgemm_nt_q8_cols_avx2(
+        m: usize,
+        col_start: usize,
+        col_end: usize,
+        ldc: usize,
+        k: usize,
+        a: &[f32],
+        b_raw: &[u8],
+        w_tile: &mut [f32],
+        c_ptr: *mut f32,
+    ) {
+        let cols = col_end - col_start;
+        if m == 0 || cols == 0 {
+            return;
+        }
+        assert!(col_end <= ldc, "sgemm_nt_q8_cols_avx2: col_end > ldc");
+        assert!(a.len() >= m * k, "sgemm_nt_q8_cols_avx2: A too small");
+        assert_eq!(
+            b_raw.len(),
+            cols * k,
+            "sgemm_nt_q8_cols_avx2: B_q8 size mismatch"
+        );
+        assert!(
+            w_tile.len() >= cols.min(4) * k,
+            "sgemm_nt_q8_cols_avx2: w_tile too small"
+        );
+        if k == 0 {
+            for i in 0..m {
+                // SAFETY: Columns `col_start..col_end` of row `i` are exclusively owned.
+                unsafe {
+                    std::ptr::write_bytes(c_ptr.add(i * ldc + col_start), 0, cols);
+                }
+            }
+            return;
+        }
+
+        let a_ptr = a.as_ptr();
+        let mut local_j = 0usize;
+        while local_j + 4 <= cols {
+            let chunk_elems = 4 * k;
+            let raw_slice = &b_raw[local_j * k..local_j * k + chunk_elems];
+            let dst_slice = &mut w_tile[..chunk_elems];
+            // SAFETY: `avx2` + `fma` are active; `raw_slice` and `dst_slice`
+            // both have exact length `4 * k`, and `col_start + local_j + 4 <= col_end <= ldc`.
+            unsafe {
+                unpack_i8_to_f32_avx2(raw_slice, dst_slice);
+                let b_ptr = dst_slice.as_ptr();
+                sgemm_4rows_avx2(
+                    m,
+                    ldc,
+                    col_start + local_j,
+                    k,
+                    a_ptr,
+                    b_ptr,
+                    b_ptr.add(k),
+                    b_ptr.add(2 * k),
+                    b_ptr.add(3 * k),
+                    c_ptr,
+                );
+            }
+            local_j += 4;
+        }
+        while local_j < cols {
+            let raw_slice = &b_raw[local_j * k..(local_j + 1) * k];
+            let dst_slice = &mut w_tile[..k];
+            // SAFETY: `avx2` + `fma` are active; `raw_slice` and `dst_slice`
+            // both have exact length `k`, and `col_start + local_j < col_end <= ldc`.
+            unsafe {
+                unpack_i8_to_f32_avx2(raw_slice, dst_slice);
+                sgemm_1row_avx2(
+                    m,
+                    ldc,
+                    col_start + local_j,
+                    k,
+                    a_ptr,
+                    dst_slice.as_ptr(),
+                    c_ptr,
+                );
+            }
+            local_j += 1;
         }
     }
 
@@ -1460,57 +1579,11 @@ mod avx2 {
         w_tile: &mut [f32],
         c: &mut [f32],
     ) {
-        if m == 0 || n == 0 {
-            return;
-        }
-        assert!(a.len() >= m * k, "sgemm_nt_q8_avx2: A too small");
-        assert_eq!(b_raw.len(), n * k, "sgemm_nt_q8_avx2: B_q8 size mismatch");
-        assert!(
-            w_tile.len() >= n.min(4) * k,
-            "sgemm_nt_q8_avx2: w_tile too small"
-        );
         assert!(c.len() >= m * n, "sgemm_nt_q8_avx2: C too small");
-        if k == 0 {
-            c[..m * n].fill(0.0);
-            return;
-        }
-
-        let a_ptr = a.as_ptr();
-        let mut j = 0usize;
-        while j + 4 <= n {
-            let chunk_elems = 4 * k;
-            let raw_slice = &b_raw[j * k..j * k + chunk_elems];
-            let dst_slice = &mut w_tile[..chunk_elems];
-            // SAFETY: `avx2` + `fma` are active; `raw_slice` and `dst_slice`
-            // both have exact length `4 * k`, and `j + 4 <= n`.
-            unsafe {
-                unpack_i8_to_f32_avx2(raw_slice, dst_slice);
-                let b_ptr = dst_slice.as_ptr();
-                sgemm_4rows_avx2(
-                    m,
-                    n,
-                    j,
-                    k,
-                    a_ptr,
-                    b_ptr,
-                    b_ptr.add(k),
-                    b_ptr.add(2 * k),
-                    b_ptr.add(3 * k),
-                    c,
-                );
-            }
-            j += 4;
-        }
-        while j < n {
-            let raw_slice = &b_raw[j * k..(j + 1) * k];
-            let dst_slice = &mut w_tile[..k];
-            // SAFETY: `avx2` + `fma` are active; `raw_slice` and `dst_slice`
-            // both have exact length `k`, and `j < n`.
-            unsafe {
-                unpack_i8_to_f32_avx2(raw_slice, dst_slice);
-                sgemm_1row_avx2(m, n, j, k, a_ptr, dst_slice.as_ptr(), c);
-            }
-            j += 1;
+        // SAFETY: `c` is exclusively borrowed with length `>= m * n`, covering
+        // all columns `0..n` across rows `0..m`.
+        unsafe {
+            sgemm_nt_q8_cols_avx2(m, 0, n, n, k, a, b_raw, w_tile, c.as_mut_ptr());
         }
     }
 
@@ -1912,6 +1985,281 @@ pub(crate) fn linear_quant(
     true
 }
 
+/// Raw writable matrix base pointer passed to scoped worker threads operating
+/// on strictly disjoint column ranges `[col_start..col_end)` of each row.
+#[derive(Clone, Copy)]
+struct SyncMutPtr(*mut f32);
+
+// SAFETY: Only sent across `LmPool::execute` where each worker exclusively
+// accesses strictly non-overlapping column ranges `col_start..col_end` of rows
+// `0..m` and `JoinGuard` waits for all workers before `&mut [f32]` is re-used.
+unsafe impl Send for SyncMutPtr {}
+unsafe impl Sync for SyncMutPtr {}
+
+/// One `(weight, bias, out)` target in a fused [`linear_quant_group`] dispatch
+/// sharing the same input activation matrix `x[m, k]`.
+pub(crate) struct LinearTarget<'a> {
+    pub weight: &'a QuantMatrixRef,
+    pub bias: Option<&'a [f32]>,
+    pub out: &'a mut [f32],
+}
+
+/// Writes columns `col_start..col_end` of `C[m, ldc] = A[m, k] @ (i8_to_f32(B_q8))^T`
+/// directly into `c_ptr` and applies per-column `scales` (+ optional `bias`) in-place.
+///
+/// # Safety
+/// Caller must ensure `col_start <= col_end <= ldc`, `a.len() >= m * k`,
+/// `b_raw.len() == (col_end - col_start) * k`, `scales.len() == col_end - col_start`,
+/// `bias` (if `Some`) has length `col_end - col_start`, and `c_ptr` points to a
+/// writable matrix of at least `m * ldc` `f32`s whose columns `col_start..col_end`
+/// are exclusively owned by this call across all rows `0..m`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn linear_q8_cols_inplace(
+    m: usize,
+    col_start: usize,
+    col_end: usize,
+    ldc: usize,
+    k: usize,
+    a: &[f32],
+    b_raw: &[u8],
+    scales: &[f32],
+    bias: Option<&[f32]>,
+    w_tile: &mut Vec<f32>,
+    c_ptr: *mut f32,
+) {
+    let cols = col_end - col_start;
+    if m == 0 || cols == 0 {
+        return;
+    }
+
+    #[allow(unused_mut)]
+    let mut ran_avx2 = false;
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(feature = "cblas"),
+        target_arch = "x86_64"
+    ))]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            let need = cols.min(4) * k;
+            if w_tile.len() < need {
+                w_tile.resize(need, 0.0);
+            }
+            // SAFETY: Runtime check verified `avx2` + `fma`; `w_tile` holds at
+            // least `cols.min(4) * k` floats, and caller guarantees exclusive
+            // ownership of columns `col_start..col_end`.
+            unsafe {
+                avx2::sgemm_nt_q8_cols_avx2(m, col_start, col_end, ldc, k, a, b_raw, w_tile, c_ptr);
+            }
+            ran_avx2 = true;
+        }
+    }
+
+    if !ran_avx2 {
+        // Pure-Rust fallback (used on Linux `aarch64` without `cblas` and in
+        // macOS unit tests exercising the parallel worker pool).
+        if w_tile.len() < k {
+            w_tile.resize(k, 0.0);
+        }
+        for local_j in 0..cols {
+            let raw_row = &b_raw[local_j * k..(local_j + 1) * k];
+            for (dst, &byte) in w_tile[..k].iter_mut().zip(raw_row.iter()) {
+                *dst = f32::from(byte as i8);
+            }
+            let b_row = &w_tile[..k];
+            let col = col_start + local_j;
+            for i in 0..m {
+                let a_row = &a[i * k..(i + 1) * k];
+                let mut sum0 = 0.0f32;
+                let mut sum1 = 0.0f32;
+                let mut sum2 = 0.0f32;
+                let mut sum3 = 0.0f32;
+                let chunks = k / 4;
+                for ch in 0..chunks {
+                    let p = ch * 4;
+                    sum0 += a_row[p] * b_row[p];
+                    sum1 += a_row[p + 1] * b_row[p + 1];
+                    sum2 += a_row[p + 2] * b_row[p + 2];
+                    sum3 += a_row[p + 3] * b_row[p + 3];
+                }
+                let mut sum = (sum0 + sum1) + (sum2 + sum3);
+                for p in (chunks * 4)..k {
+                    sum += a_row[p] * b_row[p];
+                }
+                // SAFETY: Caller guarantees exclusive ownership of column `col`.
+                unsafe {
+                    *c_ptr.add(i * ldc + col) = sum;
+                }
+            }
+        }
+    }
+
+    // Apply per-column Q8 scale (+ optional bias) in-place on our strictly
+    // disjoint sub-row slice while hot in L1/L2 cache.
+    for i in 0..m {
+        // SAFETY: Columns `col_start..col_end` of row `i` are exclusively owned
+        // by this worker and valid for `cols` contiguous `f32` elements.
+        let dst = unsafe { std::slice::from_raw_parts_mut(c_ptr.add(i * ldc + col_start), cols) };
+        if let Some(b) = bias {
+            vma_inplace_f32(dst, scales, b);
+        } else {
+            vmul_inplace_f32(dst, scales);
+        }
+    }
+}
+
+/// Evaluates one or more linear projections sharing the same input `x[m, k]`
+/// (for example `[q_proj, k_proj, v_proj]` or `[gate_proj, up_proj]`).
+///
+/// When `pool` has multiple threads and every target is `Q8_0` with sufficient
+/// work (`>= PARALLEL_LINEAR_MIN_OPS`), partitions the combined output columns
+/// into 16-column (64-byte cache-line) aligned stripes across all workers in a
+/// single pool dispatch with zero `y_tile` copies. Otherwise runs [`linear_quant`]
+/// sequentially on the caller thread.
+pub(crate) fn linear_quant_group(
+    buf: &[u8],
+    x: &[f32],
+    m: usize,
+    targets: &mut [LinearTarget<'_>],
+    pool: &mut LmPool,
+    caller_scratch: &mut WorkerScratch,
+    deadline: Option<Instant>,
+) -> bool {
+    if targets.is_empty() || m == 0 {
+        return true;
+    }
+
+    let threads = pool.total_threads();
+    let k = targets[0].weight.cols();
+    let mut total_n = 0usize;
+    let mut all_q8_same_k = true;
+    for t in targets.iter() {
+        let n = t.weight.rows();
+        assert!(x.len() >= m * t.weight.cols());
+        assert!(t.out.len() >= m * n);
+        if let Some(b) = t.bias {
+            assert_eq!(b.len(), n);
+        }
+        total_n = total_n.saturating_add(n);
+        if !matches!(t.weight, QuantMatrixRef::Q8(_)) || t.weight.cols() != k {
+            all_q8_same_k = false;
+        }
+    }
+
+    let total_ops = m.saturating_mul(total_n).saturating_mul(k);
+    if threads <= 1 || !all_q8_same_k || total_n < 64 || total_ops < PARALLEL_LINEAR_MIN_OPS {
+        for t in targets.iter_mut() {
+            if !linear_quant(
+                buf,
+                x,
+                m,
+                t.weight,
+                t.bias,
+                t.out,
+                &mut caller_scratch.w_tile,
+                &mut caller_scratch.y_tile,
+                deadline,
+            ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if let Some(dl) = deadline {
+        if Instant::now() >= dl {
+            return false;
+        }
+    }
+
+    // Extract immutable weight metadata and disjoint writable base pointers once
+    // before dispatching to workers.
+    struct TargetDesc<'a> {
+        q8: &'a crate::format::Q8MatrixRef,
+        bias: Option<&'a [f32]>,
+        out_ptr: SyncMutPtr,
+        n: usize,
+        offset: usize,
+    }
+    let mut descs: Vec<TargetDesc<'_>> = Vec::with_capacity(targets.len());
+    let mut running_offset = 0usize;
+    for t in targets.iter_mut() {
+        let QuantMatrixRef::Q8(q8) = t.weight else {
+            unreachable!("checked all_q8_same_k");
+        };
+        let n = q8.rows;
+        descs.push(TargetDesc {
+            q8,
+            bias: t.bias,
+            out_ptr: SyncMutPtr(t.out.as_mut_ptr()),
+            n,
+            offset: running_offset,
+        });
+        running_offset += n;
+    }
+
+    // Partition `0..total_n` into up to `threads` contiguous ranges aligned to
+    // 16 columns (64 bytes = 1 cache line) so sibling workers never share a
+    // cache line on any row of any output matrix.
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
+    let blocks = total_n.div_ceil(16);
+    for tid in 0..threads {
+        let b0 = (tid * blocks) / threads;
+        let b1 = ((tid + 1) * blocks) / threads;
+        let g0 = (b0 * 16).min(total_n);
+        let g1 = (b1 * 16).min(total_n);
+        if g0 < g1 {
+            ranges.push((g0, g1));
+        }
+    }
+
+    let timed_out = AtomicBool::new(false);
+    let task_count = ranges.len();
+    pool.execute(task_count, caller_scratch, |tid, scratch| {
+        if let Some(dl) = deadline {
+            if timed_out.load(Ordering::Relaxed) || Instant::now() >= dl {
+                timed_out.store(true, Ordering::Relaxed);
+                return;
+            }
+        }
+        let (g0, g1) = ranges[tid];
+        for desc in &descs {
+            let t_start = desc.offset;
+            let t_end = desc.offset + desc.n;
+            let ov_start = g0.max(t_start);
+            let ov_end = g1.min(t_end);
+            if ov_start >= ov_end {
+                continue;
+            }
+            let col_start = ov_start - t_start;
+            let col_end = ov_end - t_start;
+            let raw = desc.q8.row_bytes(buf, col_start, col_end);
+            let scales = &desc.q8.scales[col_start..col_end];
+            let bias_slice = desc.bias.map(|b| &b[col_start..col_end]);
+            // SAFETY: `ranges` partitions `0..total_n` into strictly disjoint
+            // intervals, so `(desc, col_start..col_end)` is exclusively owned
+            // by worker `tid`, and `desc.out_ptr` is valid for `m * desc.n`.
+            unsafe {
+                linear_q8_cols_inplace(
+                    m,
+                    col_start,
+                    col_end,
+                    desc.n,
+                    k,
+                    x,
+                    raw,
+                    scales,
+                    bias_slice,
+                    &mut scratch.w_tile,
+                    desc.out_ptr.0,
+                );
+            }
+        }
+    });
+
+    !timed_out.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2248,6 +2596,113 @@ mod tests {
                     (got - want).abs() < 1e-5,
                     "vma len={len} i={i}: {got} vs {want}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn linear_quant_group_parallel_matches_single_threaded_reference() {
+        use crate::format::Q8MatrixRef;
+
+        // Combined ops = 19 * (144 + 176 + 195) * 96 = 939_360 >= PARALLEL_LINEAR_MIN_OPS,
+        // exercising multi-target 16-column-aligned parallel dispatch including
+        // non-multiple-of-16 tail columns (`195`).
+        let m = 19usize;
+        let k = 96usize;
+        let ns = [144usize, 176usize, 195usize];
+
+        let x: Vec<f32> = (0..m * k)
+            .map(|i| (((i * 17 + 5) % 29) as f32 - 14.0) * 0.08)
+            .collect();
+
+        let mut buf: Vec<u8> = Vec::new();
+        let mut weights: Vec<QuantMatrixRef> = Vec::new();
+        let mut biases: Vec<Vec<f32>> = Vec::new();
+        for (t_idx, &n) in ns.iter().enumerate() {
+            let offset = buf.len();
+            for idx in 0..n * k {
+                let v = ((((idx * (31 + t_idx * 7) + 11) % 251) as i32) - 125) as i8;
+                buf.push(v as u8);
+            }
+            let scales: Vec<f32> = (0..n)
+                .map(|r| 0.01 + ((r + t_idx * 13) % 19) as f32 * 0.004)
+                .collect();
+            let bias: Vec<f32> = (0..n)
+                .map(|r| ((r % 11) as f32 - 5.0) * 0.03 * (t_idx + 1) as f32)
+                .collect();
+            weights.push(QuantMatrixRef::Q8(Q8MatrixRef {
+                rows: n,
+                cols: k,
+                data_offset: offset,
+                scales,
+            }));
+            biases.push(bias);
+        }
+
+        for with_bias in [false, true] {
+            let mut out_par: Vec<Vec<f32>> = ns.iter().map(|&n| vec![0.0; m * n]).collect();
+            let mut out_ref: Vec<Vec<f32>> = ns.iter().map(|&n| vec![0.0; m * n]).collect();
+
+            {
+                let mut pool = LmPool::new(4);
+                let mut ws = WorkerScratch::default();
+                let (o0, rest) = out_par.split_at_mut(1);
+                let (o1, o2) = rest.split_at_mut(1);
+                let mut targets = [
+                    LinearTarget {
+                        weight: &weights[0],
+                        bias: with_bias.then_some(biases[0].as_slice()),
+                        out: &mut o0[0],
+                    },
+                    LinearTarget {
+                        weight: &weights[1],
+                        bias: with_bias.then_some(biases[1].as_slice()),
+                        out: &mut o1[0],
+                    },
+                    LinearTarget {
+                        weight: &weights[2],
+                        bias: with_bias.then_some(biases[2].as_slice()),
+                        out: &mut o2[0],
+                    },
+                ];
+                assert!(linear_quant_group(
+                    &buf,
+                    &x,
+                    m,
+                    &mut targets,
+                    &mut pool,
+                    &mut ws,
+                    None
+                ));
+            }
+
+            {
+                let mut w_tile = Vec::new();
+                let mut y_tile = Vec::new();
+                for t_idx in 0..ns.len() {
+                    assert!(linear_quant(
+                        &buf,
+                        &x,
+                        m,
+                        &weights[t_idx],
+                        with_bias.then_some(biases[t_idx].as_slice()),
+                        &mut out_ref[t_idx],
+                        &mut w_tile,
+                        &mut y_tile,
+                        None
+                    ));
+                }
+            }
+
+            for t_idx in 0..ns.len() {
+                for (i, (&got, &want)) in
+                    out_par[t_idx].iter().zip(out_ref[t_idx].iter()).enumerate()
+                {
+                    assert!(
+                        (got - want).abs() < 1e-4,
+                        "with_bias={with_bias} target={t_idx} idx={i}: par={got} ref={want}"
+                    );
+                }
             }
         }
     }

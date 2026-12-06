@@ -16,7 +16,7 @@
 
 ## Soh の特長
 
-1. **毎打鍵 `< 1 ms` ＋ 人間工学に基づく高速変換（80 ms コア予算）**: ローマ字→かな入力中は LM を一切呼ばず `< 1 ms` で追従。離散的な `Space` 変換は人間工学（HCI）の「即時応答」限界である **100 ms key-to-glass**（Miller 1968 / Card ら 1983 / Nielsen 1993 / Deber ら 2015）の内側に収まる **80 ms コア予算** で動作し、Apple Silicon で **約 11–21 ms**、Linux ゼロ依存 AVX2+FMA でも **アイドル時 25 ms（高負荷時 35 ms）** で完了します（超過時は即座に `< 1 ms` 辞書へフォールバック）。
+1. **毎打鍵 `< 1 ms` ＋ 人間工学に基づく高速変換（80 ms コア予算）**: ローマ字→かな入力中は LM を一切呼ばず `< 1 ms` で追従。離散的な `Space` 変換は人間工学（HCI）の「即時応答」限界である **100 ms key-to-glass**（Miller 1968 / Card ら 1983 / Nielsen 1993 / Deber ら 2015）の内側に収まる **80 ms コア予算** で動作し、Apple Silicon で **約 11–21 ms**、Linux ゼロ依存マルチスレッド AVX2+FMA（`v0.3.2`、最大 4 スレッド）でも **アイドル時約 13.7 ms（16 スレッド飽和の高負荷時でも p50 23.5 ms / max 35.1 ms、タイムアウト 0）** で完了します（超過時は即座に `< 1 ms` 辞書へフォールバック）。
 2. **読みに忠実な Rust 辞書ラティス＋ゼロ遅延 `Top-8` 再結合＋誤混入ローマ字子音の安全回復＋無句点文末の述語・名詞識別（`v0.3.0`）**: 独自の Rust ラティス（未知外来語カタカナノード込み）と軽量形態統語フィルタ、同品詞・品詞跨ぎ異読みガード、追加推論ゼロの `Top-8` 単一文節再結合により、通常かな入力では読みに 100% 忠実な変換を行います（正当な単語の禁止は行いません）。かな入力中にうっかり混入した孤立ローマ字子音（例: `tatoebaskonoyouni` → `たとえばsこのように` → **`例えばこのように`**、`kakuninshikmashita` → **`確認しました`**）は単一 `K ≤ 8` パスの **`Soh-LM v2` 反実仮想スロット判定**で安全に回復します（通常入力への追加遅延 `+0.00 ms`、誤打鍵救済 **38/40 [95.0%]**、意図的な 1 文字英字 `p値`/`c言語`/`t検定`/`x軸`/`このlサイズ`/`変数j` 等の保護 **42/42 [100.0%, 誤削除 0 件]**、元表記を常に第 2 候補へ保持・`Escape` 無損失復元）。さらに `v0.3.0` では、辞書接続コストに基づく**無句点文末・仮想句点判定**により、`Skeetと同じに使用` → **`Skeetと同じにしよう`**、`それに使用` → **`それにしよう`**、`テストを使用` → **`テストをしよう`** といった文末「しよう→使用」誤変換を `使用`/`仕様` を禁止せず単一パスで解消しました。
 3. **文脈を読むオンデバイス LM（`Soh-LM v1` / `v2`）＋ `Soh 英数` の二重メリット**: 上位 8 候補を直前段落（最大 48 文字）ごと 1 本のプレフィックス木に束ねて通信ゼロで推論します。**英数入力に macOS 標準の ABC ではなく `Soh 英数` を使うと、直前の英語・コード文脈を保持して直後の日本語変換精度が上がるだけでなく（例: `main に追いついて`）、意図的な英字入力の誤補正除外も 100% 保証されます。**
 4. **誤学習で壊れない、辞書外語・複合語対応の個人学習（`v0.3.1`）**: 明示的な候補選択のみを学習し、文脈依存ペアと単独語の分離＋複文節 LM サニティ拒否ガードにより他文脈への誤汚染を防止。`v0.3.1` では学習済みの辞書外語・複合語（造語・固有名詞・ビジネス語等）の動的ラティス注入・文節頭ボーナス対応・隣接 1 文字形態素のアトミック複合語学習に加え、同音競合のない独自 Apache-2.0 現代ビジネス・技術補助語彙を収録しました。メニューから **ON/OFF・直前の学習を 1 ステップ取消・全リセット** が可能です。
@@ -51,7 +51,7 @@
 導入後、**システム設定 → キーボード → テキスト入力 → 入力ソース → 編集… → + → 日本語** から **`Soh` と `Soh 英数` の両方** を追加してください。  
 > **活用のコツ:** 英数字の入力に macOS の `ABC` ではなく **`Soh 英数`** を使うと、Soh 内の揮発バッファ（直前最大 48 文字）に英語・コード文脈がそのまま残るため、直後に続く日本語の変換精度がさらに上がります。
 
-**配布用 `.pkg` / `.dmg` インストーラーのビルド（`target/packages/Soh-0.3.1-arm64.{pkg,dmg}`）：**
+**配布用 `.pkg` / `.dmg` インストーラーのビルド（`target/packages/Soh-0.3.2-arm64.{pkg,dmg}`）：**
 
 ```bash
 ./macos/scripts/package-pkg.sh
@@ -65,7 +65,7 @@
 ```bash
 ./scripts/fetch-dictionary.sh && ./scripts/build-dictionary.sh
 ./scripts/build-lm.sh --fetch
-./linux/scripts/build.sh             # 既定: ゼロ依存 L1 タイル 3x4 AVX2+FMA 1T（OpenBLAS 利用時は --cblas）
+./linux/scripts/build.sh             # 既定: ゼロ依存マルチスレッド 3x4 AVX2+FMA（最大 4T、OpenBLAS 利用時は --cblas）
 ./linux/scripts/check.sh && ./linux/scripts/test-host.sh
 sudo ./linux/scripts/install.sh
 ibus write-cache && ibus restart
@@ -73,7 +73,7 @@ ibus write-cache && ibus restart
 
 Ubuntu の **設定 → キーボード → 入力ソース → + → 日本語 → Soh** を追加してください。詳細は [linux/README.md](linux/README.md) と [docs/architecture/linux-ibus.md](docs/architecture/linux-ibus.md) を参照してください。
 
-**配布用 `.deb` パッケージのビルド（`target/packages/soh-ibus_0.3.1_<arch>.deb`）：**
+**配布用 `.deb` パッケージのビルド（`target/packages/soh-ibus_0.3.2_<arch>.deb`）：**
 
 ```bash
 ./linux/scripts/package-deb.sh
@@ -81,16 +81,16 @@ Ubuntu の **設定 → キーボード → 入力ソース → + → 日本語 
 
 ### Windows 10/11（x64 / TSF）
 
-> **公開状況（`v0.3.1`）:** Windows 10/11（x64）ネイティブ TSF 実装・CI 検証・Inno Setup 梱包一式は `v0.3.1` に収録済みです。ビルド済みの **`ELSOUL LABO B.V.` 公式 Authenticode 署名版 `Soh-0.3.1-x64-setup.exe`** は Microsoft Azure Artifact Signing 審査完了次第 GitHub Release へ追加添付します（ソースからのローカルビルドは今すぐ利用可能です）。
+> **公開状況（`v0.3.2`）:** Windows 10/11（x64）ネイティブ TSF 実装・CI 検証・Inno Setup 梱包一式は `v0.3.2` に収録済みです。ビルド済みの **`ELSOUL LABO B.V.` 公式 Authenticode 署名版 `Soh-0.3.2-x64-setup.exe`** は Microsoft Azure Artifact Signing 審査完了次第 GitHub Release へ追加添付します（ソースからのローカルビルドは今すぐ利用可能です）。
 
-公開後は [GitHub Releases](https://github.com/elsoul/soh/releases) から **`Soh-0.3.1-x64-setup.exe`** をダウンロードして実行するだけで導入できます（`soh_tsf.dll`、静的 CRT の `soh-server.exe`［VC++ 再頒布パッケージ不要］、`system.sohdict`、`Soh-LM v2` を同梱）。導入後は `Win + Space` で **日本語（Soh）** を選択してください。
+公開後は [GitHub Releases](https://github.com/elsoul/soh/releases) から **`Soh-0.3.2-x64-setup.exe`** をダウンロードして実行するだけで導入できます（`soh_tsf.dll`、静的 CRT の `soh-server.exe`［VC++ 再頒布パッケージ不要］、`system.sohdict`、`Soh-LM v2` を同梱）。導入後は `Win + Space` で **日本語（Soh）** を選択してください。
 
 **Windows x64 でのソースビルド＆パッケージング（MSVC Build Tools + Rust + Inno Setup 6）：**
 
 ```powershell
 bash -lc "./scripts/fetch-dictionary.sh && ./scripts/build-dictionary.sh && ./scripts/build-lm.sh --fetch"
 pwsh -File windows/scripts/build.ps1
-pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.1
+pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.2
 ```
 
 詳細は [windows/README.md](windows/README.md) と [docs/architecture/windows-tsf.md](docs/architecture/windows-tsf.md) を参照してください。
@@ -115,9 +115,9 @@ pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.1
 | Soh `v0.2.0`（`Soh-LM v2` ＋ 左文脈・フル） | 75.0% (150/200) | 76.0% | 74.0% | `0.0330` (`0.0313`) | `25.03 / 62.12 ms` |
 | Soh `v0.2.1` / `v0.2.2`（`Soh-LM v2` ＋ ゼロ遅延デコーダ, `+B3`） | 71.0% (142/200) | **79.0%** | 63.0% | `0.0423` (`0.0327`) | `22.3 ms`* |
 | Soh `v0.2.1` / `v0.2.2`（`Soh-LM v2` ＋ ゼロ遅延デコーダ・フル） | **77.5% (155/200)** | **79.0%** | **76.0%** | `0.0297` (`0.0271`) | `25.0 ms`* |
-| **Soh `v0.3.0` / `v0.3.1`（`Soh-LM v2` ＋ 無句点文末識別・フル）** | **77.5% (155/200)** | **79.0%** | **76.0%** | **`0.0293` (`0.0268`)** | **`25.0 ms`*** |
+| **Soh `v0.3.0`–`v0.3.2`（`Soh-LM v2` ＋ 無句点文末識別・フル）** | **77.5% (155/200)** | **79.0%** | **76.0%** | **`0.0293` (`0.0268`)** | **`25.0 ms`*** |
 
-*Apple M2 Max（`VECLIB_MAXIMUM_THREADS=1`、公式 `AJIMEE-Bench` `Acc@1` / `MinCER`）で計測（\*`v0.2.1`〜`v0.3.1` は通常かな入力で `Soh-LM v2` 重みと厳格 `K=8` プレフィックス木を完全維持し理論追加遅延 `+0.00 ms` — M2 Max `measured` 610 件 `conv_p50 = 19.94 ms` / `p99 = 41.23 ms`、アイドル時 Linux Ryzen 9 5950X ゼロ依存 L1 タイル `3×4` AVX2+FMA 1T でも日常 51 文 `lm_p50 = 25.01 ms` / `p95 = 37.46 ms`・`0/51` タイムアウト）。**出荷版 `v0.3.1`** は、辞書外語・複合語の個人学習を全活用・全文脈で確実に効かせる**動的ラティス注入・文節頭ボーナス・連文節複合語学習**および**独自 Apache-2.0 現代ビジネス・技術補助語彙（`data/dictionary/supplement.tsv`）**を追加し、`v0.3.0` の **Windows 10/11（x64）ネイティブ TSF IME**・**無句点文末仮想句点判定**（`AJIMEE-Bench` **77.5% [155/200], MinCER `0.0293` [`Micro 0.0268`], 対 Mozc −56.8%**）、`v0.2.2` の**誤混入ローマ字子音回復**（`eval_stray_typo`: 誤打鍵救済 **38/40 [95.0%]**、意図的 1 文字英字保護 **42/42 [100.0%, 誤削除 0]**、複合・由来保護 5/5、第 2 候補復元 38/38）、独立ブラインド `work-context` **95.0%（38/40）**・`personal-learning` **20/20**・誤文脈非汚染 **100%（30/30）** を完全維持しています。軽量 **39.2 MB `Soh-LM v1`（`--v1`）** も `11.45 ms` p50（73.0%, MinCER `0.0339`, 対 Mozc −50.0%）で引き続き利用可能です。なお `rinna`・`llm-jp-3-150m` いずれの初期重みも事前学習に日本語 Wikipedia を含むため、非 Wikipedia ブラインド評価と併記しています。*
+*Apple M2 Max（`VECLIB_MAXIMUM_THREADS=1`、公式 `AJIMEE-Bench` `Acc@1` / `MinCER`）で計測（\*`v0.2.1`〜`v0.3.2` は通常かな入力で `Soh-LM v2` 重みと厳格 `K=8` プレフィックス木を完全維持し理論追加遅延 `+0.00 ms` — M2 Max `measured` 610 件 `conv_p50 = 19.94 ms` / `p99 = 41.23 ms`；Linux Ryzen 9 5950X では `v0.3.2` のゼロ依存 4 スレッド AVX2+FMA プールにより `bench_k8` が `44.66 ms` から **アイドル時 `13.65 ms` p50 / `20.28 ms` p95 / `21.03 ms` p99**、16 スレッド CPU 飽和時でも **`23.46 ms` p50 / `35.14 ms` max（タイムアウト `0/100`）** に短縮）。**`v0.3.2`** は受動的 B2 文脈の単一辞書語分断ガード（直前文脈に `日`/`効率` があっても `この非効率` を維持）、Mozc 接続表の `連体詞 → 接頭詞,名詞接続` 過大ペナルティ正規化（`この非効率`/`この非効率的`/`この非効率性`/`その非効率`/`この未対応` を改善しつつ `この日`/`好み` を維持）、単独接尾辞 `編` 調整＋`変 + なる/なっ` 共起追加（`ログイン変になってる`/`画面変になってる` を改善しつつ `ログイン編`/`最終編`/`基礎編` を維持）、および非 macOS 向けゼロ依存マルチスレッド AVX2+FMA `Soh-LM` 実行を追加し、`v0.3.1` の辞書外語・複合語個人学習、`v0.3.0` の Windows TSF・無句点文末識別（`AJIMEE-Bench` **77.5% [155/200], MinCER `0.0293` [`Micro 0.0268`], 対 Mozc −56.8%**）、`v0.2.2` の誤混入ローマ字子音回復（`eval_stray_typo`: 誤打鍵救済 **38/40 [95.0%]**、意図的 1 文字英字保護 **42/42 [100.0%, 誤削除 0]**）、独立ブラインド `work-context` **95.0%（38/40）**・`personal-learning` **20/20**・誤文脈非汚染 **100%（30/30）** を完全維持しています。軽量 **39.2 MB `Soh-LM v1`（`--v1`）** も `11.45 ms` p50（73.0%, MinCER `0.0339`, 対 Mozc −50.0%）で引き続き利用可能です。なお `rinna`・`llm-jp-3-150m` いずれの初期重みも事前学習に日本語 Wikipedia を含むため、非 Wikipedia ブラインド評価と併記しています。*
 
 ### 実機エンドツーエンド評価（786 件、Apple M2 Max、`v0.1.0-rinna` 基準）
 

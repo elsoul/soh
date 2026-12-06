@@ -598,6 +598,10 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
         report.counter_cells_joined
     );
     println!(
+        "adnominal-to-prefix connection cells normalized: {}",
+        report.adnominal_prefix_cells_normalized
+    );
+    println!(
         "words whose reading got U+301C for U+FF5E: {}",
         report.readings_rewritten
     );

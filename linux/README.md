@@ -20,7 +20,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source "$HOME/.cargo/env"
 ```
 
-*(Note: Zero external BLAS library is required. By default `linux/scripts/build.sh` compiles Soh's built-in single-threaded L1-tiled `3×4` AVX2+FMA Q8 GEMM kernel on x86_64 — measured on AMD Ryzen 9 5950X with `Soh-LM v2` (`102.4 MB`) at `25.0 ms` p50 / `37.5 ms` p95 idle (`35.0 ms` p50 / `49.2 ms` p95 even under heavy host load) with `0/51` timeouts. Pass `--cblas` if you want to link optional `libopenblas-dev`.)*
+*(Note: Zero external BLAS library is required. By default `linux/scripts/build.sh` compiles Soh's built-in bounded multi-threaded (default up to 4 threads via `std::thread`, override with `SOH_LM_THREADS`) L1-tiled `3×4` AVX2+FMA Q8 GEMM + parallel `lm_head` kernel on x86_64 — measured on AMD Ryzen 9 5950X with `Soh-LM v2` (`102.4 MB`) at `13.65 ms` p50 / `20.28 ms` p95 / `21.03 ms` p99 idle (`23.46 ms` p50 / `34.03 ms` p95 / `35.14 ms` max even under 16-thread CPU saturation) with `0` timeouts against the `80 ms` budget. Pass `--cblas` if you want to link optional `libopenblas-dev`.)*
 
 ---
 

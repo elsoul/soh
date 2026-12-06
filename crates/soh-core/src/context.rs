@@ -798,14 +798,19 @@ impl ConversionBias {
             words,
             same_boundaries,
             false,
+            false,
+            &[],
         )
     }
 
     /// Like [`ConversionBias::segment_bonus`], suppressing uncontextualized
     /// `B2` exact/word/stem, `M3` session adaptation, and `M4` unigram bonuses
     /// when `right_clash` flags a severe morphosyntactic transition clash with
-    /// the following segment while preserving `B2` ephemeral vocabulary and
-    /// `M4` explicit `(prev_surface, reading)` pair learning.
+    /// the following segment, and suppressing passive `B2` work-context bonuses
+    /// when `word_breaks_base` indicates the candidate splits a single
+    /// `from_dictionary` base word (while preserving `B2` ephemeral vocabulary
+    /// and `M4` explicit `(prev_surface, reading)` pair learning).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn segment_bonus_with_guard(
         &self,
         prev_surface: Option<&str>,
@@ -814,6 +819,8 @@ impl ConversionBias {
         words: &[Word],
         same_boundaries: bool,
         right_clash: bool,
+        seg_breaks_base_word: bool,
+        word_breaks_base: &[bool],
     ) -> i64 {
         let mut total = 0i64;
         let is_ephemeral = self
@@ -822,12 +829,18 @@ impl ConversionBias {
             .any(|e| e.reading == seg_reading && e.surface == seg_surface);
 
         if self.has_context() && (!right_clash || is_ephemeral) {
-            let ctx_bonus = if same_boundaries && self.has_exact_term(seg_surface) {
+            let allow_exact = is_ephemeral || !seg_breaks_base_word;
+            let ctx_bonus = if allow_exact && same_boundaries && self.has_exact_term(seg_surface) {
                 CONTEXT_EXACT_SEGMENT_BONUS
-            } else if words
-                .iter()
-                .any(|w| self.has_exact_term(&w.surface) || self.matches_stem(&w.surface))
+            } else if !words.is_empty()
+                && words.iter().enumerate().any(|(idx, w)| {
+                    let breaks =
+                        seg_breaks_base_word || word_breaks_base.get(idx).copied().unwrap_or(false);
+                    (is_ephemeral || !breaks)
+                        && (self.has_exact_term(&w.surface) || self.matches_stem(&w.surface))
+                })
                 || (words.is_empty()
+                    && allow_exact
                     && (self.has_exact_term(seg_surface) || self.matches_stem(seg_surface)))
             {
                 CONTEXT_WORD_BONUS
@@ -896,16 +909,22 @@ impl ConversionBias {
         let mut byte_pos = 0usize;
         let mut prev_surface = String::new();
         let mut surface = String::new();
+        let mut word_breaks: Vec<bool> = Vec::new();
         for (seg_idx, seg) in path.segments.iter().enumerate() {
             let seg_words = path.words.get(seg.clone()).unwrap_or(&[]);
             let start = byte_pos;
             surface.clear();
+            word_breaks.clear();
             for word in seg_words {
+                let w_start = byte_pos;
                 byte_pos = byte_pos.saturating_add(word.reading.len());
+                let w_end = byte_pos.min(reading.len());
+                word_breaks.push(breaks_single_base_word(reading, base_path, w_start, w_end));
                 surface.push_str(&word.surface);
             }
             let end = byte_pos.min(reading.len());
             let seg_reading = reading.get(start..end).unwrap_or("");
+            let seg_breaks_base = breaks_single_base_word(reading, base_path, start, end);
             let prev = (seg_idx > 0 && !prev_surface.is_empty()).then_some(prev_surface.as_str());
             let same_boundaries = base_spans.contains(&(start, end))
                 || (self.is_personal_oov_for(view, prev, seg_reading, &surface)
@@ -938,6 +957,8 @@ impl ConversionBias {
                 seg_words,
                 same_boundaries,
                 right_clash,
+                seg_breaks_base,
+                &word_breaks,
             );
             // When a learned OOV noun heads a Japanese bunsetsu followed by
             // attached particles/auxiliaries (`未達 + か`, `未達 + です`,
@@ -951,6 +972,7 @@ impl ConversionBias {
                 if self.is_personal_oov_for(view, prev, &head.reading, &head.surface) {
                     let head_same = base_spans.contains(&(start, head_end))
                         || !splits_single_base_word(reading, base_path, start, head_end);
+                    let head_breaks = breaks_single_base_word(reading, base_path, start, head_end);
                     let head_bonus = self.segment_bonus_with_guard(
                         prev,
                         &head.reading,
@@ -958,6 +980,8 @@ impl ConversionBias {
                         &seg_words[..1],
                         head_same,
                         right_clash,
+                        head_breaks,
+                        &[head_breaks],
                     );
                     bonus = bonus.max(head_bonus);
                 }
@@ -1023,6 +1047,7 @@ impl ConversionBias {
                             particle_clash || conn_clash
                         },
                     );
+                    let breaks_single = min_boundaries == 0 && c.inner_boundaries > 0;
                     self.segment_bonus_with_guard(
                         prev_surface,
                         request.reading,
@@ -1030,6 +1055,8 @@ impl ConversionBias {
                         &c.words,
                         same_boundaries,
                         right_clash,
+                        breaks_single,
+                        &[],
                     )
                 }
             })
@@ -1404,6 +1431,31 @@ fn collect_ephemeral_runs<'a>(chunk: &'a str, out: &mut Vec<(RunKind, &'a str)>)
             }
         }
     }
+}
+
+/// True when byte span `start..end` cuts across the interior of any single
+/// `from_dictionary` word on `base_path` (either `w_start < start < w_end` or
+/// `w_start < end < w_end`), meaning this span breaks apart a contiguous base
+/// dictionary word (for example splitting `非効率` [6..21] into `この日` [0..9]
+/// + `効率` [9..21]).
+fn breaks_single_base_word(
+    reading: &str,
+    base_path: &SentencePath,
+    start: usize,
+    end: usize,
+) -> bool {
+    let mut byte_pos = 0usize;
+    for w in &base_path.words {
+        let w_start = byte_pos;
+        byte_pos = byte_pos.saturating_add(w.reading.len()).min(reading.len());
+        let w_end = byte_pos;
+        if w.from_dictionary
+            && ((w_start < start && start < w_end) || (w_start < end && end < w_end))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// True when byte span `start..end` lies strictly inside one single

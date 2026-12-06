@@ -10064,6 +10064,8 @@ target_surface	target_reading	cue_surface	cue_reading	position	weight	group
 変	へん	桜田門外	さくらだもんがい	before	3	へん
 変	へん	音	おと	either	2	へん
 変	へん	顔	かお	either	2	へん
+変	へん	なっ	なっ	after	3	へん
+変	へん	なる	なる	after	3	へん
 編	へん	前編	ぜんぺん	either	3	へん
 編	へん	後編	こうへん	either	3	へん
 編	へん	完結編	かんけつへん	either	3	へん

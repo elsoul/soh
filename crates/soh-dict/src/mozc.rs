@@ -79,6 +79,20 @@
 //!   `街` (`名詞,一般`) even at sentence end (where `boundary.def` adds +700 vs
 //!   +300), without penalizing standalone `まち → 街/町` (+1,594), `の + 街`
 //!   (+3,578), or place-name `町/街`.
+//! - Standalone noun suffix `編` (`名詞,接尾,一般`) receives a moderate cost
+//!   calibration ([`HEN_SUFFIX_COST_OFFSET`], `+600`, moving raw `2786` to
+//!   `3386`, still below the `名詞,接尾,一般` median of `4356`) so spurious
+//!   `名詞 + 編に` attachments do not overwhelm `変` (`名詞,形容動詞語幹`) +
+//!   `Soh-LM` in phrases like `ログイン変になってる` and `画面変になってる`,
+//!   while preserving `ログイン編`, `東京編`, `ログイン編です`, and all
+//!   pre-composed `基礎編`/`最終編`/`特別編` compounds.
+//! - Excess sparsity penalties in `connection_single_column.txt` for
+//!   `連体詞 -> 接頭詞,名詞接続` (productive descriptive/negative/degree/polite
+//!   noun-forming prefixes such as `非`, `未`, `不`, `無`, `再`, `高`, `低`,
+//!   `超`) are capped at `conn(連体詞, 名詞一般) + avg(は/が offset)`, restoring
+//!   normal adnominal-to-noun attraction for compound nouns like `この非効率`,
+//!   `この非効率的`, `この非効率性`, `その非効率`, and `この未対応` without
+//!   raising any cost or penalizing valid words (`この日`, `日`, `効率`, `好み`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -99,6 +113,14 @@ use crate::pattern::Pattern;
 /// `デプロイ待ち`, while keeping standalone `まち → 街/町` (+1,594),
 /// `の + 街` (+3,578), and place-name `町/街` (+121 / +2,613) firmly ahead.
 const MACHI_SUFFIX_COST_OFFSET: i32 = -700;
+
+/// Moderate cost calibration applied strictly to standalone suffix `編`
+/// (`名詞,接尾,一般`, raw Mozc cost `2786` vs `1949` median `4356`). Prevents
+/// spurious `名詞 + 編に` attachments (`画面編になってる`, `設定編になってる`,
+/// `ログイン編になってる`) from swamping `変` (`名詞,形容動詞語幹`) + `Soh-LM`
+/// by 1,600–1,700 points, while keeping `〇〇編` (`ログイン編`, `東京編`,
+/// `ログイン編です`, and all pre-composed `基礎編`/`最終編`/`特別編`) firmly ahead.
+const HEN_SUFFIX_COST_OFFSET: i32 = 600;
 
 /// The ten files of the base dictionary, in the order they are read.
 pub const DICTIONARY_FILES: [&str; 10] = [
@@ -178,6 +200,11 @@ pub const SYMBOL_COST: i32 = 3_000;
 pub const PATH_COST_MARGIN: u32 = 7_000;
 
 const UNKNOWN_FEATURE: &str = "名詞,サ変接続,*,*,*,*,*";
+const GENERAL_NOUN_FEATURE: &str = "名詞,一般,*,*,*,*,*";
+const PARTICLE_HA_FEATURE: &str = "助詞,係助詞,*,*,*,*,は";
+const PARTICLE_GA_FEATURE: &str = "助詞,格助詞,一般,*,*,*,が";
+const ADNOMINAL_FEATURE_PREFIX: &str = "連体詞,";
+const NOUN_PREFIX_FEATURE_PREFIX: &str = "接頭詞,名詞接続,*,*,*,*,";
 const NUMBER_FEATURE: &str = "名詞,数,アラビア数字,*,*,*,*";
 const SYMBOL_FEATURE: &str = "記号,一般,*,*,*,*,*";
 const COUNTER_FEATURE_PREFIX: &str = "名詞,接尾,助数詞";
@@ -208,7 +235,7 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
         None => String::from("ranking: none\n"),
     };
     format!(
-        "soh from-mozc rules 6\n\
+        "soh from-mozc rules 7\n\
          boundary.def folded into the connection costs of the sentence edges\n\
          unknown kana: {UNKNOWN_FEATURE}, cost {UNKNOWN_KANA_COST} + {UNKNOWN_KANA_COST_PER_CHAR} per character, \
          at most {UNKNOWN_KANA_MAX_CHARS} characters in one word\n\
@@ -220,6 +247,8 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
          U+FF5E in a reading is written as U+301C\n\
          emoji: {SYMBOL_FEATURE}, cost {EMOJI_COST} (ZWJ {EMOJI_ZWJ_COST}), hiragana and U+30FC readings only\n\
          suffix 待ち (名詞,接尾,一般): cost offset {MACHI_SUFFIX_COST_OFFSET}\n\
+         suffix 編 (名詞,接尾,一般): cost offset +{HEN_SUFFIX_COST_OFFSET}\n\
+         adnominal-to-noun-prefix connection cap: 連体詞 -> productive 接頭詞,名詞接続 capped by は/が offset over 名詞,一般\n\
          {ranking_line}"
     )
 }
@@ -358,6 +387,7 @@ pub struct Report {
     pub suffix_rules: usize,
     pub boundary_cells: usize,
     pub counter_cells_joined: usize,
+    pub adnominal_prefix_cells_normalized: usize,
     /// Words whose reading had U+FF5E and got U+301C in its place.
     pub readings_rewritten: usize,
     pub unknown_id: u16,
@@ -630,6 +660,42 @@ fn is_emoji_reading(reading: &str) -> bool {
             .all(|c| matches!(c, 'ぁ'..='ゖ' | 'ゝ' | 'ゞ' | 'ー'))
 }
 
+/// Own rule: productive descriptive/negative/degree/polite noun-forming
+/// prefixes (`接頭詞,名詞接続`) whose compound nouns freely follow adnominals
+/// (`この`/`その`/`あの`/`どの` ...). Determiner/quantifier/ordinal prefixes
+/// (`各`, `同`, `当`, `本`, `全`, `第`, `約`, `次`, `子`, `もと`, `み`, `故`)
+/// are intentionally excluded.
+fn is_normalizable_noun_prefix(feature: &str) -> bool {
+    let Some(base) = feature.strip_prefix(NOUN_PREFIX_FEATURE_PREFIX) else {
+        return false;
+    };
+    matches!(
+        base,
+        "*" | "お"
+            | "ご"
+            | "御"
+            | "不"
+            | "低"
+            | "元"
+            | "再"
+            | "初"
+            | "前"
+            | "古"
+            | "大"
+            | "小"
+            | "新"
+            | "最"
+            | "未"
+            | "無"
+            | "被"
+            | "要"
+            | "超"
+            | "長"
+            | "非"
+            | "高"
+    )
+}
+
 /// Converts the upstream texts into the parts of a dictionary.
 pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcError> {
     use MozcErrorKind::*;
@@ -696,6 +762,43 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
             if let Some(cell) = boundary.get_mut(usize::from(number_id) * ids + left) {
                 report.counter_cells_joined += usize::from(*cell);
                 *cell = false;
+            }
+        }
+    }
+
+    // Own rule: cap excess sparsity penalties in `連体詞 -> 接頭詞,名詞接続`
+    // using each prefix's intrinsic offset over `名詞,一般` measured on `は`/`が`.
+    if let (Some(&noun_id), Some(&ha_id), Some(&ga_id)) = (
+        id_of.get(GENERAL_NOUN_FEATURE),
+        id_of.get(PARTICLE_HA_FEATURE),
+        id_of.get(PARTICLE_GA_FEATURE),
+    ) {
+        let noun_col = usize::from(noun_id);
+        let ha_row = usize::from(ha_id) * ids;
+        let ga_row = usize::from(ga_id) * ids;
+        let rentai_rows: Vec<usize> = features
+            .iter()
+            .enumerate()
+            .filter_map(|(id, f)| f.starts_with(ADNOMINAL_FEATURE_PREFIX).then_some(id))
+            .collect();
+        for (left, feature) in features.iter().enumerate() {
+            if !is_normalizable_noun_prefix(feature) {
+                continue;
+            }
+            let off_ha =
+                i32::from(connection[ha_row + left]) - i32::from(connection[ha_row + noun_col]);
+            let off_ga =
+                i32::from(connection[ga_row + left]) - i32::from(connection[ga_row + noun_col]);
+            let ref_offset = (off_ha + off_ga) / 2;
+            for &right in &rentai_rows {
+                let row = right * ids;
+                let target = (i32::from(connection[row + noun_col]) + ref_offset)
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    as i16;
+                if connection[row + left] > target {
+                    connection[row + left] = target;
+                    report.adnominal_prefix_cells_normalized += 1;
+                }
             }
         }
     }
@@ -876,12 +979,15 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
                 report.filtered_out += 1;
                 continue;
             }
-            let cost = if reading == "まち"
-                && surface == "待ち"
-                && left == right
-                && Some(left) == suffix_general_id
-            {
-                (i32::from(cost) + MACHI_SUFFIX_COST_OFFSET).clamp(0, i32::from(i16::MAX)) as i16
+            let cost = if left == right && Some(left) == suffix_general_id {
+                if reading == "まち" && surface == "待ち" {
+                    (i32::from(cost) + MACHI_SUFFIX_COST_OFFSET).clamp(0, i32::from(i16::MAX))
+                        as i16
+                } else if reading == "へん" && surface == "編" {
+                    (i32::from(cost) + HEN_SUFFIX_COST_OFFSET).clamp(0, i32::from(i16::MAX)) as i16
+                } else {
+                    cost
+                }
             } else {
                 cost
             };
@@ -1867,7 +1973,7 @@ mod tests {
         assert_eq!(shown, vec!["猫が", "犬を", "観る"]);
 
         let rules = own_rules_with_ranking(Some(RankingConfig::default()));
-        assert!(rules.contains("soh from-mozc rules 6"));
+        assert!(rules.contains("soh from-mozc rules 7"));
         assert!(rules.contains("rerank_n=30, pair_bonus=800, pref_bonus=50, window=3"));
         assert!(rules.contains("morphosyntax=true"));
     }
@@ -2017,5 +2123,140 @@ mod tests {
                 kind: MozcErrorKind::BadNumber,
             })
         );
+    }
+
+    #[test]
+    fn adnominal_to_productive_noun_prefix_normalizes_sparsity_penalty() {
+        // Features in strictly sorted UTF-8 byte order (matching Mozc id.def).
+        let id_def = "\
+0 BOS/EOS,*,*,*,*,*,*
+1 助詞,係助詞,*,*,*,*,は
+2 助詞,格助詞,一般,*,*,*,が
+3 名詞,サ変接続,*,*,*,*,*
+4 名詞,一般,*,*,*,*,*
+5 名詞,数,アラビア数字,*,*,*,*
+6 名詞,非自立,副詞可能,*,*,*,日
+7 接頭詞,名詞接続,*,*,*,*,各
+8 接頭詞,名詞接続,*,*,*,*,非
+9 記号,一般,*,*,*,*,*
+10 連体詞,*,*,*,*,*,この
+";
+        let ids = 11usize;
+        let mut matrix = vec![1000i16; ids * ids];
+        // Normal noun attraction from この (10 -> 4): 343
+        matrix[10 * ids + 4] = 343;
+        // Particle offsets for 非 (8) vs 名詞一般 (4):
+        // は (1): 4238 - 920 = +3318; が (2): 4632 - 1183 = +3449 -> avg = +3383
+        matrix[ids + 4] = 920;
+        matrix[ids + 8] = 4238;
+        matrix[2 * ids + 4] = 1183;
+        matrix[2 * ids + 8] = 4632;
+        // Particle offsets for determiner prefix 各 (7): must NOT be normalized.
+        matrix[ids + 7] = 3663;
+        matrix[2 * ids + 7] = 4404;
+        // Sparse Mozc penalties after この (10):
+        matrix[10 * ids + 8] = 4781; // excessive (+1055 over 343 + 3383 = 3726)
+        matrix[10 * ids + 7] = 5361; // determiner prefix — stays 5361
+                                     // Competing path この -> 日 (6) -> 効率 (4):
+        matrix[10 * ids + 6] = 2077;
+        matrix[6 * ids + 4] = 1847;
+
+        let mut conn_text = format!("{ids}\n");
+        for c in &matrix {
+            conn_text.push_str(&format!("{c}\n"));
+        }
+        let dict_text = "\
+この\t10\t10\t0\tこの
+ひこうりつてき\t8\t4\t4385\t非効率的
+ひ\t6\t6\t20\t日
+こうりつてき\t4\t4\t4285\t効率的
+";
+        let inp = Inputs {
+            id_def: id_def.to_owned(),
+            connection: conn_text,
+            dictionaries: vec![dict_text.to_owned()],
+            filter: String::new(),
+            aux: String::new(),
+            segmenter: "BOS/EOS *\ttrue\n* BOS/EOS\ttrue\n".to_owned(),
+            boundary: String::new(),
+            manual: None,
+            extra_words: None,
+            emoji: None,
+            ranking: None,
+        };
+
+        let (parts, report) = convert(&inp, "prefix-norm@test").unwrap();
+        assert_eq!(report.adnominal_prefix_cells_normalized, 1);
+        // `この -> 非` is capped at `343 + (3318 + 3449) / 2 = 3726`.
+        assert_eq!(parts.connection[10 * ids + 8], 3726);
+        // Determiner prefix `この -> 各` is intentionally untouched.
+        assert_eq!(parts.connection[10 * ids + 7], 5361);
+
+        let compiled = build(parts).unwrap();
+        let dictionary = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+        let engine = Engine::with_dictionary(dictionary);
+
+        // `この非効率的` now beats `この日効率的`, while `この日` stays intact.
+        let r1 = Reading::untyped("このひこうりつてき");
+        let s1: String = engine
+            .convert(&r1, 0..r1.len())
+            .into_iter()
+            .map(|seg| seg.candidates[0].surface.clone())
+            .collect();
+        assert_eq!(s1, "この非効率的");
+
+        let r2 = Reading::untyped("このひ");
+        let s2: String = engine
+            .convert(&r2, 0..r2.len())
+            .into_iter()
+            .map(|seg| seg.candidates[0].surface.clone())
+            .collect();
+        assert_eq!(s2, "この日");
+    }
+
+    #[test]
+    fn hen_suffix_cost_offset_calibrates_only_suffix_general_hen() {
+        let id_def = "\
+0 BOS/EOS,*,*,*,*,*,*
+1 名詞,サ変接続,*,*,*,*,*
+2 名詞,一般,*,*,*,*,*
+3 名詞,接尾,一般,*,*,*,*
+4 名詞,数,アラビア数字,*,*,*,*
+5 記号,一般,*,*,*,*,*
+";
+        let ids = 6usize;
+        let mut conn_text = format!("{ids}\n");
+        for _ in 0..(ids * ids) {
+            conn_text.push_str("1000\n");
+        }
+        let dict_text = "\
+へん\t3\t3\t2786\t編
+へん\t2\t2\t5544\t編
+へん\t3\t3\t4098\t片
+";
+        let inp = Inputs {
+            id_def: id_def.to_owned(),
+            connection: conn_text,
+            dictionaries: vec![dict_text.to_owned()],
+            filter: String::new(),
+            aux: String::new(),
+            segmenter: "BOS/EOS *\ttrue\n* BOS/EOS\ttrue\n".to_owned(),
+            boundary: String::new(),
+            manual: None,
+            extra_words: None,
+            emoji: None,
+            ranking: None,
+        };
+        let (parts, _) = convert(&inp, "hen-offset@test").unwrap();
+        let cost_of = |left: u16, surf: &str| {
+            parts
+                .entries
+                .iter()
+                .find(|e| e.left == left && e.surface == surf)
+                .map(|e| e.cost)
+        };
+        assert_eq!(cost_of(3, "編"), Some(2786 + HEN_SUFFIX_COST_OFFSET as i16));
+        assert_eq!(cost_of(2, "編"), Some(5544));
+        assert_eq!(cost_of(3, "片"), Some(4098));
     }
 }

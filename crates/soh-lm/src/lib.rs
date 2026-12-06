@@ -14,6 +14,7 @@
 pub mod format;
 mod gemm;
 mod model;
+mod pool;
 mod tokenizer;
 
 use std::io::Read;
@@ -115,13 +116,14 @@ impl SohLm {
         let label = parsed.label.to_owned();
         let tokenizer = Tokenizer::build(&header, &parsed.pieces, parsed.charsmap)?;
         let weights = parsed.weights;
+        let pool_threads = pool::recommended_threads(header.n_embd as usize);
         Ok(SohLm {
             bytes,
             header,
             label,
             tokenizer,
             weights,
-            scratch: Mutex::new(model::ScratchBuffers::default()),
+            scratch: Mutex::new(model::ScratchBuffers::with_threads(pool_threads)),
         })
     }
 

@@ -42,6 +42,14 @@ def is_hiragana(ch: str) -> bool:
     return "\u3041" <= ch <= "\u3096"
 
 
+def is_stem_kana(ch: str) -> bool:
+    return "\u3041" <= ch <= "\u309f"
+
+
+def is_kana(ch: str) -> bool:
+    return ("\u3041" <= ch <= "\u309f") or ("\u30a0" <= ch <= "\u30ff")
+
+
 def check_kana_affix(surface: str, reading: str) -> bool:
     """Verify leading/trailing hiragana in surface agrees with reading."""
     # Trailing hiragana
@@ -61,19 +69,31 @@ def check_kana_affix(surface: str, reading: str) -> bool:
     return True
 
 
-def extract_stem(surface: str, reading: str) -> tuple[str, str]:
-    """Strip common trailing hiragana from surface and reading."""
+def extract_stem(surface: str, reading: str) -> tuple[str, str, bool]:
+    """Strip common trailing hiragana from surface and reading.
+
+    Matches `crates/soh-core/src/dict/ranking.rs::extract_stem`: returns
+    `(stem_surface, stem_reading, exact)`, falling back to exact matching
+    `(surface, reading, True)` when stripping would empty either side or leaves
+    a pure-kana word untouched.
+    """
     s_end = len(surface)
     r_end = len(reading)
     while (
         s_end > 0
         and r_end > 0
         and surface[s_end - 1] == reading[r_end - 1]
-        and is_hiragana(surface[s_end - 1])
+        and is_stem_kana(surface[s_end - 1])
     ):
         s_end -= 1
         r_end -= 1
-    return surface[:s_end], reading[:r_end]
+    if (
+        s_end == 0
+        or r_end == 0
+        or (s_end == len(surface) and all(is_kana(ch) for ch in surface))
+    ):
+        return surface, reading, True
+    return surface[:s_end], reading[:r_end], False
 
 
 def read_utf8_lines(path: pathlib.Path, errors: list[str]) -> list[str] | None:
@@ -115,7 +135,7 @@ def validate_word_pairs(errors: list[str], warnings: list[str]) -> dict:
     header_seen = False
     current_section = "(未分類)"
     seen_rows: set[tuple[str, str, str, str, str]] = set()
-    seen_stems: dict[tuple[str, str, str, str, str], tuple[int, str]] = {}
+    seen_stems: dict[tuple[str, str, bool, str, str, bool, str], tuple[int, str]] = {}
     # group -> (cue_surface, cue_reading) -> dict[target_surface, list[tuple[int, int]]]
     group_cue_targets: dict[
         str, dict[tuple[str, str], dict[str, list[tuple[int, int]]]]
@@ -199,8 +219,8 @@ def validate_word_pairs(errors: list[str], warnings: list[str]) -> dict:
                 f"{WORD_PAIRS_PATH.name}:{lineno}: self-cueing entry ({target_surface}/{target_reading})"
             )
 
-        t_stem_s, t_stem_r = extract_stem(target_surface, target_reading)
-        c_stem_s, c_stem_r = extract_stem(cue_surface, cue_reading)
+        t_stem_s, t_stem_r, t_exact = extract_stem(target_surface, target_reading)
+        c_stem_s, c_stem_r, c_exact = extract_stem(cue_surface, cue_reading)
         if not t_stem_s or not t_stem_r:
             errors.append(
                 f"{WORD_PAIRS_PATH.name}:{lineno}: empty target stem for "
@@ -220,7 +240,7 @@ def validate_word_pairs(errors: list[str], warnings: list[str]) -> dict:
         else:
             seen_rows.add(row_key)
 
-        stem_key = (t_stem_s, t_stem_r, c_stem_s, c_stem_r, position)
+        stem_key = (t_stem_s, t_stem_r, t_exact, c_stem_s, c_stem_r, c_exact, position)
         if stem_key in seen_stems:
             prev_lineno, prev_desc = seen_stems[stem_key]
             errors.append(
@@ -357,7 +377,7 @@ def validate_word_preferences(
             continue
         weight = int(weight_str)
 
-        stem_s, stem_r = extract_stem(surface, reading)
+        stem_s, stem_r, _exact = extract_stem(surface, reading)
         if not stem_s or not stem_r:
             errors.append(
                 f"{WORD_PREFS_PATH.name}:{lineno}: empty stem for {surface!r}/{reading!r}"
