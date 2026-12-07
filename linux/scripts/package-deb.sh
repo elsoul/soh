@@ -4,7 +4,7 @@
 # Debian/Ubuntu binary package (`target/packages/soh-ibus_<version>_<arch>.deb`).
 #
 # Run `linux/scripts/build.sh` and `linux/scripts/check.sh` on Ubuntu first, then:
-#   linux/scripts/package-deb.sh [--version 0.3.7] [--arch amd64]
+#   linux/scripts/package-deb.sh [--version 0.4.0] [--arch amd64]
 #
 # Use `--stage-only` to stage and validate the package tree, control metadata,
 # icons, and legal files without invoking `dpkg-deb` (works on non-Linux hosts
@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE_SRC="$ROOT/target/linux"
 PKG_DIR="$ROOT/target/packages"
 WORK="$STAGE_SRC/deb-work"
-VERSION="0.3.7"
+VERSION="0.4.0"
 RELEASE_DATE="${SOH_RELEASE_DATE:-2026-12-07}"
 ARCH=""
 STAGE_ONLY=0
@@ -126,7 +126,9 @@ OUT_DEB="$PKG_DIR/${PKG_NAME}_${VERSION}_${ARCH}.deb"
 rm -rf "$PKG_ROOT"
 mkdir -p \
   "$PKG_ROOT/DEBIAN" \
+  "$PKG_ROOT/usr/bin" \
   "$PKG_ROOT/usr/libexec" \
+  "$PKG_ROOT/usr/share/applications" \
   "$PKG_ROOT/usr/share/ibus/component" \
   "$PKG_ROOT/usr/share/metainfo" \
   "$PKG_ROOT/usr/share/soh/notices" \
@@ -140,6 +142,8 @@ mkdir -p \
 if [ -x "$BIN_SRC" ]; then
   install -m 0755 "$BIN_SRC" "$PKG_ROOT/usr/libexec/ibus-engine-soh"
 fi
+install -m 0755 "$ROOT/linux/scripts/soh-setup.sh" "$PKG_ROOT/usr/bin/soh-setup"
+install -m 0644 "$ROOT/linux/ibus/nl.elsoul.soh.setup.desktop" "$PKG_ROOT/usr/share/applications/nl.elsoul.soh.setup.desktop"
 
 sed -e "s|@EXEC_PATH@|/usr/libexec/ibus-engine-soh|g" \
     -e "s|@VERSION@|$VERSION|g" \
@@ -242,6 +246,7 @@ Installed-Size: ${INSTALLED_SIZE_KB}
 Maintainer: ELSOUL LABO B.V. <labo@elsoul.nl>
 Homepage: https://soh.elsoul.nl
 Depends: ${DEB_DEPENDS}
+Recommends: zenity, python3
 Description: Japanese input that reads intent (on-device Rust IME + 102 MB LM)
  Soh (ソウ) is a 100% on-device, zero-network Japanese input method for Ubuntu /
  IBus powered by a memory-safe Rust conversion core and a 102.4 MB Apache-2.0
@@ -249,9 +254,9 @@ Description: Japanese input that reads intent (on-device Rust IME + 102 MB LM)
  conditioned on your preceding paragraph context with pollution-free personal
  learning.
  .
- Quick Setup after installation:
-  1. Open Ubuntu Settings -> Keyboard -> Input Sources -> + -> Japanese -> Soh.
-  2. Run "ibus write-cache && ibus restart" as your normal user (or re-login).
+ One-Click Easy Setup after installation:
+  - Open "Soh Easy Setup" (Soh かんたん初期設定) from Applications and click Yes,
+    OR run "soh-setup --yes" as your normal user to add and activate Soh automatically.
  .
  Publisher: ELSOUL LABO B.V. (https://soh.elsoul.nl)
  License: Apache-2.0 (code & Soh-LM v2 weights); BSD-3-Clause (Mozc dictionary data).
@@ -270,12 +275,11 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 if [ "$1" = "configure" ]; then
   if [ -n "${2:-}" ]; then
-    echo "soh-ibus: upgraded from $2. To activate the updated engine in your desktop session, run as your normal user (not sudo):"
+    echo "soh-ibus: upgraded from $2. To activate the updated engine in your desktop session, open 'Soh Easy Setup' or run as your normal user:"
   else
-    echo "soh-ibus: installed. To activate Soh in your desktop session, run as your normal user (not sudo):"
+    echo "soh-ibus: installed. To enable & activate Soh in one step, open 'Soh Easy Setup' (Soh かんたん初期設定) from Applications or run as your normal user:"
   fi
-  echo "  ibus write-cache && ibus restart"
-  echo "  (or log out and back in)"
+  echo "  soh-setup --yes"
   if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
     USER_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
     if [ -n "$USER_HOME" ] && [ -f "$USER_HOME/.local/share/ibus/component/soh.xml" ]; then
@@ -307,6 +311,9 @@ if command -v xmllint >/dev/null 2>&1; then
 fi
 if command -v appstreamcli >/dev/null 2>&1; then
   appstreamcli validate --no-net "$PKG_ROOT/usr/share/metainfo/nl.elsoul.soh.ibus.metainfo.xml"
+fi
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  desktop-file-validate "$PKG_ROOT/usr/share/applications/nl.elsoul.soh.setup.desktop"
 fi
 
 echo "staged deb tree: $PKG_ROOT (Installed-Size: ${INSTALLED_SIZE_KB} KB)"

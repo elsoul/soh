@@ -2648,3 +2648,171 @@ fn resize_focused_demotes_detached_kana_digit_and_forwards_lm_prefix() {
     assert_eq!(grown.preedit, "向こうにお願い");
     assert_eq!(grown.segment_count, 2);
 }
+
+#[test]
+fn diverse_confusion_set_probes_rescue_buried_later_clause_and_recombine_spans() {
+    use crate::dict::compile::{compile, Source};
+    use crate::dict::Image;
+
+    // Build a 4-clause synthetic dictionary where Clauses 0..2 each have 3 close
+    // low-cost variants (+40, +80 -> 3^3 = 27 combinations within +240 cost that
+    // crowd out flat global N-best), while Clause 3 has a +1400 domain homophone
+    // (`決裁` vs `決済`) that the LM strongly prefers.
+    let meta = "\
+label\tdiverse-probe-test
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t1\t1\t9000\t2000
+number\t1\t1\t900
+literal\t1\t1\t900
+symbol\t1\t1\t900
+";
+    let entries = "\
+あさ\t朝\t1\t1\t1000
+あさ\t麻\t1\t1\t1040
+あさ\t浅\t1\t1\t1080
+ひる\t昼\t1\t1\t1000
+ひる\t蛭\t1\t1\t1040
+ひる\t干る\t1\t1\t1080
+よる\t夜\t1\t1\t1000
+よる\t寄る\t1\t1\t1040
+よる\t因る\t1\t1\t1080
+は\tは\t2\t2\t100
+も\tも\t2\t2\t100
+に\tに\t2\t2\t100
+けっさい\t決済\t1\t1\t2000
+けっさい\t決裁\t1\t1\t3400
+";
+    let connection = "3 3\n* * 200\n1 2 0\n2 1 100\n";
+    let boundary = "* * 1\n* 2 0\n";
+    let compiled = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .unwrap();
+    let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+    let engine = Engine::with_dictionary(dict);
+
+    struct PreferKessaiLm;
+    impl SentenceReranker for PreferKessaiLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| {
+                        let mut score = -20.0f32;
+                        if s.starts_with("朝は昼も夜に") {
+                            score += 4.0;
+                        }
+                        if s.ends_with("決裁") {
+                            score += 6.0;
+                        }
+                        score
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "prefer-kessai"
+        }
+    }
+
+    let reading = Reading::untyped("あさはひるもよるにけっさい");
+    let base_segs = engine.convert(&reading, 0..reading.len());
+    let base_text: String = base_segs
+        .iter()
+        .map(|seg| seg.candidates[0].surface.as_str())
+        .collect();
+    assert_eq!(base_text, "朝は昼も夜に決済");
+
+    let lm_segs = engine.convert_with_lm(&reading, 0..reading.len(), Some(&PreferKessaiLm));
+    let lm_text: String = lm_segs
+        .iter()
+        .map(|seg| seg.candidates[0].surface.as_str())
+        .collect();
+    assert_eq!(
+        lm_text, "朝は昼も夜に決裁",
+        "morpheme/clause probe + diverse shortlist must rescue buried 4th-clause homophone"
+    );
+
+    // Intra-segment two-word compound recombination: `じき + こうてい` inside a
+    // single compound segment (`boundary` = 0 between POS 1 and POS 1).
+    let comp_boundary = "* * 0\n";
+    let comp_entries = "\
+じき\t時期\t1\t1\t1000
+じき\t次期\t1\t1\t1300
+こうてい\t工程\t1\t1\t1000
+こうてい\t皇帝\t1\t1\t1350
+";
+    let comp_compiled = compile(&Source {
+        meta,
+        entries: &[comp_entries],
+        connection,
+        boundary: comp_boundary,
+    })
+    .unwrap();
+    let comp_dict = Dictionary::from_image(Image::new(comp_compiled.image)).unwrap();
+    let p_base = SentencePath {
+        cost: 2000,
+        words: vec![
+            crate::candidate::Word {
+                reading: "じき".into(),
+                surface: "時期".into(),
+                left: 1,
+                right: 1,
+                cost: 1000,
+                from_dictionary: true,
+            },
+            crate::candidate::Word {
+                reading: "こうてい".into(),
+                surface: "工程".into(),
+                left: 1,
+                right: 1,
+                cost: 1000,
+                from_dictionary: true,
+            },
+        ],
+        segments: std::iter::once(0..2).collect(),
+    };
+    let mut p_left = p_base.clone();
+    p_left.cost = 2300;
+    p_left.words[0].surface = "次期".into();
+    let mut p_right = p_base.clone();
+    p_right.cost = 2350;
+    p_right.words[1].surface = "皇帝".into();
+
+    struct IntraSegRecombLm;
+    impl SentenceReranker for IntraSegRecombLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "時期工程" => -20.0,
+                        "次期工程" => -15.5,
+                        "時期皇帝" => -15.0,
+                        _ => -25.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "intra-seg-recomb"
+        }
+    }
+
+    let paths = vec![p_base, p_left, p_right];
+    let mut costs = vec![2000, 2300, 2350];
+    let (_out, ov) = super::lm_rerank::apply_lm_rerank_factorized(
+        comp_dict.view(),
+        &mut costs,
+        &paths,
+        &IntraSegRecombLm,
+        None,
+        true,
+    );
+    let ov = ov.expect("non-overlapping words inside one compound segment must recombine");
+    assert_eq!(ov.replacements, vec![(0, "次期皇帝".to_owned())]);
+}

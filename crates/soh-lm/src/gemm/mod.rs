@@ -31,11 +31,11 @@ use crate::pool::{LmPool, WorkerScratch};
 /// matrices while parallelizing every real Transformer projection).
 const PARALLEL_LINEAR_MIN_OPS: usize = 512 * 1024;
 
-/// Target `f32` elements per layer linear-projection tile (`768K * 4 = 3 MiB`).
-/// Sized so every GPT-2 (`1536 × 512`, `1024 × 512`) and Llama (`1536 × 512`,
-/// `512 × 1536`) projection executes in one single zero-copy tile without
+/// Target `f32` elements per layer linear-projection tile (`1024K * 4 = 4 MiB`).
+/// Sized so every GPT-2 (`1536 × 512`, `1024 × 512`) and Llama (`2048 × 512`,
+/// `512 × 2048`) projection executes in one single zero-copy tile without
 /// remainder-tile tail dispatch or `y_tile -> out` copies.
-const LAYER_TARGET_TILE_ELEMS: usize = 768 * 1024;
+const LAYER_TARGET_TILE_ELEMS: usize = 1024 * 1024;
 
 /// Target `f32` elements per `lm_head` vocabulary tile.
 ///
@@ -670,6 +670,84 @@ fn vma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
     vma_f32_fallback(a, b, c, dst);
 }
 
+/// Fast, auto-vectorizable `exp(x)` for arbitrary `x` clamped to `[-87.0, 87.0]`
+/// so `exp(x)` never overflows `f32::MAX` (relative error `< 4e-6` inside range).
+#[cfg(not(target_os = "macos"))]
+#[inline(always)]
+pub(crate) fn fast_exp_clamped(x: f32) -> f32 {
+    const LN2_HI: f32 = 0.693_145_75;
+    const LN2_LO: f32 = 1.428_606_8e-6;
+    let xc = x.clamp(-87.0, 87.0);
+    let kf = (xc * core::f32::consts::LOG2_E).round();
+    let r = (xc - kf * LN2_HI) - kf * LN2_LO;
+    let p =
+        1.0 + r * (1.0 + r * (0.5 + r * (0.166_666_67 + r * (0.041_666_668 + r * 0.008_333_334))));
+    let ki = kf as i32;
+    let pow2 = f32::from_bits(((ki + 127) as u32) << 23);
+    p * pow2
+}
+
+/// Pure-Rust branchless SwiGLU (`gate[i] = (gate[i] * up[i]) / (1 + exp(-gate[i]))`).
+#[cfg(not(target_os = "macos"))]
+#[inline]
+pub(crate) fn swiglu_inplace_fallback(gate: &mut [f32], up: &[f32]) {
+    assert_eq!(gate.len(), up.len());
+    let (g_chunks, g_rem) = gate.as_chunks_mut::<4>();
+    let (u_chunks, u_rem) = up.as_chunks::<4>();
+    for (gc, uc) in g_chunks.iter_mut().zip(u_chunks.iter()) {
+        let e0 = fast_exp_clamped(-gc[0]);
+        let e1 = fast_exp_clamped(-gc[1]);
+        let e2 = fast_exp_clamped(-gc[2]);
+        let e3 = fast_exp_clamped(-gc[3]);
+        gc[0] = (gc[0] * uc[0]) / (1.0 + e0);
+        gc[1] = (gc[1] * uc[1]) / (1.0 + e1);
+        gc[2] = (gc[2] * uc[2]) / (1.0 + e2);
+        gc[3] = (gc[3] * uc[3]) / (1.0 + e3);
+    }
+    for (g, &u) in g_rem.iter_mut().zip(u_rem.iter()) {
+        let e = fast_exp_clamped(-*g);
+        *g = (*g * u) / (1.0 + e);
+    }
+}
+
+/// Vectorized in-place SwiGLU activation (`gate = silu(gate) * up`).
+///
+/// Uses `Accelerate` `vvexpf` over L1-resident stack chunks on macOS and
+/// branchless 4-way unrolled `fast_exp_clamped` on non-macOS targets.
+#[cfg(target_os = "macos")]
+#[inline]
+pub(crate) fn swiglu_inplace_fast(gate: &mut [f32], up: &[f32]) {
+    assert_eq!(gate.len(), up.len());
+    const CHUNK: usize = 512;
+    let mut tmp = [0.0f32; CHUNK];
+    let mut offset = 0usize;
+    while offset < gate.len() {
+        let n = (gate.len() - offset).min(CHUNK);
+        let g_slice = &mut gate[offset..offset + n];
+        let u_slice = &up[offset..offset + n];
+        for j in 0..n {
+            tmp[j] = (-g_slice[j]).clamp(-87.0, 87.0);
+        }
+        let n_i32 = n as i32;
+        let ptr = tmp.as_mut_ptr();
+        // SAFETY: `tmp` has `CHUNK >= n` contiguous `f32` elements and `vvexpf`
+        // supports in-place operation (`y == x`) via a single mutable pointer.
+        unsafe {
+            vvexpf(ptr, ptr, &n_i32);
+        }
+        for j in 0..n {
+            g_slice[j] = (g_slice[j] * u_slice[j]) / (1.0 + tmp[j]);
+        }
+        offset += n;
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+pub(crate) fn swiglu_inplace_fast(gate: &mut [f32], up: &[f32]) {
+    swiglu_inplace_fallback(gate, up);
+}
+
 /// Fast, auto-vectorizable `exp(x)` for `x <= 0.0` (relative error `< 4e-6`).
 /// Clamps at `-88.0` where `exp(x)` underflows to zero in `f32`.
 #[inline(always)]
@@ -1127,30 +1205,69 @@ unsafe fn linear_q8_cols_inplace(
         return;
     }
 
-    #[allow(unused_mut)]
-    let mut ran_avx2 = false;
+    #[cfg(any(target_os = "macos", feature = "cblas"))]
+    let ran_fast = {
+        let need = cols * k;
+        if w_tile.len() < need {
+            w_tile.resize(need, 0.0);
+        }
+        unpack_i8_to_f32(b_raw, &mut w_tile[..need]);
+        let mi = i32::try_from(m).expect("linear_q8_cols_inplace: m exceeds i32");
+        let ni = i32::try_from(cols).expect("linear_q8_cols_inplace: cols exceeds i32");
+        let ki = i32::try_from(k).expect("linear_q8_cols_inplace: k exceeds i32");
+        let ldci = i32::try_from(ldc).expect("linear_q8_cols_inplace: ldc exceeds i32");
+        // SAFETY: `a` has >= `m * k` f32s (`lda = k`), `w_tile` has >= `cols * k`
+        // f32s (`ldb = k`), and caller guarantees exclusive ownership of columns
+        // `col_start..col_start + cols` across rows `0..m` with stride `ldc >= col_end`.
+        unsafe {
+            cblas_sgemm(
+                CBLAS_ROW_MAJOR,
+                CBLAS_NO_TRANS,
+                CBLAS_TRANS,
+                mi,
+                ni,
+                ki,
+                1.0,
+                a.as_ptr(),
+                ki,
+                w_tile.as_ptr(),
+                ki,
+                0.0,
+                c_ptr.add(col_start),
+                ldci,
+            );
+        }
+        true
+    };
     #[cfg(all(
         not(target_os = "macos"),
         not(feature = "cblas"),
         target_arch = "x86_64"
     ))]
+    let ran_fast = if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")
     {
-        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
-            let need = cols.min(4) * k;
-            if w_tile.len() < need {
-                w_tile.resize(need, 0.0);
-            }
-            // SAFETY: Runtime check verified `avx2` + `fma`; `w_tile` holds at
-            // least `cols.min(4) * k` floats, and caller guarantees exclusive
-            // ownership of columns `col_start..col_end`.
-            unsafe {
-                avx2::sgemm_nt_q8_cols_avx2(m, col_start, col_end, ldc, k, a, b_raw, w_tile, c_ptr);
-            }
-            ran_avx2 = true;
+        let need = cols.min(4) * k;
+        if w_tile.len() < need {
+            w_tile.resize(need, 0.0);
         }
-    }
+        // SAFETY: Runtime check verified `avx2` + `fma`; `w_tile` holds at
+        // least `cols.min(4) * k` floats, and caller guarantees exclusive
+        // ownership of columns `col_start..col_end`.
+        unsafe {
+            avx2::sgemm_nt_q8_cols_avx2(m, col_start, col_end, ldc, k, a, b_raw, w_tile, c_ptr);
+        }
+        true
+    } else {
+        false
+    };
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(feature = "cblas"),
+        not(target_arch = "x86_64")
+    ))]
+    let ran_fast = false;
 
-    if !ran_avx2 {
+    if !ran_fast {
         // Pure-Rust fallback (used on Linux `aarch64` without `cblas` and in
         // macOS unit tests exercising the parallel worker pool).
         if w_tile.len() < k {
@@ -1799,6 +1916,42 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn swiglu_inplace_fast_matches_reference_across_chunks_and_extremes() {
+        let len = 1105usize; // spans >2 chunks of 512 + tail remainder
+        let mut gate: Vec<f32> = (0..len)
+            .map(|i| match i {
+                0 => -120.0,
+                1 => -88.0,
+                2 => 0.0,
+                3 => 88.0,
+                4 => 120.0,
+                _ => ((i as f32) - 550.0) * 0.03,
+            })
+            .collect();
+        let up: Vec<f32> = (0..len).map(|i| ((i % 23) as f32 - 11.0) * 0.25).collect();
+        let expected: Vec<f32> = gate
+            .iter()
+            .zip(up.iter())
+            .map(|(&g, &u)| {
+                let sig = if g >= 0.0 {
+                    1.0 / (1.0 + (-g).exp())
+                } else {
+                    let e = g.exp();
+                    e / (1.0 + e)
+                };
+                g * sig * u
+            })
+            .collect();
+        swiglu_inplace_fast(&mut gate, &up);
+        for (i, (&got, &want)) in gate.iter().zip(expected.iter()).enumerate() {
+            assert!(
+                got.is_finite() && (got - want).abs() < 1e-4,
+                "idx={i}: got={got} want={want}"
+            );
         }
     }
 }

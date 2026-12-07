@@ -3,7 +3,7 @@
 ; registration (ja-JP), automatic logon launch, and clean upgrade/uninstall.
 
 #ifndef AppVersion
-  #define AppVersion "0.3.7"
+  #define AppVersion "0.4.0"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\..\target\windows"
@@ -62,12 +62,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Messages]
 japanese.WelcomeLabel2=[name/ver] をコンピューターにインストールします。%n%nSoh（ソウ）は、メモリ安全な Rust コアと 100%% Apache-2.0 のオンデバイス言語モデル（Soh-LM v2）を搭載した完全オフライン日本語 IME です（外部通信 0 バイト）。%n%n続行する前に、開いているアプリでの作業内容を保存しておくことをおすすめします。
 english.WelcomeLabel2=This will install [name/ver] on your computer.%n%nSoh is a 100%% on-device, zero-network Japanese Input Method powered by a memory-safe Rust core and an Apache-2.0 local language model (Soh-LM v2).%n%nIt is recommended that you save any open work before continuing.
-japanese.FinishedLabel=コンピューターへの [name] のインストールが完了しました。%n%nすぐに入力を始めるには：%n  1. 「Win + Space」（またはタスクバー右下の言語表示）で「Soh」を選択します。%n  2. 「半角/全角」「Alt + `」「Ctrl + Space」またはタスクバーの「あ / A」で、ひらがな入力と直接入力を切り替えられます。
-english.FinishedLabel=Setup has finished installing [name] on your computer.%n%nQuick Start:%n  1. Press "Win + Space" (or click the taskbar language indicator) to select "Soh".%n  2. Toggle Hiragana (あ) and Direct (A) input anytime with "Zenkaku/Hankaku", "Alt + `", "Ctrl + Space", or the taskbar "あ / A" indicator.
+japanese.FinishedLabel=コンピューターへの [name] のインストールが完了しました。%n%n下のチェックを入れたまま「完了」を押すと、すぐに Soh が既定の日本語入力に切り替わり、そのまま入力を始められます。%n  • 入力言語の切り替え：「Win + Space」（またはタスクバー右下の言語表示）%n  • ひらがな／直接入力の切り替え：「半角/全角」「Alt + `」「Ctrl + Space」またはタスクバーの「あ / A」
+english.FinishedLabel=Setup has finished installing [name] on your computer.%n%nLeave the option below checked and click Finish to make Soh your active Japanese input method immediately.%n  • Switch input methods anytime: "Win + Space" (or taskbar language indicator)%n  • Toggle Hiragana (あ) / Direct (A): "Zenkaku/Hankaku", "Alt + `", "Ctrl + Space", or taskbar "あ / A"
 
 [CustomMessages]
 japanese.StatusRegisteringTsf=Soh 日本語入力 (TSF) を登録しています...
 english.StatusRegisteringTsf=Registering Soh Japanese Input (TSF)...
+japanese.ActivateSohNow=今すぐ Soh を既定の日本語入力に切り替える（推奨）
+english.ActivateSohNow=Set Soh as my active Japanese input method now (Recommended)
 
 [Files]
 Source: "{#BuildDir}\soh_tsf.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
@@ -88,8 +90,10 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 ; Register TSF COM DLL (ja-JP profile + AppContainer/Immersive categories + official Soh icon).
 Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\soh_tsf.dll"""; StatusMsg: "{cm:StatusRegisteringTsf}"; Flags: runhidden waituntilterminated
-; Start soh-server.exe immediately in the current user session.
-Filename: "{app}\soh-server.exe"; Flags: nowait postinstall runasoriginaluser skipifsilent
+; Start soh-server.exe immediately in the current user session without adding a second Finish checkbox.
+Filename: "{app}\soh-server.exe"; Flags: nowait runasoriginaluser
+; Activate Soh as the default & active Japanese TSF profile in the user's session (1-click ready-to-type).
+Filename: "{sys}\rundll32.exe"; Parameters: """{app}\soh_tsf.dll"",ActivateSohImeW"; Description: "{cm:ActivateSohNow}"; Flags: postinstall runasoriginaluser runhidden waituntilterminated
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM soh-server.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopSohServer"

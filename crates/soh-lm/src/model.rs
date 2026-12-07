@@ -12,7 +12,6 @@
 //! each node attends only to its ancestors, producing mathematically identical
 //! activations while cutting FLOPs by 1.5–2.5x on realistic Japanese sentences.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -22,7 +21,8 @@ use crate::format::{
 };
 use crate::gemm::{
     fast_exp_neg, linear_quant_group, lm_head_tile_lse_row, lm_head_tile_lse_row_unscaled,
-    sgemm_nt, sgemm_nt_q8, tile_rows_for_lm_head, unpack_q6_0_to_f32, LinearTarget,
+    sgemm_nt, sgemm_nt_q8, swiglu_inplace_fast, tile_rows_for_lm_head, unpack_q6_0_to_f32,
+    LinearTarget,
 };
 use crate::pool::{LmPool, WorkerScratch};
 
@@ -165,12 +165,23 @@ pub(crate) fn score_sequences_with_stats(
     let vocab_size = header.vocab_size as usize;
 
     // Build exact causal prefix tree over all active input positions `0..L_b-1`
-    // (the final token is only a prediction target when `add_eos = false`).
-    let mut prefix_to_node: HashMap<&[u32], usize> = HashMap::new();
-    let mut node_token: Vec<u32> = Vec::new();
-    let mut node_pos: Vec<usize> = Vec::new();
-    let mut ancestors: Vec<Vec<usize>> = Vec::new();
-    let mut targets: Vec<(usize, usize, u32)> = Vec::new();
+    // (the final token is only a prediction target when `add_eos = false`)
+    // using a flat sibling-linked trie and flat ancestor buffer (zero HashMap,
+    // zero per-node Vec heap allocations, dropped at function exit so zero user
+    // token IDs ever persist across conversions).
+    let est_nodes: usize = sequences
+        .iter()
+        .map(|s| s.len().saturating_sub(1))
+        .sum::<usize>()
+        .max(1);
+    let mut node_token: Vec<u32> = Vec::with_capacity(est_nodes);
+    let mut node_pos: Vec<usize> = Vec::with_capacity(est_nodes);
+    let mut first_child: Vec<u32> = Vec::with_capacity(est_nodes);
+    let mut next_sibling: Vec<u32> = Vec::with_capacity(est_nodes);
+    let mut root_first: u32 = u32::MAX;
+    let mut anc_flat: Vec<usize> = Vec::with_capacity(est_nodes.saturating_mul(8));
+    let mut anc_ranges: Vec<(usize, usize)> = Vec::with_capacity(est_nodes);
+    let mut targets: Vec<(usize, usize, u32)> = Vec::with_capacity(est_nodes);
     let mut max_active_len = 0usize;
 
     for (b, seq) in sequences.iter().enumerate() {
@@ -188,23 +199,43 @@ pub(crate) fn score_sequences_with_stats(
             if (tok as usize) >= vocab_size || (target as usize) >= vocab_size {
                 return None;
             }
-            let prefix = &seq[..=t];
-            let u = match prefix_to_node.get(prefix) {
-                Some(&existing) => existing,
+            let mut cur = if t == 0 {
+                root_first
+            } else {
+                first_child[prev_node]
+            };
+            let mut found = None;
+            while cur != u32::MAX {
+                let idx = cur as usize;
+                if node_token[idx] == tok {
+                    found = Some(idx);
+                    break;
+                }
+                cur = next_sibling[idx];
+            }
+            let u = match found {
+                Some(existing) => existing,
                 None => {
                     let idx = node_token.len();
+                    let idx_u32 = u32::try_from(idx).ok()?;
                     node_token.push(tok);
                     node_pos.push(t);
-                    let mut chain = if t == 0 {
-                        Vec::with_capacity(1)
+                    first_child.push(u32::MAX);
+                    if t == 0 {
+                        next_sibling.push(root_first);
+                        root_first = idx_u32;
+                        let start = anc_flat.len();
+                        anc_flat.push(idx);
+                        anc_ranges.push((start, anc_flat.len()));
                     } else {
-                        let mut c_anc = Vec::with_capacity(ancestors[prev_node].len() + 1);
-                        c_anc.extend_from_slice(&ancestors[prev_node]);
-                        c_anc
-                    };
-                    chain.push(idx);
-                    ancestors.push(chain);
-                    prefix_to_node.insert(prefix, idx);
+                        next_sibling.push(first_child[prev_node]);
+                        first_child[prev_node] = idx_u32;
+                        let (p_start, p_end) = anc_ranges[prev_node];
+                        let start = anc_flat.len();
+                        anc_flat.extend_from_within(p_start..p_end);
+                        anc_flat.push(idx);
+                        anc_ranges.push((start, anc_flat.len()));
+                    }
                     idx
                 }
             };
@@ -254,7 +285,8 @@ pub(crate) fn score_sequences_with_stats(
                 w,
                 &node_token,
                 &node_pos,
-                &ancestors,
+                &anc_flat,
+                &anc_ranges,
                 &lm_nodes,
                 max_active_len,
                 c,
@@ -275,7 +307,8 @@ pub(crate) fn score_sequences_with_stats(
                 w,
                 &node_token,
                 &node_pos,
-                &ancestors,
+                &anc_flat,
+                &anc_ranges,
                 &lm_nodes,
                 max_active_len,
                 c,
@@ -593,7 +626,8 @@ fn forward_gpt2(
     weights: &Gpt2Weights,
     node_token: &[u32],
     node_pos: &[usize],
-    ancestors: &[Vec<usize>],
+    anc_flat: &[usize],
+    anc_ranges: &[(usize, usize)],
     lm_nodes: &[usize],
     max_active_len: usize,
     c: usize,
@@ -671,7 +705,16 @@ fn forward_gpt2(
             return false;
         }
 
-        causal_attention_tree(qkv, ancestors, c, n_head, head_dim, attn_scores, attn_out);
+        causal_attention_tree(
+            qkv,
+            anc_flat,
+            anc_ranges,
+            c,
+            n_head,
+            head_dim,
+            attn_scores,
+            attn_out,
+        );
 
         if !linear_quant_group(
             buf,
@@ -753,7 +796,8 @@ fn forward_llama(
     weights: &LlamaWeights,
     node_token: &[u32],
     node_pos: &[usize],
-    ancestors: &[Vec<usize>],
+    anc_flat: &[usize],
+    anc_ranges: &[(usize, usize)],
     lm_nodes: &[usize],
     max_active_len: usize,
     c: usize,
@@ -857,7 +901,8 @@ fn forward_llama(
             q,
             k,
             v,
-            ancestors,
+            anc_flat,
+            anc_ranges,
             n_head,
             n_kv_head,
             head_dim,
@@ -1006,9 +1051,11 @@ fn layer_norm_indexed(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn causal_attention_tree(
     qkv: &[f32],
-    ancestors: &[Vec<usize>],
+    anc_flat: &[usize],
+    anc_ranges: &[(usize, usize)],
     c: usize,
     n_head: usize,
     head_dim: usize,
@@ -1018,7 +1065,8 @@ fn causal_attention_tree(
     let stride = 3 * c;
     let scale = 1.0f32 / (head_dim as f32).sqrt();
 
-    for (u, chain) in ancestors.iter().enumerate() {
+    for (u, &(a_start, a_end)) in anc_ranges.iter().enumerate() {
+        let chain = &anc_flat[a_start..a_end];
         let len = chain.len();
         for h in 0..n_head {
             let h_off = h * head_dim;
@@ -1032,11 +1080,7 @@ fn causal_attention_tree(
             for (s, &anc) in chain.iter().enumerate() {
                 let k_base = anc * stride + k_off;
                 let k = &qkv[k_base..k_base + head_dim];
-                let mut dot = 0.0f32;
-                for d in 0..head_dim {
-                    dot += q[d] * k[d];
-                }
-                let sc = dot * scale;
+                let sc = dot_f32_unrolled(q, k) * scale;
                 scores[s] = sc;
                 if sc > max_sc {
                     max_sc = sc;
@@ -1058,12 +1102,68 @@ fn causal_attention_tree(
                 let w = prob_unnorm * inv_sum;
                 let v_base = anc * stride + v_off;
                 let v = &qkv[v_base..v_base + head_dim];
-                for d in 0..head_dim {
-                    dst[d] += w * v[d];
-                }
+                axpy_f32_unrolled(dst, v, w);
             }
         }
     }
+}
+
+#[inline(always)]
+fn dot_f32_unrolled(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert_eq!(a.len(), b.len());
+    let (ac, ar) = a.as_chunks::<4>();
+    let (bc, br) = b.as_chunks::<4>();
+    let mut s0 = 0.0f32;
+    let mut s1 = 0.0f32;
+    let mut s2 = 0.0f32;
+    let mut s3 = 0.0f32;
+    for (x, y) in ac.iter().zip(bc.iter()) {
+        s0 += x[0] * y[0];
+        s1 += x[1] * y[1];
+        s2 += x[2] * y[2];
+        s3 += x[3] * y[3];
+    }
+    let mut total = (s0 + s1) + (s2 + s3);
+    for (&x, &y) in ar.iter().zip(br.iter()) {
+        total += x * y;
+    }
+    total
+}
+
+#[inline(always)]
+fn axpy_f32_unrolled(dst: &mut [f32], src: &[f32], w: f32) {
+    debug_assert_eq!(dst.len(), src.len());
+    let (dc, dr) = dst.as_chunks_mut::<4>();
+    let (sc, sr) = src.as_chunks::<4>();
+    for (d, s) in dc.iter_mut().zip(sc.iter()) {
+        d[0] += w * s[0];
+        d[1] += w * s[1];
+        d[2] += w * s[2];
+        d[3] += w * s[3];
+    }
+    for (d, &s) in dr.iter_mut().zip(sr.iter()) {
+        *d += w * s;
+    }
+}
+
+#[inline(always)]
+fn sum_sq_f32_unrolled(row: &[f32]) -> f32 {
+    let (chunks, rem) = row.as_chunks::<4>();
+    let mut s0 = 0.0f32;
+    let mut s1 = 0.0f32;
+    let mut s2 = 0.0f32;
+    let mut s3 = 0.0f32;
+    for ch in chunks {
+        s0 += ch[0] * ch[0];
+        s1 += ch[1] * ch[1];
+        s2 += ch[2] * ch[2];
+        s3 += ch[3] * ch[3];
+    }
+    let mut total = (s0 + s1) + (s2 + s3);
+    for &v in rem {
+        total += v * v;
+    }
+    total
 }
 
 #[inline]
@@ -1072,10 +1172,7 @@ fn rms_norm(x: &[f32], rows: usize, cols: usize, weight: &[f32], eps: f32, out: 
     for r in 0..rows {
         let row = &x[r * cols..(r + 1) * cols];
         let dst = &mut out[r * cols..(r + 1) * cols];
-        let mut sq_sum = 0.0f32;
-        for &v in row {
-            sq_sum += v * v;
-        }
+        let sq_sum = sum_sq_f32_unrolled(row);
         let inv_rms = 1.0f32 / (sq_sum * inv_cols + eps).sqrt();
         for c in 0..cols {
             dst[c] = row[c] * inv_rms * weight[c];
@@ -1096,10 +1193,7 @@ fn rms_norm_indexed(
     for (dst_idx, &src_row) in rows.iter().enumerate() {
         let row = &x[src_row * cols..(src_row + 1) * cols];
         let dst = &mut out[dst_idx * cols..(dst_idx + 1) * cols];
-        let mut sq_sum = 0.0f32;
-        for &v in row {
-            sq_sum += v * v;
-        }
+        let sq_sum = sum_sq_f32_unrolled(row);
         let inv_rms = 1.0f32 / (sq_sum * inv_cols + eps).sqrt();
         for c in 0..cols {
             dst[c] = row[c] * inv_rms * weight[c];
@@ -1165,7 +1259,8 @@ fn causal_attention_tree_gqa(
     q: &[f32],
     k: &[f32],
     v: &[f32],
-    ancestors: &[Vec<usize>],
+    anc_flat: &[usize],
+    anc_ranges: &[(usize, usize)],
     n_head: usize,
     n_kv_head: usize,
     head_dim: usize,
@@ -1177,7 +1272,8 @@ fn causal_attention_tree_gqa(
     let group_size = n_head / n_kv_head;
     let scale = 1.0f32 / (head_dim as f32).sqrt();
 
-    for (u, chain) in ancestors.iter().enumerate() {
+    for (u, &(a_start, a_end)) in anc_ranges.iter().enumerate() {
+        let chain = &anc_flat[a_start..a_end];
         let len = chain.len();
         for h in 0..n_head {
             let kv_h = h / group_size;
@@ -1189,11 +1285,7 @@ fn causal_attention_tree_gqa(
             for (s, &anc) in chain.iter().enumerate() {
                 let k_base = anc * kv_dim + kv_off;
                 let k_vec = &k[k_base..k_base + head_dim];
-                let mut dot = 0.0f32;
-                for d in 0..head_dim {
-                    dot += q_vec[d] * k_vec[d];
-                }
-                let sc = dot * scale;
+                let sc = dot_f32_unrolled(q_vec, k_vec) * scale;
                 scores[s] = sc;
                 if sc > max_sc {
                     max_sc = sc;
@@ -1215,9 +1307,7 @@ fn causal_attention_tree_gqa(
                 let w = prob_unnorm * inv_sum;
                 let v_base = anc * kv_dim + kv_off;
                 let v_vec = &v[v_base..v_base + head_dim];
-                for d in 0..head_dim {
-                    dst[d] += w * v_vec[d];
-                }
+                axpy_f32_unrolled(dst, v_vec, w);
             }
         }
     }
@@ -1225,17 +1315,7 @@ fn causal_attention_tree_gqa(
 
 #[inline]
 fn swiglu_inplace(gate: &mut [f32], up: &[f32]) {
-    assert_eq!(gate.len(), up.len());
-    for (g, &u) in gate.iter_mut().zip(up.iter()) {
-        let x = *g;
-        let e = fast_exp_neg(-x.abs());
-        let sig = if x >= 0.0 {
-            1.0 / (1.0 + e)
-        } else {
-            e / (1.0 + e)
-        };
-        *g = x * sig * u;
-    }
+    swiglu_inplace_fast(gate, up);
 }
 
 #[inline]

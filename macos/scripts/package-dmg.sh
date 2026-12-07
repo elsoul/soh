@@ -11,7 +11,7 @@
 #   macos/scripts/package-dmg.sh [options]
 #
 # Options:
-#   --version <ver>        Release version string (default: 0.3.7)
+#   --version <ver>        Release version string (default: 0.4.0)
 #   --pkg <path>           Input .pkg path (default: target/packages/Soh-<ver>-arm64.pkg)
 #   --sign-app <identity>  Developer ID Application signing identity for .dmg (default: unsigned)
 #   -h, --help             Show this help
@@ -103,10 +103,10 @@ https://soh.elsoul.nl
 1. 「Install Soh.pkg」をダブルクリックしてインストールします。
    Double-click "Install Soh.pkg" to install Soh to /Library/Input Methods/Soh.app.
 
-2. システム設定 → キーボード → テキスト入力 → 入力ソース「編集…」→「＋」から
-   「日本語」→「Soh」および「Soh 英数」を追加します。
-   Open System Settings -> Keyboard -> Text Input -> Input Sources -> Edit... -> +,
-   select Japanese, and add "Soh" and "Soh 英数".
+2. インストール完了と同時に「Soh かんたん初期設定」ウィザードが自動で開きます。
+   画面の「はい」ボタンに沿って進めるだけで、すぐに入力を開始できます。
+   "Soh Easy Setup" opens automatically when installation finishes — follow the
+   on-screen button to enable and switch to Soh immediately.
 
 3. すぐ表示されない場合は macOS を一度ログアウトして再ログインしてください。
    If Soh does not appear immediately, log out and log back in once.

@@ -25,12 +25,12 @@
       外部通信ゼロで直前段落の文脈を読み取り、誤学習で普段の変換を壊しません。
     </p>
     <p>
-      After installation, add "Japanese -&gt; Soh" in Ubuntu Settings -&gt; Keyboard -&gt;
-      Input Sources (and run "ibus write-cache &amp;&amp; ibus restart" or re-login).
+      After installation, open "Soh Easy Setup" from Applications (or run
+      "soh-setup --yes") to enable and activate Soh in one click.
     </p>
     <p xml:lang="ja">
-      導入後は Ubuntu の「設定 -&gt; キーボード -&gt; 入力ソース -&gt; ＋ -&gt; 日本語 -&gt; Soh」を追加してください
-      （反映には「ibus write-cache &amp;&amp; ibus restart」または再ログインを実行します）。
+      導入後はアプリ一覧の「Soh かんたん初期設定」を開くか「soh-setup --yes」を実行するだけで、
+      ワンクリックで入力ソース追加と有効化が完了します。
     </p>
   </description>
   <url type="homepage">https://soh.elsoul.nl</url>

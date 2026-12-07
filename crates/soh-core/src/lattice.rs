@@ -15,6 +15,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::ops::Range;
 
 use crate::dict::{IndexKind, View};
 use crate::text::{
@@ -582,6 +583,199 @@ impl<'a> Lattice<'a> {
             }
         }
     }
+
+    /// Computes the exact full-lattice cost of a contiguous `path` covering
+    /// `0..self.len()` with boundary context IDs `left` (BOS) and `right` (EOS).
+    pub(crate) fn path_cost(
+        &self,
+        path: &[u32],
+        left: Option<u16>,
+        right: Option<u16>,
+    ) -> Option<i64> {
+        let (&first_idx, rest) = path.split_first()?;
+        let first = self.nodes.get(first_idx as usize)?;
+        if first.start != 0 {
+            return None;
+        }
+        let mut total = left
+            .map_or(0, |r| self.connection(r, first.left))
+            .saturating_add(i64::from(first.cost));
+        let mut prev = first;
+        for &idx in rest {
+            let node = self.nodes.get(idx as usize)?;
+            if node.start != prev.end {
+                return None;
+            }
+            total = total
+                .saturating_add(self.connection(prev.right, node.left))
+                .saturating_add(i64::from(node.cost));
+            prev = node;
+        }
+        if prev.end != self.len() {
+            return None;
+        }
+        Some(total.saturating_add(self.exit_cost(prev, right)))
+    }
+
+    /// Lists lowest-cost local sub-paths covering scalar range `span`
+    /// (`0 <= span.start < span.end <= self.len()`) conditioned on `left`
+    /// (preceding word's `right` ID) and `right` (following word's `left` ID)
+    /// without rebuilding any dictionary lookups.
+    pub(crate) fn next_best_subspan(
+        &self,
+        span: Range<usize>,
+        left: Option<u16>,
+        right: Option<u16>,
+        margin: Option<i64>,
+        visit: &mut dyn FnMut(i64, &[u32]) -> bool,
+    ) {
+        if span.start >= span.end || span.end > self.len() {
+            return;
+        }
+        let mut sub_cost = vec![UNREACHABLE; self.nodes.len()];
+        let mut by_left: Vec<(u16, i64)> = Vec::new();
+        for pos in span.start..span.end {
+            by_left.clear();
+            let Some(starting) = self.starts.get(pos) else {
+                continue;
+            };
+            for &index in starting {
+                let Some(node) = self.nodes.get(index as usize) else {
+                    continue;
+                };
+                if node.end > span.end {
+                    continue;
+                }
+                let into = if pos == span.start {
+                    left.map_or(0, |r| self.connection(r, node.left))
+                } else if let Some(&(_, cached)) = by_left.iter().find(|k| k.0 == node.left) {
+                    cached
+                } else {
+                    let mut best_into = UNREACHABLE;
+                    for &prev in self.ends.get(pos).map_or(&[][..], Vec::as_slice) {
+                        let (Some(&through), Some(before)) =
+                            (sub_cost.get(prev as usize), self.nodes.get(prev as usize))
+                        else {
+                            continue;
+                        };
+                        if through >= UNREACHABLE || before.start < span.start {
+                            continue;
+                        }
+                        let c = through + self.connection(before.right, node.left);
+                        if c < best_into {
+                            best_into = c;
+                        }
+                    }
+                    by_left.push((node.left, best_into));
+                    best_into
+                };
+                if into < UNREACHABLE {
+                    if let Some(slot) = sub_cost.get_mut(index as usize) {
+                        *slot = into + i64::from(node.cost);
+                    }
+                }
+            }
+        }
+
+        let end_nodes = self.ends.get(span.end).map_or(&[][..], Vec::as_slice);
+        let best_total = end_nodes
+            .iter()
+            .filter_map(|&idx| {
+                let through = *sub_cost.get(idx as usize)?;
+                let node = self.nodes.get(idx as usize)?;
+                (through < UNREACHABLE && node.start >= span.start)
+                    .then(|| through + self.exit_cost(node, right))
+            })
+            .min();
+        let Some(best_total) = best_total else {
+            return;
+        };
+        let limit = margin.map_or(i64::MAX, |m| best_total.saturating_add(m));
+
+        struct Partial {
+            node: u32,
+            next: u32,
+            cost: i64,
+        }
+        let mut queued: Vec<Partial> = Vec::new();
+        let mut queue: BinaryHeap<Reverse<(i64, u32)>> = BinaryHeap::new();
+        for &index in end_nodes {
+            let (Some(&through), Some(node)) =
+                (sub_cost.get(index as usize), self.nodes.get(index as usize))
+            else {
+                continue;
+            };
+            if through >= UNREACHABLE || node.start < span.start {
+                continue;
+            }
+            let exit = self.exit_cost(node, right);
+            if through + exit > limit {
+                continue;
+            }
+            queue.push(Reverse((through + exit, queued.len() as u32)));
+            queued.push(Partial {
+                node: index,
+                next: NONE,
+                cost: i64::from(node.cost) + exit,
+            });
+        }
+
+        const MAX_SUBSPAN_STEPS: usize = 1_024;
+        const MAX_SUBSPAN_QUEUED: usize = 1_024;
+        let mut path: Vec<u32> = Vec::new();
+        let mut steps = 0usize;
+        while let Some(Reverse((total, at))) = queue.pop() {
+            steps += 1;
+            if steps > MAX_SUBSPAN_STEPS {
+                return;
+            }
+            let Some(&Partial {
+                node: index, cost, ..
+            }) = queued.get(at as usize)
+            else {
+                continue;
+            };
+            let Some(node) = self.nodes.get(index as usize) else {
+                continue;
+            };
+            if node.start == span.start {
+                path.clear();
+                let mut link = at;
+                while let Some(partial) = queued.get(link as usize) {
+                    path.push(partial.node);
+                    link = partial.next;
+                }
+                if !visit(total, &path) {
+                    return;
+                }
+                continue;
+            }
+            for &previous in self.ends.get(node.start).map_or(&[][..], Vec::as_slice) {
+                let (Some(&through), Some(before)) = (
+                    sub_cost.get(previous as usize),
+                    self.nodes.get(previous as usize),
+                ) else {
+                    continue;
+                };
+                if through >= UNREACHABLE || before.start < span.start {
+                    continue;
+                }
+                let joined = cost + self.connection(before.right, node.left);
+                if through + joined > limit {
+                    continue;
+                }
+                if queued.len() >= MAX_SUBSPAN_QUEUED {
+                    return;
+                }
+                queue.push(Reverse((through + joined, queued.len() as u32)));
+                queued.push(Partial {
+                    node: previous,
+                    next: at,
+                    cost: joined + i64::from(before.cost),
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -888,5 +1082,35 @@ mod tests {
             lat_plain.write_output(lat_plain.node(idx).unwrap(), &mut out_plain);
         }
         assert_eq!(out_plain, "ぬぬぬ");
+    }
+
+    #[test]
+    fn path_cost_and_subspan_listing_match_full_lattice_and_boundary_contexts() {
+        let dictionary = dictionary();
+        let lattice = Lattice::build(dictionary.view(), "きょうはいしゃ", IndexKind::Reading);
+        let forward = lattice.forward(Some(0));
+        let mut checked = 0usize;
+        lattice.next_best(&forward, Some(0), None, &mut |cost, path| {
+            assert_eq!(lattice.path_cost(path, Some(0), Some(0)), Some(cost));
+            checked += 1;
+            checked < 10
+        });
+        assert!(checked >= 4);
+
+        // Sub-span `0..3` (`きょう`) between BOS (0) and particle `は` (left id 2)
+        // lists `今日` (1500) then `京` (3000) in ascending cost order.
+        let mut sub_surfaces = Vec::new();
+        lattice.next_best_subspan(0..3, Some(0), Some(2), Some(2000), &mut |sub_cost, sub| {
+            let mut s = String::new();
+            for &idx in sub {
+                lattice.write_output(lattice.node(idx).unwrap(), &mut s);
+            }
+            sub_surfaces.push((sub_cost, s));
+            true
+        });
+        assert_eq!(
+            sub_surfaces,
+            vec![(1500, "今日".to_owned()), (3000, "京".to_owned())]
+        );
     }
 }
