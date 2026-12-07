@@ -14,8 +14,8 @@
 #   macos/scripts/package-pkg.sh [options]
 #
 # Options:
-#   --version <ver>        Release version string (default: 0.3.7)
-#   --build-number <num>   Numeric CFBundleVersion (default: 37)
+#   --version <ver>        Release version string (default: 0.4.0)
+#   --build-number <num>   Numeric CFBundleVersion (default: 40)
 #   --skip-core            Reuse target/release/libsoh_ffi.a
 #   --allow-minimal        Allow building without target/dict or target/lm (testing only)
 #   --sign-app <identity>  Developer ID Application signing identity (default: ad-hoc `-`)
@@ -26,7 +26,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 version="$SOH_VERSION"
-build_number="37"
+build_number="40"
 build_core=1
 allow_minimal=0
 sign_app="-"
@@ -159,6 +159,55 @@ build_app_icns "$contents/Resources/Soh.icns"
 xcrun swiftc "${swift_flags[@]}" -O "$SOH_MACOS_DIR/sohimctl/main.swift" \
   -o "$contents/Resources/sohimctl"
 
+echo "== compile Soh Easy Setup Wizard (Contents/Helpers/Soh Setup.app)"
+SETUP_APP="$contents/Helpers/Soh Setup.app"
+SETUP_CONTENTS="$SETUP_APP/Contents"
+mkdir -p "$SETUP_CONTENTS/MacOS" "$SETUP_CONTENTS/Resources/en.lproj" "$SETUP_CONTENTS/Resources/ja.lproj"
+xcrun swiftc "${swift_flags[@]}" -O "$SOH_MACOS_DIR/SohSetup/main.swift" \
+  -o "$SETUP_CONTENTS/MacOS/SohSetup"
+cp "$contents/Resources/Soh.icns" "$SETUP_CONTENTS/Resources/Soh.icns"
+printf 'APPL????' >"$SETUP_CONTENTS/PkgInfo"
+cat >"$SETUP_CONTENTS/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Soh Easy Setup</string>
+  <key>CFBundleExecutable</key>
+  <string>SohSetup</string>
+  <key>CFBundleIconFile</key>
+  <string>Soh</string>
+  <key>CFBundleIdentifier</key>
+  <string>${REL_BUNDLE_ID}.Setup</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Soh Setup</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${version}</string>
+  <key>CFBundleVersion</key>
+  <string>${build_number}</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>${SOH_DEPLOYMENT_TARGET}</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+EOF
+cat >"$SETUP_CONTENTS/Resources/en.lproj/InfoPlist.strings" <<'EOF'
+CFBundleName = "Soh Setup";
+CFBundleDisplayName = "Soh Easy Setup";
+EOF
+cat >"$SETUP_CONTENTS/Resources/ja.lproj/InfoPlist.strings" <<'EOF'
+CFBundleName = "Soh かんたん初期設定";
+CFBundleDisplayName = "Soh かんたん初期設定";
+EOF
+
 notices="$contents/Resources/$SOH_NOTICES_NAME"
 expected_notice_dirs=()
 copy_notices() {
@@ -203,30 +252,38 @@ xattr -cr "$REL_APP"
 echo "== sign app bundle ($sign_app)"
 if [ "$sign_app" = "-" ]; then
   codesign --force --sign - --identifier "${REL_BUNDLE_ID}.sohimctl" --timestamp=none "$contents/Resources/sohimctl"
+  codesign --force --sign - --identifier "${REL_BUNDLE_ID}.Setup" --timestamp=none "$SETUP_APP"
   codesign --force --sign - --identifier "$REL_BUNDLE_ID" --timestamp=none "$REL_APP"
 else
   codesign --force --options runtime --sign "$sign_app" --identifier "${REL_BUNDLE_ID}.sohimctl" --timestamp "$contents/Resources/sohimctl"
+  codesign --force --options runtime --sign "$sign_app" --identifier "${REL_BUNDLE_ID}.Setup" --timestamp "$SETUP_APP"
   codesign --force --options runtime --sign "$sign_app" --identifier "$REL_BUNDLE_ID" --timestamp "$REL_APP"
 fi
 codesign --verify --deep --strict "$REL_APP"
 
-echo "== static security & privacy checks on $REL_APP"
+echo "== static security & privacy checks on $REL_APP and Soh Setup.app"
 plutil -lint "$contents/Info.plist"
 plutil -lint "$contents/Resources/en.lproj/InfoPlist.strings"
 plutil -lint "$contents/Resources/ja.lproj/InfoPlist.strings"
+plutil -lint "$SETUP_CONTENTS/Info.plist"
+plutil -lint "$SETUP_CONTENTS/Resources/en.lproj/InfoPlist.strings"
+plutil -lint "$SETUP_CONTENTS/Resources/ja.lproj/InfoPlist.strings"
 [ -s "$contents/Resources/Soh.icns" ] || die "missing Soh.icns"
-[ "$(lipo -archs "$contents/MacOS/$REL_APP_NAME")" = "arm64" ] || die "expected arm64-only executable"
-libs="$(otool -L "$contents/MacOS/$REL_APP_NAME" | tail -n +2 | awk '{ print $1 }')"
-bad_libs="$(echo "$libs" | grep -v -E '^(/usr/lib/|/System/Library/Frameworks/)' || true)"
-[ -z "$bad_libs" ] || die "unexpected non-system libraries: $bad_libs"
-net_libs="$(echo "$libs" | grep -i -E 'CFNetwork|Network\.framework|libnetwork|libcurl|WebKit|libresolv|MultipeerConnectivity' || true)"
-[ -z "$net_libs" ] || die "networking libraries linked: $net_libs"
-imports="$(nm -u "$contents/MacOS/$REL_APP_NAME" | awk '{ print $NF }')"
-net_syms="$(echo "$imports" | grep -E '^_(socket|connect|bind|listen|accept|send|sendto|sendmsg|recv|recvfrom|recvmsg|getaddrinfo|gethostbyname|getnameinfo|res_[a-z_0-9]+|nw_[a-z_0-9]+|CFSocket[A-Za-z]*|CFStream[A-Za-z]*|CFHost[A-Za-z]*|CFHTTP[A-Za-z]*|CFURLConnection[A-Za-z]*|curl_[a-z_]+)$|NSURLSession|NSURLConnection|NSStream|NSNetService|NWConnection|URLSession' || true)"
-[ -z "$net_syms" ] || die "networking symbols imported: $net_syms"
-cap_syms="$(echo "$imports" | grep -E 'CGWindowListCreateImage|CGDisplayCreateImage|CGDisplayStream|SCStream|SCShareableContent|SCScreenshot|AXUIElement|AXIsProcessTrusted|AXObserver|CGEventTap|CGEventPost|IOHIDManager|CGRequestScreenCaptureAccess|CGPreflightScreenCaptureAccess' || true)"
-[ -z "$cap_syms" ] || die "capture/Accessibility symbols imported: $cap_syms"
-echo "release bundle security checks: PASS (0 network symbols, 0 capture symbols)"
+for check_bin in "$contents/MacOS/$REL_APP_NAME" "$SETUP_CONTENTS/MacOS/SohSetup"; do
+  [ "$(lipo -archs "$check_bin")" = "arm64" ] || die "expected arm64-only executable: $check_bin"
+  libs="$(otool -L "$check_bin" | tail -n +2 | awk '{ print $1 }')"
+  bad_libs="$(echo "$libs" | grep -v -E '^(/usr/lib/|/System/Library/Frameworks/)' || true)"
+  [ -z "$bad_libs" ] || die "unexpected non-system libraries in $check_bin: $bad_libs"
+  net_libs="$(echo "$libs" | grep -i -E 'CFNetwork|Network\.framework|libnetwork|libcurl|WebKit|libresolv|MultipeerConnectivity' || true)"
+  [ -z "$net_libs" ] || die "networking libraries linked in $check_bin: $net_libs"
+  imports="$(nm -u "$check_bin" | awk '{ print $NF }')"
+  net_syms="$(echo "$imports" | grep -E '^_(socket|connect|bind|listen|accept|send|sendto|sendmsg|recv|recvfrom|recvmsg|getaddrinfo|gethostbyname|getnameinfo|res_[a-z_0-9]+|nw_[a-z_0-9]+|CFSocket[A-Za-z]*|CFStream[A-Za-z]*|CFHost[A-Za-z]*|CFHTTP[A-Za-z]*|CFURLConnection[A-Za-z]*|curl_[a-z_]+)$|NSURLSession|NSURLConnection|NSStream|NSNetService|NWConnection|URLSession' || true)"
+  [ -z "$net_syms" ] || die "networking symbols imported in $check_bin: $net_syms"
+  cap_syms="$(echo "$imports" | grep -E 'CGWindowListCreateImage|CGDisplayCreateImage|CGDisplayStream|SCStream|SCShareableContent|SCScreenshot|AXUIElement|AXIsProcessTrusted|AXObserver|CGEventTap|CGEventPost|IOHIDManager|CGRequestScreenCaptureAccess|CGPreflightScreenCaptureAccess' || true)"
+  [ -z "$cap_syms" ] || die "capture/Accessibility symbols imported in $check_bin: $cap_syms"
+done
+"$SETUP_CONTENTS/MacOS/SohSetup" --test-ui-headless --bundle "$REL_APP" >/dev/null
+echo "release bundle + Soh Setup.app security & UI checks: PASS (0 network symbols, 0 capture symbols)"
 
 echo "== stage installer package"
 ditto --norsrc "$REL_APP" "$PKG_WORK/payload/Library/Input Methods/$REL_APP_NAME.app"
@@ -258,15 +315,22 @@ LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServic
 if [ -x "$LSREG" ]; then
   "$LSREG" -f "$APP" >/dev/null 2>&1 || true
 fi
-# Ask the active console user's Text Input Sources service to register Soh.app.
+# Ask the active console user's Text Input Sources service to register & enable Soh.app,
+# and automatically launch the Easy Setup Wizard on interactive GUI Installer runs.
 CONSOLE_USER="$(stat -f%Su /dev/console 2>/dev/null || true)"
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ -x "$IMCTL" ]; then
   CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
   if [ -n "$CONSOLE_UID" ]; then
     launchctl asuser "$CONSOLE_UID" "$IMCTL" register "$APP" >/dev/null 2>&1 || true
+    launchctl asuser "$CONSOLE_UID" "$IMCTL" enable "com.elsoullabo.inputmethod.Soh" >/dev/null 2>&1 || true
+    launchctl asuser "$CONSOLE_UID" "$IMCTL" enable "com.elsoullabo.inputmethod.Soh.Japanese" >/dev/null 2>&1 || true
+    launchctl asuser "$CONSOLE_UID" "$IMCTL" enable "com.elsoullabo.inputmethod.Soh.Roman" >/dev/null 2>&1 || true
     # Relaunch Soh.app in the background so in-place upgrades reconnect IMKit
     # immediately after preinstall stopped the previous process.
     launchctl asuser "$CONSOLE_UID" /usr/bin/open -g "$APP" >/dev/null 2>&1 || true
+    if [ "${COMMAND_LINE_INSTALL:-0}" != "1" ] && [ -d "$APP/Contents/Helpers/Soh Setup.app" ]; then
+      launchctl asuser "$CONSOLE_UID" /usr/bin/open "$APP/Contents/Helpers/Soh Setup.app" >/dev/null 2>&1 || true
+    fi
   fi
 fi
 exit 0
@@ -356,13 +420,12 @@ cat >"$PKG_WORK/resources/en.lproj/conclusion.html" <<EOF
 <head><meta charset="utf-8"><style>${SHARED_HTML_STYLE}</style></head>
 <body>
 <h1>Soh ${version} has been installed.</h1>
-<p>To start typing with Soh, enable its input modes in macOS System Settings:</p>
+<p><strong>Soh Easy Setup</strong> has opened automatically to guide input-source activation in one click.</p>
 <ol>
-  <li>Open <strong>System Settings &rarr; Keyboard &rarr; Text Input &rarr; Input Sources &rarr; Edit&hellip; &rarr; +</strong>.</li>
-  <li>Select <strong>Japanese</strong> and add both <strong>Soh</strong> and <strong>Soh 英数</strong>.</li>
-  <li>Select <strong>Soh</strong> from the menu bar input menu. (If it does not appear immediately after installation, log out of macOS and log back in once.)</li>
+  <li>Follow the button in the <strong>Soh Easy Setup</strong> window (if macOS asks to confirm Input Sources, add <strong>Japanese &rarr; Soh</strong> and <strong>Soh 英数</strong> &mdash; the wizard detects it automatically and switches to Soh).</li>
+  <li>Try typing right inside the wizard&rsquo;s test box, then click <strong>Done</strong>.</li>
 </ol>
-<p>To uninstall at any time, remove <code>/Library/Input Methods/Soh.app</code>.</p>
+<p>You can reopen the wizard anytime at <code>/Library/Input Methods/Soh.app/Contents/Helpers/Soh Setup.app</code>. To uninstall, remove <code>/Library/Input Methods/Soh.app</code>.</p>
 </body></html>
 EOF
 
@@ -372,13 +435,12 @@ cat >"$PKG_WORK/resources/ja.lproj/conclusion.html" <<EOF
 <head><meta charset="utf-8"><style>${SHARED_HTML_STYLE}</style></head>
 <body>
 <h1>Soh ${version} のインストールが完了しました。</h1>
-<p>macOS の「システム設定」から入力ソースを有効にすると、すぐに入力を開始できます：</p>
+<p><strong>「Soh かんたん初期設定」ウィザード</strong>が自動で開きました。画面のボタンに沿って進めるだけで、すぐに入力を開始できます：</p>
 <ol>
-  <li><strong>システム設定 &rarr; キーボード &rarr; テキスト入力 &rarr; 入力ソース「編集…」&rarr; 左下の「＋」</strong>を開きます。</li>
-  <li><strong>「日本語」</strong>を選び、一覧から<strong>「Soh」</strong>と<strong>「Soh 英数」</strong>の両方を追加します。</li>
-  <li>メニューバーの入力メニューから<strong>「Soh」</strong>を選択してください（※導入直後に一覧へ表示されない場合は、一度ログアウトして再ログインしてください）。</li>
+  <li>自動で開いた<strong>「Soh かんたん初期設定」</strong>のボタンを押します（macOS の入力ソース画面が開いた場合は<strong>「日本語」&rarr;「Soh」「Soh 英数」</strong>を追加すると、ウィザードが自動検知して Soh に切り替えます）。</li>
+  <li>ウィザード内の試し打ち欄で変換を確認し、<strong>「完了」</strong>を押せば設定完了です。</li>
 </ol>
-<p>アンインストールする場合は <code>/Library/Input Methods/Soh.app</code> を削除してください。</p>
+<p>初期設定ウィザードは <code>/Library/Input Methods/Soh.app/Contents/Helpers/Soh Setup.app</code> からいつでも再起動できます。アンインストールする場合は <code>/Library/Input Methods/Soh.app</code> を削除してください。</p>
 </body></html>
 EOF
 cp "$PKG_WORK/resources/en.lproj/conclusion.html" "$PKG_WORK/resources/conclusion.html"

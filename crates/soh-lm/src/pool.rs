@@ -293,34 +293,48 @@ fn worker_loop(worker_idx: usize, shared: Arc<SharedPool>) {
 
 /// Selects the bounded worker count for a model of width `n_embd`.
 ///
-/// - On macOS (`Accelerate`) and optional `--features cblas` (`OpenBLAS`),
-///   always returns `1` because BLAS handles threading internally.
 /// - For small synthetic test models (`n_embd < 256`), always returns `1`.
-/// - On non-macOS `--no-cblas` targets, respects optional `SOH_LM_THREADS`
-///   (`1..=8`) and defaults to `(cpus / 2).clamp(2, 4)` when `cpus >= 2`.
+/// - On optional `--features cblas` (`OpenBLAS`), returns `1` because OpenBLAS
+///   manages its own worker pool.
+/// - Respects optional `SOH_LM_THREADS` (`1..=8`) when explicitly set.
+/// - On macOS (`Accelerate`), defaults to `1` so single-thread AMX runs with
+///   zero cross-thread barrier tail-latency amplification under heavy system load.
+/// - In unoptimized debug builds (`cfg!(debug_assertions)`), defaults to `1` so
+///   concurrent `cargo test` harnesses do not oversubscribe cores.
+/// - On non-macOS `--no-cblas` release targets, defaults to
+///   `(cpus / 2).clamp(2, 4)` when `cpus >= 2`.
 pub(crate) fn recommended_threads(n_embd: usize) -> usize {
-    #[cfg(any(target_os = "macos", feature = "cblas"))]
+    if n_embd < 256 {
+        return 1;
+    }
+    #[cfg(all(not(target_os = "macos"), feature = "cblas"))]
     {
-        let _ = n_embd;
         1
     }
-    #[cfg(all(not(target_os = "macos"), not(feature = "cblas")))]
+    #[cfg(not(all(not(target_os = "macos"), feature = "cblas")))]
     {
-        if n_embd < 256 {
-            return 1;
-        }
         if let Ok(raw) = std::env::var("SOH_LM_THREADS") {
             if let Ok(parsed) = raw.trim().parse::<usize>() {
                 return parsed.clamp(1, 8);
             }
         }
-        let cpus = thread::available_parallelism()
-            .map(usize::from)
-            .unwrap_or(1);
-        if cpus < 2 {
+        #[cfg(target_os = "macos")]
+        {
             1
-        } else {
-            (cpus / 2).clamp(2, 4)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if cfg!(debug_assertions) {
+                return 1;
+            }
+            let cpus = thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(1);
+            if cpus < 2 {
+                1
+            } else {
+                (cpus / 2).clamp(2, 4)
+            }
         }
     }
 }

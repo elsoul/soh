@@ -27,7 +27,8 @@ use crate::candidate::{
 };
 use crate::composer::Reading;
 use crate::context::{
-    ConversionBias, EphemeralVocabularyGenerator, CONTEXT_PLAN_PATHS, EPHEMERAL_CANDIDATE_COST,
+    base_right_transitions, segment_reading_spans, ConversionBias, EphemeralVocabularyGenerator,
+    CONTEXT_PLAN_PATHS, EPHEMERAL_CANDIDATE_COST,
 };
 use crate::dict::{Dictionary, IndexKind, View};
 use crate::generate::{word_of, LatticeGenerator, ScriptFormGenerator, MAX_READING_CHARS};
@@ -36,15 +37,52 @@ use crate::ranking::{neighbor_pair_bonuses, PairRanker};
 use crate::romaji::RomajiTable;
 use crate::text::to_katakana;
 
-use self::lm_rerank::{apply_lm_rerank_factorized, FactorizedOverride, LmRerankOutcome};
+use self::lm_rerank::{apply_lm_rerank_factorized_with_bias, FactorizedOverride, LmRerankOutcome};
 use self::veto::{promote_segment_biases, select_stage5_bias_winner, LM_CONVERSION_DEADLINE_MS};
 
 #[cfg(test)]
 use self::lm_rerank::{
-    apply_lm_rerank, heteronym_log_reading_prior, splits_kana_word_into_secondary_heteronym,
+    apply_lm_rerank, apply_lm_rerank_factorized, heteronym_log_reading_prior,
+    splits_kana_word_into_secondary_heteronym,
 };
 #[cfg(test)]
 use self::veto::{current_clause_left_context, veto_recheck_left_context};
+
+/// Number of initial global `next_best` lattice paths collected when a local
+/// language model is active, before local morpheme-window probe expansion.
+const LM_INITIAL_LATTICE_PATHS: usize = 128;
+
+/// Maximum local lattice sub-span cost margin inspected when synthesizing
+/// 1-word morpheme confusion-set probes around `P_0`.
+const LOCAL_WORD1_PROBE_MARGIN: i64 = 3_600;
+
+/// Tighter local lattice sub-span cost margin for 1-character words so genuine
+/// 1-mora nouns (`目`/`市`/`氏`/`木`/`気`) are probed without pulling in `+4000`
+/// particle-to-noun connection clashes.
+const LOCAL_WORD1_SINGLE_CHAR_MARGIN: i64 = 2_000;
+
+/// Maximum 1-word probes synthesized per base word node.
+const MAX_LOCAL_PROBES_PER_WORD1: usize = 4;
+
+/// Maximum local lattice sub-span cost margin inspected when synthesizing
+/// 2-word boundary-changing / compound-merge probes around `P_0`.
+const LOCAL_WORD2_PROBE_MARGIN: i64 = 3_200;
+
+/// Maximum combined reading length (in scalar chars) of an adjacent 2-word window.
+const MAX_LOCAL_WORD2_PROBE_CHARS: usize = 12;
+
+/// Maximum 2-word probes synthesized per adjacent word pair.
+const MAX_LOCAL_PROBES_PER_WORD2: usize = 2;
+
+/// Maximum local lattice sub-span cost margin inspected when synthesizing
+/// 3-word compound-merge probes around `P_0`.
+const LOCAL_WORD3_PROBE_MARGIN: i64 = 2_800;
+
+/// Maximum combined reading length (in scalar chars) of a 3-word window.
+const MAX_LOCAL_WORD3_PROBE_CHARS: usize = 10;
+
+/// Maximum 3-word compound probes synthesized per 3-word window.
+const MAX_LOCAL_PROBES_PER_WORD3: usize = 2;
 
 /// Number of top base-ranked whole-sentence lattice paths scored by a local
 /// language model when `SessionFeatures::LM_RERANK` is enabled (M3-B).
@@ -277,10 +315,10 @@ impl Engine {
         let has_ranking_bias = bias
             .as_deref()
             .is_some_and(ConversionBias::has_ranking_bias);
-        let want_paths = if has_ranking_bias {
+        let want_paths = if lm.is_some() {
+            needs.sentence_paths.max(LM_INITIAL_LATTICE_PATHS)
+        } else if has_ranking_bias {
             needs.sentence_paths.max(CONTEXT_PLAN_PATHS)
-        } else if lm.is_some() {
-            needs.sentence_paths.max(LM_RERANK_TOP_K)
         } else {
             needs.sentence_paths
         };
@@ -295,12 +333,12 @@ impl Engine {
 
         let mut paths: Vec<SentencePath> = Vec::new();
         let mut path_nodes: Vec<Vec<u32>> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         if want_paths > 0 {
             let margin = match specials.path_cost_margin {
                 0 => None,
                 margin => Some(i64::from(margin)),
             };
-            let mut seen: HashSet<String> = HashSet::new();
             lattice.next_best(&forward, sentence_end, margin, &mut |cost, path| {
                 let sentence = sentence_path(&lattice, cost, path);
                 if seen.insert(sentence.surface()) {
@@ -346,6 +384,17 @@ impl Engine {
             }
         }
 
+        let natural_paths_len = paths.len();
+        if lm.is_some() && paths.len() >= 2 {
+            self.expand_local_confusion_probes(
+                text,
+                &lattice,
+                &mut paths,
+                &mut path_nodes,
+                &mut seen,
+            );
+        }
+
         let mut lm_outcome = LmRerankOutcome::Skipped;
         let mut factorized_override: Option<FactorizedOverride> = None;
         let mut lm_veto_checks = 0usize;
@@ -370,13 +419,27 @@ impl Engine {
             if let Some(reranker) = lm {
                 lm_deadline =
                     Instant::now() + Duration::from_millis(u64::from(LM_CONVERSION_DEADLINE_MS));
-                let (outcome, fact) = apply_lm_rerank_factorized(
+                let bias_priority = bias
+                    .as_deref()
+                    .filter(|b| b.has_ranking_bias())
+                    .map(|active_bias| {
+                        Self::select_bias_priority_paths(
+                            view,
+                            text,
+                            &paths[..natural_paths_len.min(CONTEXT_PLAN_PATHS)],
+                            &base_costs[..natural_paths_len.min(CONTEXT_PLAN_PATHS)],
+                            active_bias,
+                        )
+                    })
+                    .unwrap_or_default();
+                let (outcome, fact) = apply_lm_rerank_factorized_with_bias(
                     view,
                     &mut base_costs,
                     &paths,
                     reranker,
                     lm_left_context,
                     true,
+                    &bias_priority,
                 );
                 lm_outcome = outcome;
                 factorized_override = fact;
@@ -399,13 +462,19 @@ impl Engine {
                 }
             };
             if let Some(active_bias) = bias.as_deref().filter(|b| b.has_ranking_bias()) {
+                // Stage 5 evaluates bias overrides over the natural lattice paths
+                // (plus `base_chosen` if Stage 4 selected a local probe) so passive
+                // `B2` work-context stem matches never promote unvetted `+3600` synthetic probes.
+                let natural_limit = natural_paths_len.min(CONTEXT_PLAN_PATHS).min(paths.len());
+                let stage5_len = natural_limit.max(base_chosen + 1).min(paths.len());
                 let (best_index, eff_cost) = select_stage5_bias_winner(
                     view,
                     text,
-                    &paths,
-                    &base_costs,
-                    &pre_lm_costs,
+                    &paths[..stage5_len],
+                    &base_costs[..stage5_len],
+                    &pre_lm_costs[..stage5_len],
                     base_chosen,
+                    natural_limit,
                     active_bias,
                     lm,
                     lm_left_context,
@@ -817,6 +886,371 @@ impl Engine {
             }
         }
         listed
+    }
+
+    /// Enriches `paths` and `path_nodes` with local 1-word, 2-word, and 3-word
+    /// morpheme-window confusion-set probes around the `PairRanker`-best base path.
+    ///
+    /// Probing at the morpheme-window level (holding surrounding inflectional
+    /// auxiliaries and particles fixed) avoids both inter-clause and intra-bunsetsu
+    /// combinatorial crowding (`居る` / `為て` / `事`) so genuine content-word
+    /// homophones and compound merges in every clause reach Stage 4 LM scoring.
+    fn expand_local_confusion_probes(
+        &self,
+        reading_text: &str,
+        lattice: &Lattice<'_>,
+        paths: &mut Vec<SentencePath>,
+        path_nodes: &mut Vec<Vec<u32>>,
+        seen: &mut HashSet<String>,
+    ) {
+        let specials = *self.dictionary.specials();
+        let init_req = SentenceRequest {
+            reading: reading_text,
+            paths,
+        };
+        let mut init_costs = self.ranker.sentence_costs(&init_req);
+        if init_costs.len() != paths.len() {
+            init_costs = paths.iter().map(|p| p.cost).collect();
+        }
+        let Some((p0_idx, _)) = init_costs
+            .iter()
+            .enumerate()
+            .min_by_key(|&(idx, &cost)| (cost, idx))
+        else {
+            return;
+        };
+        let Some(p0_nodes) = path_nodes.get(p0_idx).cloned() else {
+            return;
+        };
+        let n_words = p0_nodes.len();
+        if n_words < 2 {
+            return;
+        }
+        let bos = Some(specials.bos_right);
+        let eos = Some(specials.eos_left);
+
+        // 1. Single-word morpheme confusion-set probes (`w_k` replaced while holding
+        // all other morphemes — including trailing auxiliaries/particles — fixed).
+        for k in 0..n_words {
+            let Some(word_node) = lattice.node(p0_nodes[k]) else {
+                continue;
+            };
+            let span = word_node.start..word_node.end;
+            let word1_margin = if span.len() == 1 {
+                LOCAL_WORD1_SINGLE_CHAR_MARGIN
+            } else {
+                LOCAL_WORD1_PROBE_MARGIN
+            };
+            let left_id = if k == 0 {
+                bos
+            } else {
+                lattice.node(p0_nodes[k - 1]).map(|n| n.right)
+            };
+            let right_id = if k + 1 == n_words {
+                eos
+            } else {
+                lattice.node(p0_nodes[k + 1]).map(|n| n.left)
+            };
+            let mut added = 0usize;
+            let mut visited = 0usize;
+            lattice.next_best_subspan(
+                span,
+                left_id,
+                right_id,
+                Some(word1_margin),
+                &mut |_sub_cost, sub_nodes| {
+                    visited += 1;
+                    if sub_nodes != &p0_nodes[k..=k] {
+                        let mut spliced = Vec::with_capacity(n_words - 1 + sub_nodes.len());
+                        spliced.extend_from_slice(&p0_nodes[..k]);
+                        spliced.extend_from_slice(sub_nodes);
+                        spliced.extend_from_slice(&p0_nodes[k + 1..]);
+                        if let Some(full_cost) = lattice.path_cost(&spliced, bos, eos) {
+                            let sentence = sentence_path(lattice, full_cost, &spliced);
+                            if seen.insert(sentence.surface()) {
+                                paths.push(sentence);
+                                path_nodes.push(spliced);
+                                added += 1;
+                            }
+                        }
+                    }
+                    added < MAX_LOCAL_PROBES_PER_WORD1 && visited < 20
+                },
+            );
+        }
+
+        // 2. Adjacent 2-word window probes (compound merges & boundary re-splits).
+        for k in 0..n_words - 1 {
+            let (Some(n0), Some(n1)) = (lattice.node(p0_nodes[k]), lattice.node(p0_nodes[k + 1]))
+            else {
+                continue;
+            };
+            let span = n0.start..n1.end;
+            if span.len() > MAX_LOCAL_WORD2_PROBE_CHARS {
+                continue;
+            }
+            let orig_split = n0.end;
+            let left_id = if k == 0 {
+                bos
+            } else {
+                lattice.node(p0_nodes[k - 1]).map(|n| n.right)
+            };
+            let right_id = if k + 2 == n_words {
+                eos
+            } else {
+                lattice.node(p0_nodes[k + 2]).map(|n| n.left)
+            };
+            let mut added = 0usize;
+            let mut visited = 0usize;
+            lattice.next_best_subspan(
+                span,
+                left_id,
+                right_id,
+                Some(LOCAL_WORD2_PROBE_MARGIN),
+                &mut |_sub_cost, sub_nodes| {
+                    visited += 1;
+                    let changes_split = sub_nodes
+                        .first()
+                        .and_then(|&id| lattice.node(id))
+                        .is_some_and(|first| first.end != orig_split);
+                    if changes_split {
+                        let mut spliced = Vec::with_capacity(n_words - 2 + sub_nodes.len());
+                        spliced.extend_from_slice(&p0_nodes[..k]);
+                        spliced.extend_from_slice(sub_nodes);
+                        spliced.extend_from_slice(&p0_nodes[k + 2..]);
+                        if let Some(full_cost) = lattice.path_cost(&spliced, bos, eos) {
+                            let sentence = sentence_path(lattice, full_cost, &spliced);
+                            if seen.insert(sentence.surface()) {
+                                paths.push(sentence);
+                                path_nodes.push(spliced);
+                                added += 1;
+                            }
+                        }
+                    }
+                    added < MAX_LOCAL_PROBES_PER_WORD2 && visited < 16
+                },
+            );
+        }
+
+        // 3. Full-bunsetsu and adjacent 2-bunsetsu boundary-crossing probes so
+        // 3–5 morpheme intra-clause and cross-clause resegmentations are also covered.
+        let p0_segments = paths[p0_idx].segments.clone();
+        for seg_range in &p0_segments {
+            let w_start = seg_range.start;
+            let w_end = seg_range.end;
+            if w_end.saturating_sub(w_start) <= 1 || w_end > n_words {
+                continue;
+            }
+            let (Some(first_node), Some(last_node)) = (
+                lattice.node(p0_nodes[w_start]),
+                lattice.node(p0_nodes[w_end - 1]),
+            ) else {
+                continue;
+            };
+            let span = first_node.start..last_node.end;
+            let left_id = if w_start == 0 {
+                bos
+            } else {
+                lattice.node(p0_nodes[w_start - 1]).map(|n| n.right)
+            };
+            let right_id = if w_end == n_words {
+                eos
+            } else {
+                lattice.node(p0_nodes[w_end]).map(|n| n.left)
+            };
+            let mut added = 0usize;
+            let mut visited = 0usize;
+            lattice.next_best_subspan(
+                span,
+                left_id,
+                right_id,
+                Some(LOCAL_WORD2_PROBE_MARGIN),
+                &mut |_sub_cost, sub_nodes| {
+                    visited += 1;
+                    if sub_nodes != &p0_nodes[w_start..w_end] {
+                        let mut spliced =
+                            Vec::with_capacity(n_words - (w_end - w_start) + sub_nodes.len());
+                        spliced.extend_from_slice(&p0_nodes[..w_start]);
+                        spliced.extend_from_slice(sub_nodes);
+                        spliced.extend_from_slice(&p0_nodes[w_end..]);
+                        if let Some(full_cost) = lattice.path_cost(&spliced, bos, eos) {
+                            let sentence = sentence_path(lattice, full_cost, &spliced);
+                            if seen.insert(sentence.surface()) {
+                                paths.push(sentence);
+                                path_nodes.push(spliced);
+                                added += 1;
+                            }
+                        }
+                    }
+                    added < 2 && visited < 16
+                },
+            );
+        }
+        for pair in p0_segments.windows(2) {
+            let w_start = pair[0].start;
+            let w_mid = pair[0].end;
+            let w_end = pair[1].end;
+            if w_start >= w_mid || w_mid >= w_end || w_end > n_words {
+                continue;
+            }
+            let (Some(first_node), Some(mid_prev), Some(last_node)) = (
+                lattice.node(p0_nodes[w_start]),
+                lattice.node(p0_nodes[w_mid - 1]),
+                lattice.node(p0_nodes[w_end - 1]),
+            ) else {
+                continue;
+            };
+            let span = first_node.start..last_node.end;
+            if span.len() > 14 {
+                continue;
+            }
+            let mid_pos = mid_prev.end;
+            let left_id = if w_start == 0 {
+                bos
+            } else {
+                lattice.node(p0_nodes[w_start - 1]).map(|n| n.right)
+            };
+            let right_id = if w_end == n_words {
+                eos
+            } else {
+                lattice.node(p0_nodes[w_end]).map(|n| n.left)
+            };
+            let mut added = 0usize;
+            let mut visited = 0usize;
+            lattice.next_best_subspan(
+                span,
+                left_id,
+                right_id,
+                Some(LOCAL_WORD3_PROBE_MARGIN),
+                &mut |_sub_cost, sub_nodes| {
+                    visited += 1;
+                    let crosses = sub_nodes.iter().any(|&nid| {
+                        lattice
+                            .node(nid)
+                            .is_some_and(|n| n.start < mid_pos && n.end > mid_pos)
+                    });
+                    if crosses {
+                        let mut spliced =
+                            Vec::with_capacity(n_words - (w_end - w_start) + sub_nodes.len());
+                        spliced.extend_from_slice(&p0_nodes[..w_start]);
+                        spliced.extend_from_slice(sub_nodes);
+                        spliced.extend_from_slice(&p0_nodes[w_end..]);
+                        if let Some(full_cost) = lattice.path_cost(&spliced, bos, eos) {
+                            let sentence = sentence_path(lattice, full_cost, &spliced);
+                            if seen.insert(sentence.surface()) {
+                                paths.push(sentence);
+                                path_nodes.push(spliced);
+                                added += 1;
+                            }
+                        }
+                    }
+                    added < 2 && visited < 16
+                },
+            );
+        }
+
+        // 4. Adjacent 3-word window probes (merging 3 short fragments into 1–2 words).
+        if n_words >= 3 {
+            for k in 0..n_words - 2 {
+                let (Some(n0), Some(n2)) =
+                    (lattice.node(p0_nodes[k]), lattice.node(p0_nodes[k + 2]))
+                else {
+                    continue;
+                };
+                let span = n0.start..n2.end;
+                if span.len() > MAX_LOCAL_WORD3_PROBE_CHARS {
+                    continue;
+                }
+                let left_id = if k == 0 {
+                    bos
+                } else {
+                    lattice.node(p0_nodes[k - 1]).map(|n| n.right)
+                };
+                let right_id = if k + 3 == n_words {
+                    eos
+                } else {
+                    lattice.node(p0_nodes[k + 3]).map(|n| n.left)
+                };
+                let mut added = 0usize;
+                let mut visited = 0usize;
+                lattice.next_best_subspan(
+                    span,
+                    left_id,
+                    right_id,
+                    Some(LOCAL_WORD3_PROBE_MARGIN),
+                    &mut |_sub_cost, sub_nodes| {
+                        visited += 1;
+                        if sub_nodes.len() <= 2 && sub_nodes != &p0_nodes[k..k + 3] {
+                            let mut spliced = Vec::with_capacity(n_words - 3 + sub_nodes.len());
+                            spliced.extend_from_slice(&p0_nodes[..k]);
+                            spliced.extend_from_slice(sub_nodes);
+                            spliced.extend_from_slice(&p0_nodes[k + 3..]);
+                            if let Some(full_cost) = lattice.path_cost(&spliced, bos, eos) {
+                                let sentence = sentence_path(lattice, full_cost, &spliced);
+                                if seen.insert(sentence.surface()) {
+                                    paths.push(sentence);
+                                    path_nodes.push(spliced);
+                                    added += 1;
+                                }
+                            }
+                        }
+                        added < MAX_LOCAL_PROBES_PER_WORD3 && visited < 16
+                    },
+                );
+            }
+        }
+    }
+
+    /// Selects up to 2 active-bias-boosted path indices so `B2` work-context,
+    /// `M3` session-adaptation, and `M4` personal-learning contenders (including
+    /// newly synthesized per-segment probes) are guaranteed direct LM evaluation
+    /// inside Stage 4 `top_k`.
+    fn select_bias_priority_paths(
+        view: View<'_>,
+        reading_text: &str,
+        paths: &[SentencePath],
+        base_costs: &[i64],
+        active_bias: &ConversionBias,
+    ) -> Vec<usize> {
+        let Some((p0_idx, _)) = base_costs
+            .iter()
+            .enumerate()
+            .min_by_key(|&(idx, &cost)| (cost, idx))
+        else {
+            return Vec::new();
+        };
+        let base_spans = segment_reading_spans(reading_text, &paths[p0_idx]);
+        let base_transitions = base_right_transitions(view, reading_text, &paths[p0_idx]);
+        let mut boosted: Vec<(i64, usize)> = paths
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, path)| {
+                if idx == p0_idx {
+                    return None;
+                }
+                let bonus = active_bias
+                    .sentence_bonus_breakdown(
+                        view,
+                        reading_text,
+                        &paths[p0_idx],
+                        path,
+                        &base_spans,
+                        &base_transitions,
+                    )
+                    .total;
+                if bonus <= 0 {
+                    return None;
+                }
+                let eff = base_costs
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(path.cost)
+                    .saturating_sub(bonus);
+                Some((eff, idx))
+            })
+            .collect();
+        boosted.sort_by_key(|&(eff, idx)| (eff, idx));
+        boosted.into_iter().take(2).map(|(_, idx)| idx).collect()
     }
 
     /// Derives a reading for committed text (contract section 4.7).

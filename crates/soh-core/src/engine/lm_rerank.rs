@@ -2,7 +2,7 @@
 //! priors, unpunctuated clause-final virtual-period disambiguation, and
 //! zero-cost first-order top-K segment recombination.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::candidate::{SentencePath, SentenceReranker, Word};
 use crate::dict::{IndexKind, View};
@@ -30,6 +30,35 @@ const UNPUNCTUATED_NOUN_PERIOD_GAP_MIN: i64 = 1_300;
 /// `た` +437, `う` in `しよう`/`行こう` +589, `ない` +839, `そう` +907)
 /// that cleanly terminates a Japanese clause while excluding incomplete
 /// particles (`に` +2,648, `は` +3,379, `を` +3,409, `の` +12,828).
+/// Maximum candidates admitted into the diverse prefix-tree-budgeted LM shortlist.
+const MAX_DIVERSE_SHORTLIST_K: usize = 13;
+
+/// Target character budget for extra causal prefix-tree candidates beyond
+/// [`LM_RERANK_TOP_K`].
+const MAX_SHORTLIST_TREE_CHARS: usize = 280;
+
+/// Static dictionary cost gap knees above which primary-reading non-fragmenting
+/// lexical alternatives taper excess Mozc unigram rarity, offsetting unigram
+/// double-counting between Mozc (`-500 ln P(w)`) and `Soh-LM`.
+/// Short 1–2 segment inputs retain a higher static knee (`750`) because a
+/// short context-free phrase provides limited intra-sentence conditioning,
+/// whereas 3+ segment sentences provide full multi-clause syntactic context.
+const STATIC_RARITY_TAPER_KNEE_SHORT: i64 = 750;
+const STATIC_RARITY_TAPER_NUM_SHORT: i64 = 60;
+const STATIC_RARITY_TAPER_KNEE_MULTI_CLAUSE: i64 = 450;
+const STATIC_RARITY_TAPER_NUM_MULTI_CLAUSE: i64 = 52;
+const STATIC_RARITY_TAPER_KNEE_CTX: i64 = 850;
+const STATIC_RARITY_TAPER_NUM_CTX: i64 = 55;
+const STATIC_RARITY_TAPER_DEN: i64 = 100;
+
+/// Minimum net cost improvement (`net_delta <= -RECOMB_MIN_EDIT_GAIN`, ~0.51–0.64 nats)
+/// required for an individual single-span edit to participate in unverified
+/// multi-span first-order recombination, preventing marginal tie noise from
+/// piggybacking onto clean single-edit winners.
+const DIVERSE_PASS1_MAX_COST_GAP: i64 = 3_000;
+const DIVERSE_EXTRA_SLOT_MAX_COST_GAP: i64 = 3_600;
+const RECOMB_MIN_EDIT_GAIN: i64 = 75;
+
 const UNPUNCTUATED_PREDICATE_PERIOD_GAP_MAX: i64 = 1_000;
 
 pub(super) enum LmRerankOutcome {
@@ -351,33 +380,389 @@ fn unpunctuated_clause_final_period_id(
     has_competing_predicate.then_some(period_left)
 }
 
-/// Checks whether `cand` shares exact segment count and per-segment reading
-/// boundaries with `base` and differs on strictly one segment, returning
-/// `(seg_idx, cand_segment_surface)`.
-fn single_segment_diff(base: &SentencePath, cand: &SentencePath) -> Option<(usize, String)> {
-    if base.segments.len() != cand.segments.len() || base.segments.len() < 2 {
-        return None;
+type ReadingSpan = (usize, usize);
+
+/// Decomposes the difference between `base` and `cand` into minimal disjoint
+/// reading-byte spans `((byte_start, byte_end), cand_sub_surface)` separated by
+/// unchanged aligned base words.
+///
+/// Works uniformly across single-word homophones, intra-bunsetsu compound
+/// variations, and cross-bunsetsu resegmentations.
+fn extract_disjoint_word_span_edits(
+    base_words: &[((usize, usize), &str, &str)],
+    cand: &SentencePath,
+) -> Vec<(ReadingSpan, String)> {
+    let mut cand_words: Vec<((usize, usize), &str, &str)> = Vec::with_capacity(cand.words.len());
+    let mut pos = 0usize;
+    for w in &cand.words {
+        let start = pos;
+        pos += w.reading.len();
+        cand_words.push(((start, pos), w.reading.as_str(), w.surface.as_str()));
     }
-    let mut diff: Option<(usize, String)> = None;
-    for (seg_idx, (b_range, c_range)) in base.segments.iter().zip(cand.segments.iter()).enumerate()
-    {
-        let b_words = base.words.get(b_range.clone())?;
-        let c_words = cand.words.get(c_range.clone())?;
-        let b_read: String = b_words.iter().map(|w| w.reading.as_str()).collect();
-        let c_read: String = c_words.iter().map(|w| w.reading.as_str()).collect();
-        if b_read != c_read {
-            return None;
+
+    let mut edits: Vec<(ReadingSpan, String)> = Vec::new();
+    let mut bi = 0usize;
+    let mut ci = 0usize;
+    while bi < base_words.len() && ci < cand_words.len() {
+        if base_words[bi] == cand_words[ci] {
+            bi += 1;
+            ci += 1;
+            continue;
         }
-        let b_surf: String = b_words.iter().map(|w| w.surface.as_str()).collect();
-        let c_surf: String = c_words.iter().map(|w| w.surface.as_str()).collect();
-        if b_surf != c_surf {
-            if diff.is_some() {
-                return None;
+        let span_start = base_words[bi].0 .0.min(cand_words[ci].0 .0);
+        let mut b_end = base_words[bi].0 .1;
+        let mut c_end = cand_words[ci].0 .1;
+        let mut surf = String::from(cand_words[ci].2);
+        bi += 1;
+        ci += 1;
+        // Advance both sides until reading offsets re-synchronize, then extend if
+        // the immediately following aligned word is not identical.
+        loop {
+            while b_end != c_end {
+                if b_end < c_end && bi < base_words.len() {
+                    b_end = base_words[bi].0 .1;
+                    bi += 1;
+                } else if c_end < b_end && ci < cand_words.len() {
+                    surf.push_str(cand_words[ci].2);
+                    c_end = cand_words[ci].0 .1;
+                    ci += 1;
+                } else {
+                    break;
+                }
             }
-            diff = Some((seg_idx, c_surf));
+            if bi < base_words.len() && ci < cand_words.len() && base_words[bi] != cand_words[ci] {
+                b_end = base_words[bi].0 .1;
+                surf.push_str(cand_words[ci].2);
+                c_end = cand_words[ci].0 .1;
+                bi += 1;
+                ci += 1;
+            } else {
+                break;
+            }
+        }
+        edits.push(((span_start, c_end.max(b_end)), surf));
+    }
+    if bi < base_words.len() || ci < cand_words.len() {
+        let span_start = base_words
+            .get(bi)
+            .map(|w| w.0 .0)
+            .or_else(|| cand_words.get(ci).map(|w| w.0 .0))
+            .unwrap_or(pos);
+        let mut surf = String::new();
+        let mut end = pos;
+        for w in &cand_words[ci..] {
+            surf.push_str(w.2);
+            end = end.max(w.0 .1);
+        }
+        for w in &base_words[bi..] {
+            end = end.max(w.0 .1);
+        }
+        edits.push(((span_start, end), surf));
+    }
+    edits
+}
+
+/// True when an edit inflates a standard hiragana functional/auxiliary word into
+/// a heavy kanji variant (`いる -> 居る`, `こと -> 事`, `もの -> 物`, `ため -> 為`, etc.).
+/// Kept strictly one-directional so `Soh-LM` can still normalize over-kanjified
+/// base paths (`事 -> こと`, `為 -> ため`, `居る -> いる`) back into natural hiragana.
+fn is_auxiliary_kanji_inflation(
+    base_reading_slice: &str,
+    base_surf: &str,
+    cand_surf: &str,
+) -> bool {
+    matches!(
+        (base_reading_slice, base_surf, cand_surf),
+        ("いる", "いる", "居る")
+            | ("いた", "いた", "居た")
+            | ("いて", "いて", "居て")
+            | ("こと", "こと", "事")
+            | ("もの", "もの", "物")
+            | ("ため", "ため", "為")
+            | ("もらう", "もらう", "貰う")
+            | ("もらって", "もらって", "貰って")
+            | ("できる", "できる", "出来る")
+            | ("できた", "できた", "出来た")
+            | ("ない", "ない", "無い")
+    )
+}
+
+fn marginal_tree_chars(admitted: &[Vec<char>], cand_chars: &[char]) -> usize {
+    let mut best_lcp = 0usize;
+    for prev in admitted {
+        let lcp = prev
+            .iter()
+            .zip(cand_chars.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        if lcp > best_lcp {
+            best_lcp = lcp;
         }
     }
-    diff
+    cand_chars.len().saturating_sub(best_lcp).max(1)
+}
+
+/// Maps each segment's word-index range on `base_path` to its reading byte span.
+fn segment_reading_byte_ranges(
+    segments: &[std::ops::Range<usize>],
+    base_words: &[(ReadingSpan, &str, &str)],
+) -> Vec<(usize, usize)> {
+    segments
+        .iter()
+        .map(|seg_w_range| {
+            if seg_w_range.start < seg_w_range.end && seg_w_range.end <= base_words.len() {
+                (
+                    base_words[seg_w_range.start].0 .0,
+                    base_words[seg_w_range.end - 1].0 .1,
+                )
+            } else {
+                (0, 0)
+            }
+        })
+        .collect()
+}
+
+/// Builds a diverse, prefix-tree-budgeted LM shortlist starting with `order[0]`:
+/// 1. Never admits fewer than [`LM_RERANK_TOP_K`] candidates when `order.len() >= 8`,
+///    preserving full baseline recall on long sentences.
+/// 2. Admits active-bias-boosted candidates (`B2`/`M3`/`M4`) and top overall
+///    `PairRanker` runners-up first, then promotes each distinct lexical
+///    morpheme span's #1 contender ahead of redundant multi-span cross-products
+///    and low-value auxiliary orthographic toggles (`居る`/`事`/`為`), expanding up to
+///    [`MAX_DIVERSE_SHORTLIST_K`] candidates while unique prefix-tree chars stay
+///    within [`MAX_SHORTLIST_TREE_CHARS`].
+fn select_diverse_lm_shortlist(
+    paths: &[SentencePath],
+    base_costs: &[i64],
+    order: &[usize],
+    enable_diversity: bool,
+    bias_priority: &[usize],
+) -> Vec<usize> {
+    if !enable_diversity || order.len() <= LM_RERANK_TOP_K {
+        return order[..order.len().min(LM_RERANK_TOP_K)].to_vec();
+    }
+    let base_idx = order[0];
+    let base_path = &paths[base_idx];
+    let base_cost = base_costs[base_idx];
+
+    let mut base_words: Vec<((usize, usize), &str, &str)> =
+        Vec::with_capacity(base_path.words.len());
+    let mut base_reading = String::new();
+    let mut b_pos = 0usize;
+    for w in &base_path.words {
+        let start = b_pos;
+        b_pos += w.reading.len();
+        base_reading.push_str(&w.reading);
+        base_words.push(((start, b_pos), w.reading.as_str(), w.surface.as_str()));
+    }
+
+    let mut base_surface_by_span: HashMap<ReadingSpan, String> = HashMap::new();
+    for i in 0..base_words.len() {
+        let mut s = String::new();
+        let start = base_words[i].0 .0;
+        for item in &base_words[i..(i + 3).min(base_words.len())] {
+            s.push_str(item.2);
+            base_surface_by_span.insert((start, item.0 .1), s.clone());
+        }
+    }
+
+    type SpanEdit = (ReadingSpan, String);
+    type RankedCandEdits = (usize, Vec<SpanEdit>, bool);
+
+    let cand_edits: Vec<RankedCandEdits> = order[1..]
+        .iter()
+        .map(|&idx| {
+            let edits = extract_disjoint_word_span_edits(&base_words, &paths[idx]);
+            let is_aux_only = edits.len() == 1 && {
+                let (span, ref c_surf) = edits[0];
+                let r_slice = base_reading.get(span.0..span.1).unwrap_or("");
+                let b_surf = base_surface_by_span.get(&span).map_or("", String::as_str);
+                is_auxiliary_kanji_inflation(r_slice, b_surf, c_surf)
+            };
+            (idx, edits, is_aux_only)
+        })
+        .collect();
+
+    let mut selected: Vec<usize> = Vec::with_capacity(MAX_DIVERSE_SHORTLIST_K);
+    selected.push(base_idx);
+    let mut admitted_flag = vec![false; paths.len()];
+    admitted_flag[base_idx] = true;
+    let mut admitted_chars: Vec<Vec<char>> = vec![base_path.surface().chars().collect()];
+    let base_char_len = admitted_chars[0].len();
+    let max_k = if base_char_len >= 46 {
+        LM_RERANK_TOP_K
+    } else if base_char_len >= 34 {
+        10
+    } else {
+        MAX_DIVERSE_SHORTLIST_K
+    };
+    let seg_byte_ranges = segment_reading_byte_ranges(&base_path.segments, &base_words);
+    let mut tree_chars = base_char_len;
+    let mut span_counts: HashMap<ReadingSpan, usize> = HashMap::new();
+    let mut covered_edits: HashSet<(ReadingSpan, String)> = HashSet::new();
+
+    let admit = |idx: usize,
+                 edits: &[(ReadingSpan, String)],
+                 selected: &mut Vec<usize>,
+                 admitted_flag: &mut [bool],
+                 admitted_chars: &mut Vec<Vec<char>>,
+                 tree_chars: &mut usize,
+                 span_counts: &mut HashMap<ReadingSpan, usize>,
+                 covered_edits: &mut HashSet<(ReadingSpan, String)>| {
+        let c_chars: Vec<char> = paths[idx].surface().chars().collect();
+        let added = marginal_tree_chars(admitted_chars, &c_chars);
+        selected.push(idx);
+        admitted_flag[idx] = true;
+        *tree_chars += added;
+        admitted_chars.push(c_chars);
+        if edits.len() == 1 {
+            let (e_start, e_end) = edits[0].0;
+            *span_counts.entry((e_start, e_end)).or_insert(0) += 1;
+            if e_start < e_end
+                && seg_byte_ranges.iter().any(|&(s_start, s_end)| {
+                    s_start <= e_start && e_end <= s_end && s_start < s_end
+                })
+            {
+                covered_edits.insert(edits[0].clone());
+            }
+        }
+    };
+
+    // 1. Admit top active-bias-boosted candidates (`B2`/`M3`/`M4` from natural
+    // lattice paths) upfront.
+    for &b_idx in bias_priority {
+        if b_idx < paths.len() && !admitted_flag[b_idx] && selected.len() < max_k {
+            if let Some((_, edits, _)) = cand_edits.iter().find(|&&(i, _, _)| i == b_idx) {
+                admit(
+                    b_idx,
+                    edits,
+                    &mut selected,
+                    &mut admitted_flag,
+                    &mut admitted_chars,
+                    &mut tree_chars,
+                    &mut span_counts,
+                    &mut covered_edits,
+                );
+            }
+        }
+    }
+
+    // 2. Superset core (`<= LM_RERANK_TOP_K = 8`): admit the top `PairRanker`
+    // contenders in `base_costs` order while skipping ONLY redundant multi-span
+    // cross-products (whose single-span components are already admitted and thus
+    // covered by recombination) and pure auxiliary kanji inflations when other
+    // candidates exist. Guarantees strict recall superset over flat `Top-8`.
+    for &(idx, ref edits, is_aux_only) in &cand_edits {
+        if selected.len() >= LM_RERANK_TOP_K {
+            break;
+        }
+        if admitted_flag[idx] || is_aux_only {
+            continue;
+        }
+        if edits.len() >= 2 && edits.iter().all(|e| covered_edits.contains(e)) {
+            continue;
+        }
+        admit(
+            idx,
+            edits,
+            &mut selected,
+            &mut admitted_flag,
+            &mut admitted_chars,
+            &mut tree_chars,
+            &mut span_counts,
+            &mut covered_edits,
+        );
+    }
+
+    // 3. Pass 1 (Clause/Morpheme Breadth in slots `8..max_k`): admit every remaining
+    // untouched lexical span's #1 single-span confusion-set probe within
+    // `DIVERSE_PASS1_MAX_COST_GAP` and `MAX_SHORTLIST_TREE_CHARS`.
+    for &(idx, ref edits, is_aux_only) in &cand_edits {
+        if admitted_flag[idx] || is_aux_only || selected.len() >= max_k {
+            continue;
+        }
+        if base_costs[idx].saturating_sub(base_cost) > DIVERSE_PASS1_MAX_COST_GAP {
+            break;
+        }
+        if edits.len() == 1 && span_counts.get(&edits[0].0).copied().unwrap_or(0) == 0 {
+            let c_chars: Vec<char> = paths[idx].surface().chars().collect();
+            let added = marginal_tree_chars(&admitted_chars, &c_chars);
+            if selected.len() < LM_RERANK_TOP_K || tree_chars + added <= MAX_SHORTLIST_TREE_CHARS {
+                admit(
+                    idx,
+                    edits,
+                    &mut selected,
+                    &mut admitted_flag,
+                    &mut admitted_chars,
+                    &mut tree_chars,
+                    &mut span_counts,
+                    &mut covered_edits,
+                );
+            }
+        }
+    }
+
+    // 4. Pass 2 (Depth & Resegmentations in remaining slots up to `max_k`):
+    // secondary single-span lexical contenders (up to 4 per span) & uncovered
+    // multi-span/resegmentation paths within `MAX_SHORTLIST_TREE_CHARS`.
+    for &(idx, ref edits, is_aux_only) in &cand_edits {
+        if admitted_flag[idx] || selected.len() >= max_k {
+            continue;
+        }
+        if is_aux_only && selected.len() >= LM_RERANK_TOP_K {
+            continue;
+        }
+        if edits.len() == 1 && span_counts.get(&edits[0].0).copied().unwrap_or(0) >= 4 {
+            continue;
+        }
+        if edits.len() >= 2 && edits.iter().all(|e| covered_edits.contains(e)) {
+            continue;
+        }
+        let gap = base_costs[idx].saturating_sub(base_cost);
+        let c_chars: Vec<char> = paths[idx].surface().chars().collect();
+        let added = marginal_tree_chars(&admitted_chars, &c_chars);
+        let allow = if selected.len() < LM_RERANK_TOP_K {
+            true
+        } else {
+            gap <= DIVERSE_EXTRA_SLOT_MAX_COST_GAP && tree_chars + added <= MAX_SHORTLIST_TREE_CHARS
+        };
+        if allow {
+            admit(
+                idx,
+                edits,
+                &mut selected,
+                &mut admitted_flag,
+                &mut admitted_chars,
+                &mut tree_chars,
+                &mut span_counts,
+                &mut covered_edits,
+            );
+        }
+    }
+
+    // 5. Pass 3: Always guarantee at least `LM_RERANK_TOP_K` candidates when available.
+    if selected.len() < LM_RERANK_TOP_K {
+        for &(idx, ref edits, _) in &cand_edits {
+            if selected.len() >= LM_RERANK_TOP_K {
+                break;
+            }
+            if !admitted_flag[idx] {
+                admit(
+                    idx,
+                    edits,
+                    &mut selected,
+                    &mut admitted_flag,
+                    &mut admitted_chars,
+                    &mut tree_chars,
+                    &mut span_counts,
+                    &mut covered_edits,
+                );
+            }
+        }
+    }
+
+    selected[1..].sort_by_key(|&idx| (base_costs[idx], idx));
+    selected
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -398,6 +783,7 @@ pub(super) fn apply_lm_rerank(
 /// recombination over non-overlapping improving single-segment neighbors
 /// already present inside top-K when their combined gain beats every flat
 /// top-K whole-sentence path.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn apply_lm_rerank_factorized(
     view: View<'_>,
     base_costs: &mut [i64],
@@ -406,13 +792,40 @@ pub(super) fn apply_lm_rerank_factorized(
     left_context: Option<&str>,
     enable_recombination: bool,
 ) -> (LmRerankOutcome, Option<FactorizedOverride>) {
+    apply_lm_rerank_factorized_with_bias(
+        view,
+        base_costs,
+        paths,
+        reranker,
+        left_context,
+        enable_recombination,
+        &[],
+    )
+}
+
+pub(super) fn apply_lm_rerank_factorized_with_bias(
+    view: View<'_>,
+    base_costs: &mut [i64],
+    paths: &[SentencePath],
+    reranker: &dyn SentenceReranker,
+    left_context: Option<&str>,
+    enable_recombination: bool,
+    bias_priority: &[usize],
+) -> (LmRerankOutcome, Option<FactorizedOverride>) {
     if paths.len() <= 1 || base_costs.len() != paths.len() {
         return (LmRerankOutcome::Skipped, None);
     }
     let mut order: Vec<usize> = (0..paths.len()).collect();
     order.sort_by_key(|&idx| (base_costs[idx], idx));
-    let k = order.len().min(LM_RERANK_TOP_K);
-    let top_k = &order[..k];
+    let shortlist = select_diverse_lm_shortlist(
+        paths,
+        base_costs,
+        &order,
+        enable_recombination,
+        bias_priority,
+    );
+    let top_k = shortlist.as_slice();
+    let k = top_k.len();
     let base_idx = top_k[0];
     let base_path = &paths[base_idx];
 
@@ -470,18 +883,90 @@ pub(super) fn apply_lm_rerank_factorized(
         }
     }
 
-    let mut adjusted_scores: Vec<f64> = top_k
+    let priors: Vec<f64> = top_k
         .iter()
-        .zip(scores.iter())
-        .map(|(&idx, &score)| {
-            f64::from(score)
-                + LM_HETERONYM_PRIOR_GAMMA * heteronym_log_reading_prior(view, &paths[idx])
-        })
+        .map(|&idx| heteronym_log_reading_prior(view, &paths[idx]))
+        .collect();
+    let mut adjusted_scores: Vec<f64> = scores
+        .iter()
+        .zip(priors.iter())
+        .map(|(&score, &prior)| f64::from(score) + LM_HETERONYM_PRIOR_GAMMA * prior)
         .collect();
     let base_adjusted = adjusted_scores[0];
+    let p0_orig = orig_base_costs[0];
+    let base_kanji_words = base_path
+        .words
+        .iter()
+        .filter(|w| contains_kanji(&w.surface))
+        .count();
+    let mut base_words: Vec<((usize, usize), &str, &str)> =
+        Vec::with_capacity(base_path.words.len());
+    let mut b_pos = 0usize;
+    for w in &base_path.words {
+        let start = b_pos;
+        b_pos += w.reading.len();
+        base_words.push(((start, b_pos), w.reading.as_str(), w.surface.as_str()));
+    }
+    let topk_edits: Vec<Vec<(ReadingSpan, String)>> = if enable_recombination {
+        top_k
+            .iter()
+            .enumerate()
+            .map(|(rank, &idx)| {
+                if rank == 0 {
+                    Vec::new()
+                } else {
+                    extract_disjoint_word_span_edits(&base_words, &paths[idx])
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let active_ctx = left_context.map(str::trim).filter(|c| !c.is_empty());
     for (rank, &idx) in top_k.iter().enumerate().skip(1) {
-        if splits_kana_word_into_secondary_heteronym(view, base_path, &paths[idx]) {
+        let splits_kana = splits_kana_word_into_secondary_heteronym(view, base_path, &paths[idx]);
+        let is_single_span_edit = topk_edits.get(rank).is_some_and(|e| e.len() == 1);
+        let non_fragmenting = paths[idx].words.len() <= base_path.words.len()
+            || (active_ctx.is_none()
+                && is_single_span_edit
+                && paths[idx].words.len() == base_path.words.len() + 1
+                && paths[idx].segments.len() <= base_path.segments.len()
+                && paths[idx]
+                    .words
+                    .iter()
+                    .filter(|w| contains_kanji(&w.surface))
+                    .count()
+                    <= base_kanji_words);
+        let has_context_for_taper = active_ctx.is_some() || base_path.words.len() >= 2;
+        if splits_kana {
             adjusted_scores[rank] = adjusted_scores[rank].min(base_adjusted);
+        } else if enable_recombination
+            && is_single_span_edit
+            && has_context_for_taper
+            && priors[rank] >= priors[0] - 0.5
+            && non_fragmenting
+        {
+            let (knee, num) = if active_ctx.is_some() {
+                (STATIC_RARITY_TAPER_KNEE_CTX, STATIC_RARITY_TAPER_NUM_CTX)
+            } else if base_path.segments.len() >= 3 {
+                (
+                    STATIC_RARITY_TAPER_KNEE_MULTI_CLAUSE,
+                    STATIC_RARITY_TAPER_NUM_MULTI_CLAUSE,
+                )
+            } else {
+                (
+                    STATIC_RARITY_TAPER_KNEE_SHORT,
+                    STATIC_RARITY_TAPER_NUM_SHORT,
+                )
+            };
+            let raw_gap = orig_base_costs[rank].saturating_sub(p0_orig);
+            if raw_gap > knee {
+                let excess = raw_gap - knee;
+                let tapered_gap = knee + (excess * num) / STATIC_RARITY_TAPER_DEN;
+                orig_base_costs[rank] = p0_orig.saturating_add(tapered_gap);
+                base_costs[idx] = orig_base_costs[rank];
+            }
         }
     }
     let max_score = adjusted_scores
@@ -500,10 +985,12 @@ pub(super) fn apply_lm_rerank_factorized(
             best_normal_rank = rank;
         }
     }
+    let winner_orig = orig_base_costs[best_normal_rank];
+    let zero_point_shift = best_topk.saturating_sub(winner_orig).max(0);
     let floor = best_topk.saturating_add(1);
     for (j, cost) in base_costs.iter_mut().enumerate() {
         if scored_by_path[j].is_none() {
-            *cost = (*cost).max(floor);
+            *cost = cost.saturating_add(zero_point_shift).max(floor);
         }
     }
 
@@ -517,55 +1004,115 @@ pub(super) fn apply_lm_rerank_factorized(
         );
     }
 
-    // Zero-cost first-order factorized recombination across non-overlapping
-    // single-segment neighbors already present inside `top_k`.
-    let mut best_edit_by_seg: HashMap<usize, (i64, String)> = HashMap::new();
-    let p0_orig_cost = orig_base_costs[0];
+    // Zero-cost first-order factorized recombination across strictly
+    // non-overlapping single-span morpheme neighbors (both across segments and
+    // within multi-word compound segments) already scored inside `top_k`.
+    let seg_byte_ranges = segment_reading_byte_ranges(&base_path.segments, &base_words);
 
-    for rank in 1..k {
-        if let Some((seg_idx, alt_surf)) = single_segment_diff(base_path, &paths[top_k[rank]]) {
-            let delta_cost = orig_base_costs[rank].saturating_sub(p0_orig_cost);
-            let delta_lm = adjusted_scores[rank] - base_adjusted;
-            let net_delta = delta_cost.saturating_sub((delta_lm * alpha).round() as i64);
-            if net_delta < 0 {
-                let replace = best_edit_by_seg
-                    .get(&seg_idx)
-                    .is_none_or(|&(prev, _)| net_delta < prev);
-                if replace {
-                    best_edit_by_seg.insert(seg_idx, (net_delta, alt_surf));
-                }
-            }
+    struct SpanEdit {
+        start: usize,
+        end: usize,
+        seg_idx: usize,
+        net_delta: i64,
+        alt_surf: String,
+    }
+
+    let p0_orig_cost = orig_base_costs[0];
+    let mut candidate_edits: Vec<SpanEdit> = Vec::new();
+    for (rank, edits) in topk_edits.into_iter().enumerate().skip(1) {
+        if edits.len() != 1 {
+            continue;
+        }
+        let ((e_start, e_end), alt_surf) = edits.into_iter().next().unwrap();
+        let Some(seg_idx) = seg_byte_ranges
+            .iter()
+            .position(|&(s_start, s_end)| s_start <= e_start && e_start < e_end && e_end <= s_end)
+        else {
+            continue;
+        };
+        let delta_cost = orig_base_costs[rank].saturating_sub(p0_orig_cost);
+        let delta_lm = adjusted_scores[rank] - base_adjusted;
+        let net_delta = delta_cost.saturating_sub((delta_lm * alpha).round() as i64);
+        if net_delta <= -RECOMB_MIN_EDIT_GAIN {
+            candidate_edits.push(SpanEdit {
+                start: e_start,
+                end: e_end,
+                seg_idx,
+                net_delta,
+                alt_surf,
+            });
         }
     }
 
-    let factorized = if best_edit_by_seg.len() >= 2 {
+    // Greedily pick strongest non-overlapping span edits (`net_delta` most negative first).
+    candidate_edits.sort_by(|a, b| {
+        a.net_delta
+            .cmp(&b.net_delta)
+            .then_with(|| a.start.cmp(&b.start))
+            .then_with(|| a.end.cmp(&b.end))
+    });
+    let mut chosen_edits: Vec<SpanEdit> = Vec::new();
+    for ed in candidate_edits {
+        let overlaps = chosen_edits
+            .iter()
+            .any(|c| ed.start < c.end && c.start < ed.end);
+        if !overlaps {
+            chosen_edits.push(ed);
+        }
+    }
+
+    let factorized = if chosen_edits.len() >= 2 {
         let best_normal_gain = orig_base_costs[best_normal_rank]
             .saturating_sub(p0_orig_cost)
             .saturating_sub(
                 ((adjusted_scores[best_normal_rank] - base_adjusted) * alpha).round() as i64,
             );
-        let recomb_gain: i64 = best_edit_by_seg
-            .values()
-            .fold(0i64, |acc, &(d, _)| acc.saturating_add(d));
+        let recomb_gain: i64 = chosen_edits
+            .iter()
+            .fold(0i64, |acc, ed| acc.saturating_add(ed.net_delta));
         if recomb_gain < best_normal_gain {
+            chosen_edits.sort_by_key(|ed| ed.start);
+            let mut replacements: Vec<(usize, String)> = Vec::new();
             let mut recombined_surface = String::new();
-            for (seg_idx, range) in base_path.segments.iter().enumerate() {
-                if let Some((_, alt_surf)) = best_edit_by_seg.get(&seg_idx) {
-                    recombined_surface.push_str(alt_surf);
-                } else if let Some(words) = base_path.words.get(range.clone()) {
-                    for w in words {
-                        recombined_surface.push_str(&w.surface);
+            for (seg_idx, w_range) in base_path.segments.iter().enumerate() {
+                let w_end_bound = w_range.end.min(base_words.len());
+                if w_range.start >= w_end_bound {
+                    continue;
+                }
+                let has_edit = chosen_edits.iter().any(|ed| ed.seg_idx == seg_idx);
+                if !has_edit {
+                    for &(_, _, w_surf) in &base_words[w_range.start..w_end_bound] {
+                        recombined_surface.push_str(w_surf);
+                    }
+                    continue;
+                }
+                let mut seg_surf = String::new();
+                let mut wi = w_range.start;
+                while wi < w_end_bound {
+                    let (w_start, _w_end) = base_words[wi].0;
+                    if let Some(ed) = chosen_edits
+                        .iter()
+                        .find(|ed| ed.seg_idx == seg_idx && ed.start == w_start)
+                    {
+                        seg_surf.push_str(&ed.alt_surf);
+                        let prev_wi = wi;
+                        while wi < w_end_bound && base_words[wi].0 .1 <= ed.end {
+                            wi += 1;
+                        }
+                        if wi == prev_wi {
+                            wi += 1;
+                        }
+                    } else {
+                        seg_surf.push_str(base_words[wi].2);
+                        wi += 1;
                     }
                 }
+                recombined_surface.push_str(&seg_surf);
+                replacements.push((seg_idx, seg_surf));
             }
             if owned_surfaces.iter().any(|s| s == &recombined_surface) {
                 None
             } else {
-                let mut replacements: Vec<(usize, String)> = best_edit_by_seg
-                    .into_iter()
-                    .map(|(seg_idx, (_, surf))| (seg_idx, surf))
-                    .collect();
-                replacements.sort_by_key(|&(seg_idx, _)| seg_idx);
                 Some(FactorizedOverride {
                     base_path_idx: base_idx,
                     replacements,

@@ -13,7 +13,7 @@ BIN_SRC="$STAGE/libexec/ibus-engine-soh"
 DATA_SRC="$STAGE/share/soh"
 XML_TMPL="$ROOT/linux/ibus/soh.xml.in"
 ICON_SRC="$ROOT/assets/brand/logos/soh-symbol-ruby.svg"
-VERSION="0.3.7"
+VERSION="0.4.0"
 
 mode="system"
 allow_minimal=0
@@ -48,18 +48,26 @@ if [ "$mode" = "system" ]; then
     exit 1
   fi
   EXEC_DIR="/usr/local/libexec"
+  BIN_DIR="/usr/local/bin"
+  APP_DIR="/usr/local/share/applications"
   DATA_DIR="/usr/local/share/soh"
   COMP_DIR="/usr/share/ibus/component"
   ICON_DIR="/usr/local/share/icons/hicolor/scalable/apps"
 else
   EXEC_DIR="${HOME}/.local/libexec"
+  BIN_DIR="${HOME}/.local/bin"
+  APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
   DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/soh"
   COMP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ibus/component"
   ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 fi
 
-install -d -m 0755 "$EXEC_DIR" "$DATA_DIR" "$COMP_DIR" "$ICON_DIR"
+install -d -m 0755 "$EXEC_DIR" "$BIN_DIR" "$APP_DIR" "$DATA_DIR" "$COMP_DIR" "$ICON_DIR"
 install -m 0755 "$BIN_SRC" "$EXEC_DIR/ibus-engine-soh"
+install -m 0755 "$ROOT/linux/scripts/soh-setup.sh" "$BIN_DIR/soh-setup"
+sed -e "s|/usr/bin/soh-setup|$BIN_DIR/soh-setup|g" \
+    "$ROOT/linux/ibus/nl.elsoul.soh.setup.desktop" > "$APP_DIR/nl.elsoul.soh.setup.desktop"
+chmod 0644 "$APP_DIR/nl.elsoul.soh.setup.desktop"
 if [ -f "$ICON_SRC" ]; then
   install -m 0644 "$ICON_SRC" "$ICON_DIR/soh.svg"
 fi
@@ -107,12 +115,8 @@ Installed ibus-engine-soh ($mode mode):
   data:      $DATA_DIR
   component: $COMP_DIR/soh.xml
 
-Next steps on Ubuntu 26.04 (run as your normal desktop user, NOT sudo):
-  1. Refresh IBus cache & restart IBus:
-       ibus write-cache && ibus restart
-  2. Verify Soh appears in the IBus engine list:
-       ibus list-engine | grep -i soh
-  3. Add Soh in Ubuntu Settings:
-       Settings -> Keyboard -> Input Sources -> + -> Japanese -> Soh
-     (or switch back anytime in the top-right input indicator / Super+Space)
+Next steps on Ubuntu (run as your normal desktop user, NOT sudo):
+  - One-click setup (GUI wizard or CLI):
+      $BIN_DIR/soh-setup          # interactive GUI wizard
+      $BIN_DIR/soh-setup --yes    # instant 1-command activation
 EOF

@@ -52,12 +52,11 @@ source "$HOME/.cargo/env"
 # System install (recommended so GNOME/IBus discovers soh.xml immediately):
 sudo ./linux/scripts/install.sh
 
-# Refresh IBus cache & restart IBus as your normal desktop user (NOT sudo):
-ibus write-cache && ibus restart
-ibus list-engine | grep -i soh
+# Enable & activate Soh in GNOME Input Sources + IBus in one step (as your normal user, NOT sudo):
+soh-setup --yes      # or run `soh-setup` / open "Soh Easy Setup" from Applications for the GUI wizard
 ```
 
-Then open **Settings → Keyboard → Input Sources → + → Japanese → Soh** (switch input sources anytime with `Super+Space`).
+Switch input sources anytime with `Super+Space` (or the top-right input menu).
 
 *(For a rootless install under `~/.local`, run `./linux/scripts/install.sh --user`; log out and back in once so `systemd --user` picks up `~/.config/environment.d/60-soh-ibus.conf`.)*
 

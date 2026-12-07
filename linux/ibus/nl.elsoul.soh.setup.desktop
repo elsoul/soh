@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Soh Easy Setup
+Name[ja]=Soh かんたん初期設定
+GenericName=Japanese Input Method Setup
+GenericName[ja]=日本語入力かんたん設定
+Comment=Enable Soh Japanese Input in one click (100% on-device, zero network)
+Comment[ja]=ワンクリックで Soh 日本語入力を有効化します（完全オンデバイス・通信ゼロ）
+Exec=/usr/bin/soh-setup
+Icon=soh
+Terminal=false
+Categories=Settings;DesktopSettings;Utility;
+Keywords=IME;Japanese;IBus;Soh;日本語入力;初期設定;
+StartupNotify=true

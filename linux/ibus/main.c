@@ -36,7 +36,7 @@ extern int openblas_get_num_threads(void);
 #endif
 
 #ifndef SOH_VERSION_STR
-#define SOH_VERSION_STR "0.3.7"
+#define SOH_VERSION_STR "0.4.0"
 #endif
 
 static SohSharedRuntime g_shared = {0};

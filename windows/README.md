@@ -6,7 +6,7 @@ Native Windows Text Services Framework (TSF) Japanese IME powered by Soh's zero-
 
 1. Download `Soh-<version>-x64-setup.exe` from [GitHub Releases](https://github.com/elsoul/soh/releases).
 2. Double-click the installer and follow the wizard (Japanese / English).
-3. Switch input method to **Soh** via `Win + Space` (or click the taskbar language indicator).
+3. Keep **"Set Soh as my active Japanese input method now"** checked on the Finish screen and click **Finish** — Soh becomes active immediately (switch anytime via `Win + Space`).
 4. Toggle Hiragana (`あ`) ↔ Direct (`A`) with **`半角/全角`**, **`Alt + \``**, **`Ctrl + Space`**, or by clicking the taskbar **`あ` / `A`** button.
 
 ## Uninstall
@@ -29,8 +29,8 @@ bash ./scripts/build-lm.sh --fetch
 # 2. Build soh_ffi.lib, soh-server.exe, soh_tsf.dll, and run headless verification harness
 pwsh -File windows/scripts/build.ps1
 
-# 3. Package one-click installer (target/packages/Soh-0.3.7-x64-setup.exe)
-pwsh -File windows/scripts/package-installer.ps1 -Version 0.3.7
+# 3. Package one-click installer (target/packages/Soh-0.4.0-x64-setup.exe)
+pwsh -File windows/scripts/package-installer.ps1 -Version 0.4.0
 ```
 
 ## Architecture & Signing

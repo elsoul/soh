@@ -26,6 +26,8 @@ if [ "$mode" = "system" ]; then
     exit 1
   fi
   rm -f /usr/local/libexec/ibus-engine-soh \
+        /usr/local/bin/soh-setup \
+        /usr/local/share/applications/nl.elsoul.soh.setup.desktop \
         /usr/share/ibus/component/soh.xml \
         /usr/local/share/icons/hicolor/scalable/apps/soh.svg
   rm -rf /usr/local/share/soh
@@ -37,6 +39,8 @@ else
   DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/soh"
   COMP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ibus/component"
   rm -f "${HOME}/.local/libexec/ibus-engine-soh" \
+        "${HOME}/.local/bin/soh-setup" \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/applications/nl.elsoul.soh.setup.desktop" \
         "$COMP_DIR/soh.xml" \
         "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/soh.svg" \
         "${HOME}/.config/environment.d/60-soh-ibus.conf" \

@@ -238,3 +238,44 @@ STDAPI DllUnregisterServer() {
     UnregisterComClsid();
     return S_OK;
 }
+
+/* Invoked by Inno Setup Finish page ("rundll32.exe soh_tsf.dll,ActivateSohImeW")
+ * in the interactive user's session so Soh becomes the active Japanese IME
+ * immediately after installation without requiring manual Win+Space setup. */
+extern "C" void CALLBACK ActivateSohImeW(HWND hwnd, HINSTANCE hinst, LPWSTR cmd_line, int cmd_show) {
+    (void)hwnd;
+    (void)hinst;
+    (void)cmd_line;
+    (void)cmd_show;
+
+    const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool need_uninit = SUCCEEDED(co_hr);
+
+    ITfInputProcessorProfiles *profiles = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_ITfInputProcessorProfiles,
+                                   reinterpret_cast<void **>(&profiles))) &&
+        profiles) {
+        profiles->EnableLanguageProfile(CLSID_SohTextService, SOH_LANGID_JAPANESE, GUID_SohProfile, TRUE);
+        profiles->EnableLanguageProfileByDefault(CLSID_SohTextService, SOH_LANGID_JAPANESE, GUID_SohProfile, TRUE);
+        profiles->ChangeCurrentLanguage(SOH_LANGID_JAPANESE);
+        profiles->Release();
+    }
+
+    ITfInputProcessorProfileMgr *mgr = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_ITfInputProcessorProfileMgr,
+                                   reinterpret_cast<void **>(&mgr))) &&
+        mgr) {
+        mgr->ActivateProfile(
+            TF_PROFILETYPE_INPUTPROCESSOR,
+            SOH_LANGID_JAPANESE,
+            CLSID_SohTextService,
+            GUID_SohProfile,
+            nullptr,
+            TF_IPPMF_FORSESSION | TF_IPPMF_ENABLEPROFILE);
+        mgr->Release();
+    }
+
+    if (need_uninit) CoUninitialize();
+}
