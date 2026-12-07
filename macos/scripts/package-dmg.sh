@@ -11,7 +11,7 @@
 #   macos/scripts/package-dmg.sh [options]
 #
 # Options:
-#   --version <ver>        Release version string (default: 0.3.6)
+#   --version <ver>        Release version string (default: 0.3.7)
 #   --pkg <path>           Input .pkg path (default: target/packages/Soh-<ver>-arm64.pkg)
 #   --sign-app <identity>  Developer ID Application signing identity for .dmg (default: unsigned)
 #   -h, --help             Show this help
@@ -73,21 +73,27 @@ cleanup() {
 trap cleanup EXIT
 
 rm -rf "$DMG_WORK"
-mkdir -p "$DMG_WORK/stage" "$DMG_WORK/mount" "$REL_OUT/tools" "$PKG_DIR"
+mkdir -p "$DMG_WORK/stage/.background" "$DMG_WORK/art" "$DMG_WORK/mount" "$REL_OUT/tools" "$PKG_DIR"
 
-echo "== compile icon helper & build Soh volume icon"
+echo "== compile icon & Retina DMG artwork helpers"
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 swift_flags=(-sdk "$sdk" -target "$SOH_SWIFT_TARGET" -swift-version 6)
 ICON_TOOL="$REL_OUT/tools/set-file-icon"
+ART_TOOL="$REL_OUT/tools/make-installer-art"
 xcrun swiftc "${swift_flags[@]}" -O "$SOH_MACOS_DIR/tools/set-file-icon.swift" -o "$ICON_TOOL"
+xcrun swiftc "${swift_flags[@]}" -O "$SOH_MACOS_DIR/tools/make-installer-art.swift" -o "$ART_TOOL"
 
 VOL_ICNS="$DMG_WORK/Soh.icns"
 build_app_icns "$VOL_ICNS"
+"$ART_TOOL" render "$SOH_ICON_PNG" "$version" "$DMG_WORK/art"
+DMG_BG_DPI="$(sips -g dpiWidth "$DMG_WORK/art/dmg-background.png" | awk '/dpiWidth:/ { print $2 }')"
+[ "$DMG_BG_DPI" = "144.000" ] || die "expected 144.000 DPI on dmg-background.png, got $DMG_BG_DPI"
 
 ORIG_SHA="$(shasum -a 256 "$input_pkg" | awk '{ print $1 }')"
 
-echo "== stage DMG contents"
+echo "== stage DMG contents & Retina background"
 cp "$input_pkg" "$DMG_WORK/stage/Install Soh.pkg"
+cp "$DMG_WORK/art/dmg-background.png" "$DMG_WORK/stage/.background/background.png"
 cat >"$DMG_WORK/stage/README.txt" <<EOF
 Soh ${version} — 意図を読む、日本語入力。 / Japanese input that reads intent.
 https://soh.elsoul.nl
@@ -113,7 +119,7 @@ EOF
 STAGE_KB="$(du -sk "$DMG_WORK/stage" | awk '{ print $1 }')"
 DMG_MB=$(( (STAGE_KB / 1024) + 32 ))
 
-echo "== create writable DMG (${DMG_MB} MiB) and apply custom Soh icons"
+echo "== create writable DMG (${DMG_MB} MiB), apply custom icons, and write Finder .DS_Store layout"
 hdiutil create \
   -size "${DMG_MB}m" \
   -fs HFS+ \
@@ -122,21 +128,45 @@ hdiutil create \
   -format UDRW \
   "$RW_DMG" >/dev/null
 
-MOUNT_DIR="$DMG_WORK/mount"
-hdiutil attach "$RW_DMG" -mountpoint "$MOUNT_DIR" -nobrowse -noverify >/dev/null
+# Mount at canonical /Volumes/<VOL_NAME> when free so Finder bookmark/alias records
+# embed the exact /Volumes/<VOL_NAME>/.background/background.png path end users mount.
+if [ ! -e "/Volumes/$VOL_NAME" ]; then
+  MOUNT_DIR="/Volumes/$VOL_NAME"
+else
+  MOUNT_DIR="$DMG_WORK/mount"
+fi
+hdiutil attach "$RW_DMG" -mountpoint "$MOUNT_DIR" -nobrowse -noverify -noautoopen >/dev/null
 
-# Apply custom Soh icon to Install Soh.pkg (resource fork/FinderInfo only; preserves .pkg bytes)
-# and to the mounted volume root itself (writes .VolumeIcon.icns + custom icon flag).
+# Apply custom Soh icon to Install Soh.pkg (resource fork/FinderInfo only; preserves .pkg bytes),
+# bespoke dark-slate guide icon to README.txt, and Soh volume icon to the mounted root.
 "$ICON_TOOL" "$VOL_ICNS" "$MOUNT_DIR/Install Soh.pkg"
+"$ICON_TOOL" "$DMG_WORK/art/readme-icon.png" "$MOUNT_DIR/README.txt"
 "$ICON_TOOL" "$VOL_ICNS" "$MOUNT_DIR"
 # Ensure .VolumeIcon.icns is explicitly present alongside NSWorkspace metadata.
 if [ ! -f "$MOUNT_DIR/.VolumeIcon.icns" ]; then
   cp "$VOL_ICNS" "$MOUNT_DIR/.VolumeIcon.icns"
 fi
+
+# Generate macOS Foundation bookmarkData + HFS+ Alias v2 and write deterministic .DS_Store.
+"$ART_TOOL" bookmark "$MOUNT_DIR/.background/background.png" "$DMG_WORK/bg-bookmark.bin"
+python3 "$SOH_MACOS_DIR/tools/write_ds_store.py" \
+  --mount-dir "$MOUNT_DIR" \
+  --vol-name "$VOL_NAME" \
+  --bookmark-file "$DMG_WORK/bg-bookmark.bin" \
+  --output "$MOUNT_DIR/.DS_Store"
+
+chflags hidden "$MOUNT_DIR/.background" "$MOUNT_DIR/.VolumeIcon.icns" 2>/dev/null || true
 if command -v SetFile >/dev/null 2>&1; then
   SetFile -a C "$MOUNT_DIR" || true
   SetFile -a V "$MOUNT_DIR/.VolumeIcon.icns" || true
+  SetFile -a V "$MOUNT_DIR/.background" || true
 fi
+
+# Prevent macOS fseventsd from writing active log files inside the read-only DMG.
+rm -rf "$MOUNT_DIR/.fseventsd" "$MOUNT_DIR/.Trashes" 2>/dev/null || true
+mkdir -p "$MOUNT_DIR/.fseventsd"
+touch "$MOUNT_DIR/.fseventsd/no_log"
+chflags hidden "$MOUNT_DIR/.fseventsd" 2>/dev/null || true
 
 # Verify Install Soh.pkg data fork SHA-256 is byte-for-byte identical after icon tagging.
 STAGED_SHA="$(shasum -a 256 "$MOUNT_DIR/Install Soh.pkg" | awk '{ print $1 }')"
@@ -165,9 +195,12 @@ MOUNT_DIR="$VERIFY_MOUNT"
 hdiutil attach "$FINAL_DMG" -mountpoint "$VERIFY_MOUNT" -readonly -nobrowse >/dev/null
 [ -f "$VERIFY_MOUNT/Install Soh.pkg" ] || die "missing Install Soh.pkg in final DMG"
 [ -s "$VERIFY_MOUNT/.VolumeIcon.icns" ] || die "missing .VolumeIcon.icns in final DMG"
+[ -s "$VERIFY_MOUNT/.DS_Store" ] || die "missing .DS_Store layout in final DMG"
+[ -s "$VERIFY_MOUNT/.background/background.png" ] || die "missing .background/background.png in final DMG"
 FINAL_PKG_SHA="$(shasum -a 256 "$VERIFY_MOUNT/Install Soh.pkg" | awk '{ print $1 }')"
 [ "$FINAL_PKG_SHA" = "$ORIG_SHA" ] || die "final DMG Install Soh.pkg SHA-256 mismatch"
 xattr -p com.apple.FinderInfo "$VERIFY_MOUNT/Install Soh.pkg" >/dev/null 2>&1 || die "missing custom icon FinderInfo on Install Soh.pkg"
+xattr -p com.apple.FinderInfo "$VERIFY_MOUNT/README.txt" >/dev/null 2>&1 || die "missing custom icon FinderInfo on README.txt"
 hdiutil detach "$VERIFY_MOUNT" >/dev/null
 MOUNT_DIR=""
 

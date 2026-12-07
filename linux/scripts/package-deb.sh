@@ -4,7 +4,7 @@
 # Debian/Ubuntu binary package (`target/packages/soh-ibus_<version>_<arch>.deb`).
 #
 # Run `linux/scripts/build.sh` and `linux/scripts/check.sh` on Ubuntu first, then:
-#   linux/scripts/package-deb.sh [--version 0.3.6] [--arch amd64]
+#   linux/scripts/package-deb.sh [--version 0.3.7] [--arch amd64]
 #
 # Use `--stage-only` to stage and validate the package tree, control metadata,
 # icons, and legal files without invoking `dpkg-deb` (works on non-Linux hosts
@@ -15,7 +15,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE_SRC="$ROOT/target/linux"
 PKG_DIR="$ROOT/target/packages"
 WORK="$STAGE_SRC/deb-work"
-VERSION="0.3.6"
+VERSION="0.3.7"
+RELEASE_DATE="${SOH_RELEASE_DATE:-2026-12-07}"
 ARCH=""
 STAGE_ONLY=0
 ALLOW_MISSING_BIN=0
@@ -127,6 +128,7 @@ mkdir -p \
   "$PKG_ROOT/DEBIAN" \
   "$PKG_ROOT/usr/libexec" \
   "$PKG_ROOT/usr/share/ibus/component" \
+  "$PKG_ROOT/usr/share/metainfo" \
   "$PKG_ROOT/usr/share/soh/notices" \
   "$PKG_ROOT/usr/share/icons/hicolor/scalable/apps" \
   "$PKG_ROOT/usr/share/icons/hicolor/128x128/apps" \
@@ -144,6 +146,12 @@ sed -e "s|@EXEC_PATH@|/usr/libexec/ibus-engine-soh|g" \
     -e "s|@ICON_PATH@|/usr/share/icons/hicolor/scalable/apps/soh.svg|g" \
     "$ROOT/linux/ibus/soh.xml.in" > "$PKG_ROOT/usr/share/ibus/component/soh.xml"
 chmod 0644 "$PKG_ROOT/usr/share/ibus/component/soh.xml"
+
+sed -e "s|@VERSION@|$VERSION|g" \
+    -e "s|@RELEASE_DATE@|$RELEASE_DATE|g" \
+    "$ROOT/linux/ibus/nl.elsoul.soh.ibus.metainfo.xml.in" \
+    > "$PKG_ROOT/usr/share/metainfo/nl.elsoul.soh.ibus.metainfo.xml"
+chmod 0644 "$PKG_ROOT/usr/share/metainfo/nl.elsoul.soh.ibus.metainfo.xml"
 
 if [ -f "$DICT_SRC" ]; then
   install -m 0644 "$DICT_SRC" "$PKG_ROOT/usr/share/soh/system.sohdict"
@@ -235,16 +243,25 @@ Maintainer: ELSOUL LABO B.V. <labo@elsoul.nl>
 Homepage: https://soh.elsoul.nl
 Depends: ${DEB_DEPENDS}
 Description: Japanese input that reads intent (on-device Rust IME + 102 MB LM)
- Soh is a local-first, zero-network Japanese input method for Ubuntu / IBus
- powered by a memory-safe Rust conversion core and a 102.4 MB 100% Apache-2.0
- Q8_0 on-device language model (Soh-LM v2) that scores reading-exact lattice
- candidates conditioned on your preceding paragraph context.
+ Soh (ソウ) is a 100% on-device, zero-network Japanese input method for Ubuntu /
+ IBus powered by a memory-safe Rust conversion core and a 102.4 MB Apache-2.0
+ quantized language model (Soh-LM v2) that scores reading-exact candidates
+ conditioned on your preceding paragraph context with pollution-free personal
+ learning.
+ .
+ Quick Setup after installation:
+  1. Open Ubuntu Settings -> Keyboard -> Input Sources -> + -> Japanese -> Soh.
+  2. Run "ibus write-cache && ibus restart" as your normal user (or re-login).
+ .
+ Publisher: ELSOUL LABO B.V. (https://soh.elsoul.nl)
+ License: Apache-2.0 (code & Soh-LM v2 weights); BSD-3-Clause (Mozc dictionary data).
 EOF
 chmod 0644 "$PKG_ROOT/DEBIAN/control"
 
 cat > "$PKG_ROOT/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
+touch /usr/share/ibus/component /usr/share/ibus/component/soh.xml 2>/dev/null || true
 if command -v ibus >/dev/null 2>&1; then
   ibus write-cache --system >/dev/null 2>&1 || true
 fi
@@ -286,6 +303,10 @@ chmod 0755 "$PKG_ROOT/DEBIAN/postrm"
 
 if command -v xmllint >/dev/null 2>&1; then
   xmllint --noout "$PKG_ROOT/usr/share/ibus/component/soh.xml"
+  xmllint --noout "$PKG_ROOT/usr/share/metainfo/nl.elsoul.soh.ibus.metainfo.xml"
+fi
+if command -v appstreamcli >/dev/null 2>&1; then
+  appstreamcli validate --no-net "$PKG_ROOT/usr/share/metainfo/nl.elsoul.soh.ibus.metainfo.xml"
 fi
 
 echo "staged deb tree: $PKG_ROOT (Installed-Size: ${INSTALLED_SIZE_KB} KB)"

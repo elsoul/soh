@@ -10,7 +10,7 @@ SOH_ROOT="$(cd "$SOH_MACOS_DIR/.." && pwd)"
 # macos/SohDev/Resources/Info.plist.
 SOH_APP_NAME="SohDev"
 SOH_BUNDLE_ID="com.elsoullabo.inputmethod.SohDev"
-SOH_VERSION="0.3.6"
+SOH_VERSION="0.3.7"
 SOH_ICON_PNG="$SOH_ROOT/assets/brand/soh-icon-1024.png"
 # The two input modes, each an input source of its own: hiragana, and
 # alphanumeric (every key goes to the application).

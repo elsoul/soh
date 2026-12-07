@@ -9,7 +9,7 @@ Soh の変換コア（Rust）。型と関数の正本は [`include/soh_core.h`](
 | crate | 役割 |
 | --- | --- |
 | `soh-core` | OS に依存しないコア。`#![forbid(unsafe_code)]`、外部依存なし、ファイル I/O なし |
-| `soh-lm` | ローカル小型日本語 GPT-2 言語モデル（`.sohlm` v1）再順位付け器。外部 Rust クレート依存なし（`std` + `soh-core` のみ）。Q8_0 行単位量子化、純 Rust SentencePiece Unigram Viterbi + Darts `precompiled_charsmap`、因果接頭辞木バッチ推論、オンライン log-sum-exp、macOS `Accelerate` (`cblas_sgemm`) / 他 OS 純 Rust フォールバック |
+| `soh-lm` | ローカル量子化言語モデル再順位付け器（既定 **`.sohlm` v2 Llama `Soh-LM v2` 102.4 MB・49,152 語彙・100% Apache-2.0**、および軽量 **`.sohlm` v1 GPT-2 `Soh-LM v1` 39.2 MB**）。外部 Rust クレート依存なし（`std` + `soh-core` のみ）。Q8_0/Q6_0 量子化、純 Rust SentencePiece Unigram Viterbi + Darts `precompiled_charsmap`、共有プレフィックス `lm_head` 省略付き因果接頭辞木バッチ推論、オンライン log-sum-exp、macOS `Accelerate` (`cblas_sgemm`) / Linux・Windows x86_64 ゼロ依存マルチスレッド（`LmPool` 最大 4 スレッド）L1 タイル `3×4` AVX2+FMA Q8 GEMM（`gemm/{mod,avx2}`）＋純 Rust フォールバック（Linux は任意 `--features cblas` も可） |
 | `soh-ffi` | `soh_core.h`（ABI 版 6・35 公開関数）の C ABI 実装。`staticlib`（`libsoh_ffi.a`）と `rlib`。`unsafe` と、辞書・モデル・個人学習ファイルの I/O は境界部分だけ |
 | `soh-dict` | 辞書ファイルを作るコマンド。中立のテキスト形式からの変換（本体は `soh-core`）と、Mozc の OSS 辞書のデータからの変換（`src/mozc.rs`。規則ファイル用の小さな照合器 `pattern.rs` と、入力の識別に使う SHA-256 `sha256.rs` を含む） |
 
@@ -23,9 +23,9 @@ Soh の変換コア（Rust）。型と関数の正本は [`include/soh_core.h`](
 | `dict` | 辞書（項目、接続コスト、文節の境界の規則、順位付け表）。`dict::format` がファイルの配置（版 2、版 1 後方互換）、`dict::ranking` が順位付け節のバイナリ符号化・検査・二分探索、`dict::compile` が中立のテキスト形式からの変換、`dict::builtin` が組み込みの人工辞書。データは [`soh-core/data/`](soh-core/data/README.md) |
 | `lattice` | 共通接頭辞検索で作る語の格子、最小コスト経路、次点以降の経路の列挙（非公開） |
 | `candidate` | `CandidateGenerator`（生成）と `Ranker`（順位付け）の trait、基準の順位付け `DictionaryFirstRanker`、5 種の文字種（`ScriptForm`）、順位付けに渡す文全体の経路と語（`SentencePath`、`Word`） |
-| `ranking` | 辞書内蔵の順位付け節を使う `PairRanker`（`Ranker` trait 実装）。語幹照合、計算量有界の複合語分解、`て`/`で` 直後の補助動詞ガード |
-| `generate` | 格子からの生成器（数字の別表記を含む）と、文字種の形の生成器。列挙の上限 |
-| `engine` | 辞書、生成器、順位付けを束ねる不変の `Engine`。文節への分割の計画（`plan`）、文節ごとの一覧（`list`）、表記から読みの逆引き |
+| `ranking` | 辞書内蔵の順位付け節を使う `PairRanker`（`Ranker` trait 実装、794 組・21,456 ペア＋725 選好）。語幹照合、計算量有界の複合語分解、`て`/`で` 直後の補助動詞ガード、切り離しかな数字経路ペナルティ（`detached_kana_digit_path_penalty`）、文節伸縮時の前後文節共起引き継ぎ |
+| `generate` | 格子からの生成器（数字の別表記・未知外来語カタカナ格子 `UnknownKatakana` を含む）と、文字種の形の生成器。列挙の上限 |
+| `engine` | 辞書、生成器、順位付けを束ねる不変の `Engine`（`engine/{mod,lm_rerank,veto,stray}`）。文節への分割の計画（`plan`）、文節ごとの一覧（`list`）、表記から読みの逆引き、ゼロ遅延一次 `Top-8` 単一文節再結合、無句点文末の仮想句点識別、文脈連動 5.5 nats ユニグラム LM 常識拒否権＆現在節ストリップ再検証、反実仮想ラテンスロット孤立子音回復 |
 | `context` | セッション単位の任意機能フラグ（`SessionFeatures`）、作業文脈抽出・一時語彙生成器（`EphemeralVocabularyGenerator`）・上限付き加点（`ConversionBias`）、メモリ内のみの明示選択短期適応（`AdaptationTable`）（契約 4.9・4.10） |
 | `learner` | セッション間で共有・永続化できる 2 段有界 LRU 個人学習ストア（`PersonalLearner`）、直前学習の 16 件取消履歴、`forget_last`/`forget_reading`/`clear`/`stats`、および純粋なバイナリ直列化（`.sohlearn` v1、48 バイトヘッダー＋64 ビットチェックサム）（契約 4.12） |
 | `text` | UTF-16 コード単位の長さ、かな・全角半角の変換、漢数字、文字の区分 |
@@ -72,7 +72,7 @@ Soh の変換コア（Rust）。型と関数の正本は [`include/soh_core.h`](
 | `MAX_CONTEXT_TERMS` / `MAX_EPHEMERAL_ENTRIES` | 128 / 32 | 作業文脈から抽出する内容語（および活用語幹）と一時語彙の上限（同一スナップショット内で重複排除） |
 | `MAX_ADAPTATION_ENTRIES` | 64 | セッション内メモリ限定の明示選択短期適応 LRU 上限（契約 4.10） |
 | `CONTEXT_PLAN_PATHS` | 30 | 作業文脈または短期適応が有効なときに文全体の計画で調べる上位経路数の下限 |
-| `LM_RERANK_TOP_K` / `LM_RERANK_BUDGET_MS` / `LM_RERANK_ALPHA` | 8 / 80 / 200.0 | `LM_RERANK` 有効時に基本順位上位から採点する経路数、1 変換あたりの時間予算（ms）、対数尤度差のコスト換算係数（契約 4.11） |
+| `LM_RERANK_TOP_K` / `LM_RERANK_BUDGET_MS` / `LM_RERANK_ALPHA` | 8 / 80 / 280.0 | `LM_RERANK` 有効時に基本順位上位から採点する経路数、1 変換あたりの時間予算（ms）、無文脈時の対数尤度差コスト換算係数（`v0.1.0`〜`v0.2.0` は `200.0`、`v0.2.1` 以降 `280.0`；左文脈条件付け時 `LM_CTX_RERANK_ALPHA` は `350.0`、無文脈個人学習ユニグラム常識拒否権 `LM_UNIGRAM_OVERRIDE_VETO_NATS` は `5.5` nats；契約 4.11） |
 | `MAX_LEARNER_UNIGRAMS` / `MAX_LEARNER_PAIRS` / `MAX_LEARNER_HISTORY` / `MAX_LEARNER_FILE_BYTES` | 2048 / 2048 / 16 / 4 MiB | `PersonalLearner` の単文節・直前文節ペア LRU 上限、取消履歴件数上限、`.sohlearn` ファイルサイズ上限（契約 4.12） |
 
 1 回のキーの仕事の上限は、256 単位までの読みの格子と最小コスト経路（または `PairRanker` 時は上位 `min(N, 64)` 経路）が一つ、上の手数までの一覧が一つです（伸縮は、固定した文節の一覧と、後ろの読みの計画）。
@@ -91,10 +91,10 @@ Soh の変換コア（Rust）。型と関数の正本は [`include/soh_core.h`](
 cargo run -p soh-dict -- compile --meta META --entries ENTRIES [--entries MORE]... \
     --connection CONNECTION --boundary BOUNDARY --output FILE
 cargo run --release -p soh-dict -- from-mozc --source DIR --output FILE --label NAME \
-    [--without-manual-words] [--without-emoji] \
+    [--without-manual-words] [--without-emoji] [--extra-words FILE]... \
     [--ranking-pairs FILE] [--ranking-preferences FILE] \
     [--rerank-n N] [--pair-bonus B] [--pref-bonus P] \
-    [--pair-window W] [--no-rerank-decompose] [--no-guard-te-aux]
+    [--pair-window W] [--no-rerank-decompose] [--no-guard-te-aux] [--no-morphosyntax]
 cargo run -p soh-dict -- verify FILE
 cargo run -p soh-dict -- info FILE
 ```
@@ -109,6 +109,7 @@ cargo run -p soh-dict -- info FILE
 - `src/data/rules/segmenter.def`、`boundary.def`
 - `src/data/dictionary_manual/places.tsv`、`words.tsv` と `src/data/rules/user_pos.def`（上流のビルドが OSS 辞書へ足している語。`--without-manual-words` で読まない）
 - `src/data/emoji/emoji_data.tsv`（絵文字の表記と読み。`--without-emoji` で読まない）
+- `--extra-words FILE`（任意・複数回指定可。独自 Apache-2.0 現代ビジネス・開発・AI 補助語彙 `data/dictionary/supplement.tsv`、159 項目）
 - `--ranking-pairs FILE` / `--ranking-preferences FILE`（任意。語の組み合わせ表と単独優先表の TSV。指定時のみ `section::RANKING` へ格納し、ハッシュ用の入力と規則に含める）
 
 この変換が独自に決めていること（コマンドの出力に全部出て、辞書の名前のハッシュに入ります）:
@@ -175,7 +176,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 scripts/build-core.sh          # target/release/libsoh_ffi.a（macOS でリンクする側は -framework Accelerate が必要）
-scripts/build-lm.sh            # target/lm/system.sohlm + notices/rinna-LICENSE
+scripts/build-lm.sh --fetch    # target/lm/system.sohlm (Soh-LM v2 102.4 MB Apache-2.0) + notices/
 nm -gU target/release/libsoh_ffi.a 2>/dev/null | grep -c ' T _soh_'   # ヘッダーの 35 関数だけ
 ```
 

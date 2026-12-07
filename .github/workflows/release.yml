@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 0.3.6)"
+        description: "Release version without leading v (e.g. 0.3.7)"
         required: true
-        default: "0.3.6"
+        default: "0.3.7"
       publish_windows_only:
         description: "Build, Authenticode-sign, and attach Windows installer to existing GitHub Release v<version>"
         required: false
@@ -182,7 +182,7 @@ jobs:
       - name: Install Ubuntu build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libibus-1.0-dev libglib2.0-dev libxml2-utils python3-pil
+          sudo apt-get install -y build-essential pkg-config libibus-1.0-dev libglib2.0-dev libxml2-utils appstream python3-pil
 
       - name: Determine version
         id: ver

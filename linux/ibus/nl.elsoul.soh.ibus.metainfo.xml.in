@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 ELSOUL LABO B.V. — CC0-1.0 metadata for Soh IBus -->
+<component type="inputmethod">
+  <id>nl.elsoul.soh.ibus</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Soh</name>
+  <name xml:lang="ja">Soh（ソウ）</name>
+  <summary>Japanese input that reads intent (100% on-device Rust IME + 102.4 MB LM)</summary>
+  <summary xml:lang="ja">意図を読む、完全オンデバイス日本語入力（Rust コア ＋ 102.4 MB Soh-LM v2）</summary>
+  <developer id="nl.elsoul">
+    <name>ELSOUL LABO B.V.</name>
+  </developer>
+  <icon type="stock">soh</icon>
+  <description>
+    <p>
+      Soh is a local-first, zero-network Japanese input method for Ubuntu / IBus
+      powered by a memory-safe Rust conversion core and an on-device 100% Apache-2.0
+      quantized language model (Soh-LM v2, 102.4 MB) that scores reading-exact
+      candidates conditioned on your preceding paragraph context in ~14-24 ms.
+    </p>
+    <p xml:lang="ja">
+      Soh（ソウ）は、メモリ安全な Rust 変換コアと 100% Apache-2.0 のオンデバイス量子化言語モデル
+      （Soh-LM v2、102.4 MB）で動作する Ubuntu / IBus 向け完全オフライン日本語入力メソッドです。
+      外部通信ゼロで直前段落の文脈を読み取り、誤学習で普段の変換を壊しません。
+    </p>
+    <p>
+      After installation, add "Japanese -&gt; Soh" in Ubuntu Settings -&gt; Keyboard -&gt;
+      Input Sources (and run "ibus write-cache &amp;&amp; ibus restart" or re-login).
+    </p>
+    <p xml:lang="ja">
+      導入後は Ubuntu の「設定 -&gt; キーボード -&gt; 入力ソース -&gt; ＋ -&gt; 日本語 -&gt; Soh」を追加してください
+      （反映には「ibus write-cache &amp;&amp; ibus restart」または再ログインを実行します）。
+    </p>
+  </description>
+  <url type="homepage">https://soh.elsoul.nl</url>
+  <url type="bugtracker">https://github.com/elsoul/soh/issues</url>
+  <url type="vcs-browser">https://github.com/elsoul/soh</url>
+  <provides>
+    <id>soh.xml</id>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@RELEASE_DATE@"/>
+  </releases>
+</component>

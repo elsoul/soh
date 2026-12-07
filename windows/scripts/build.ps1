@@ -7,7 +7,7 @@
 param(
     [switch]$SkipCore,
     [switch]$SkipTests,
-    [string]$Version = "0.3.6",
+    [string]$Version = "0.3.7",
     [string]$DictPath = "",
     [string]$LmPath = ""
 )

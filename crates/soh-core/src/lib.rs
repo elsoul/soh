@@ -1,4 +1,4 @@
-//! Soh conversion core (M2).
+//! Soh conversion core (`soh-core`, C ABI v6).
 //!
 //! OS-independent and free of `unsafe`. It implements the behaviour described
 //! in `docs/architecture/core-boundary.md`; the C ABI over it is the
@@ -17,12 +17,18 @@
 //!   paths.
 //! - [`candidate`]: the [`CandidateGenerator`] and [`Ranker`] interfaces,
 //!   kept separate, and the reference ranker.
-//! - [`generate`]: the lattice generator and the script-form generator.
-//! - [`engine`]: the immutable pipeline shared by sessions: segmentation,
-//!   candidate lists, readings of committed text.
+//! - [`ranking`]: static collocation and reading-preference `PairRanker`.
+//! - [`generate`]: the lattice generator (including OOV loanword katakana nodes)
+//!   and the script-form generator.
+//! - [`engine`]: the immutable pipeline shared by sessions (`engine/{mod,lm_rerank,veto,stray}`):
+//!   segmentation, candidate lists, LM reranking/veto, stray-consonant recovery,
+//!   and readings of committed text.
 //! - [`context`]: optional session work context, ephemeral vocabulary, and
 //!   in-memory short-term explicit-selection adaptation (contract sections
 //!   4.9 and 4.10; disabled by default).
+//! - [`learner`]: controllable on-device personal learning (`PersonalLearner`,
+//!   pair-separated LRU + guarded OOV lattice injection + `.sohlearn` v1 binary
+//!   serialization; contract section 4.12; disabled by default).
 //! - [`text`]: UTF-16 lengths for the boundary, kana and width conversion.
 //!
 //! Rules that hold for the whole crate:

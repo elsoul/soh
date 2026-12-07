@@ -3,7 +3,7 @@
 ; registration (ja-JP), automatic logon launch, and clean upgrade/uninstall.
 
 #ifndef AppVersion
-  #define AppVersion "0.3.6"
+  #define AppVersion "0.3.7"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\..\target\windows"
@@ -41,6 +41,11 @@ PrivilegesRequired=admin
 OutputDir={#OutputDir}
 OutputBaseFilename=Soh-{#AppVersion}-x64-setup
 SetupIconFile=..\assets\soh.ico
+LicenseFile=..\..\LICENSE
+WizardImageFile=..\assets\wizard-sidebar.bmp
+WizardSmallImageFile=..\assets\wizard-small.bmp
+WizardImageBackColor=$1A1312
+WizardImageStretch=yes
 UninstallDisplayIcon={app}\soh-server.exe,0
 UninstallDisplayName=Soh ({#AppVersion})
 Compression=lzma2/normal
@@ -53,6 +58,16 @@ MinVersion=10.0.17763
 [Languages]
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+japanese.WelcomeLabel2=[name/ver] をコンピューターにインストールします。%n%nSoh（ソウ）は、メモリ安全な Rust コアと 100%% Apache-2.0 のオンデバイス言語モデル（Soh-LM v2）を搭載した完全オフライン日本語 IME です（外部通信 0 バイト）。%n%n続行する前に、開いているアプリでの作業内容を保存しておくことをおすすめします。
+english.WelcomeLabel2=This will install [name/ver] on your computer.%n%nSoh is a 100%% on-device, zero-network Japanese Input Method powered by a memory-safe Rust core and an Apache-2.0 local language model (Soh-LM v2).%n%nIt is recommended that you save any open work before continuing.
+japanese.FinishedLabel=コンピューターへの [name] のインストールが完了しました。%n%nすぐに入力を始めるには：%n  1. 「Win + Space」（またはタスクバー右下の言語表示）で「Soh」を選択します。%n  2. 「半角/全角」「Alt + `」「Ctrl + Space」またはタスクバーの「あ / A」で、ひらがな入力と直接入力を切り替えられます。
+english.FinishedLabel=Setup has finished installing [name] on your computer.%n%nQuick Start:%n  1. Press "Win + Space" (or click the taskbar language indicator) to select "Soh".%n  2. Toggle Hiragana (あ) and Direct (A) input anytime with "Zenkaku/Hankaku", "Alt + `", "Ctrl + Space", or the taskbar "あ / A" indicator.
+
+[CustomMessages]
+japanese.StatusRegisteringTsf=Soh 日本語入力 (TSF) を登録しています...
+english.StatusRegisteringTsf=Registering Soh Japanese Input (TSF)...
 
 [Files]
 Source: "{#BuildDir}\soh_tsf.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
@@ -72,7 +87,7 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 ; Register TSF COM DLL (ja-JP profile + AppContainer/Immersive categories + official Soh icon).
-Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\soh_tsf.dll"""; StatusMsg: "Soh 日本語入力 (TSF) を登録しています..."; Flags: runhidden waituntilterminated
+Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\soh_tsf.dll"""; StatusMsg: "{cm:StatusRegisteringTsf}"; Flags: runhidden waituntilterminated
 ; Start soh-server.exe immediately in the current user session.
 Filename: "{app}\soh-server.exe"; Flags: nowait postinstall runasoriginaluser skipifsilent
 

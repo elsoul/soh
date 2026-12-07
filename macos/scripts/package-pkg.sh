@@ -14,8 +14,8 @@
 #   macos/scripts/package-pkg.sh [options]
 #
 # Options:
-#   --version <ver>        Release version string (default: 0.3.6)
-#   --build-number <num>   Numeric CFBundleVersion (default: 36)
+#   --version <ver>        Release version string (default: 0.3.7)
+#   --build-number <num>   Numeric CFBundleVersion (default: 37)
 #   --skip-core            Reuse target/release/libsoh_ffi.a
 #   --allow-minimal        Allow building without target/dict or target/lm (testing only)
 #   --sign-app <identity>  Developer ID Application signing identity (default: ad-hoc `-`)
@@ -26,7 +26,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 version="$SOH_VERSION"
-build_number="36"
+build_number="37"
 build_core=1
 allow_minimal=0
 sign_app="-"
@@ -286,69 +286,102 @@ pkgbuild \
   --install-location "/" \
   "$COMPONENT_PKG"
 
+mkdir -p "$PKG_WORK/resources/en.lproj" "$PKG_WORK/resources/ja.lproj" "$PKG_WORK/art"
 cp "$SOH_ROOT/LICENSE" "$PKG_WORK/resources/LICENSE.txt"
+cp "$SOH_ROOT/LICENSE" "$PKG_WORK/resources/en.lproj/LICENSE.txt"
+cp "$SOH_ROOT/LICENSE" "$PKG_WORK/resources/ja.lproj/LICENSE.txt"
 [ -f "$SOH_ICON_PNG" ] || die "missing app icon source: $SOH_ICON_PNG"
-# Keep 96x96 icon outside resources/ and inline as a data URI into welcome/conclusion HTML,
-# because productbuild --resources only archives files referenced directly in distribution.xml.
-sips -z 96 96 "$SOH_ICON_PNG" --out "$PKG_WORK/soh-icon-96.png" >/dev/null
-ICON_96_B64="$(base64 <"$PKG_WORK/soh-icon-96.png" | tr -d '\r\n')"
-[ -n "$ICON_96_B64" ] || die "failed to encode soh-icon-96.png"
-sips -z 180 180 "$SOH_ICON_PNG" --out "$PKG_WORK/resources/soh-installer-bg.png" >/dev/null
 
-cat >"$PKG_WORK/resources/welcome.html" <<EOF
+# Render 144.0 DPI (2x Retina, 172x84 pt) Light & Dark bottom-left sidebar lockups
+# via CoreGraphics so PNG DPI metadata from soh-icon-1024.png (25 DPI) can never
+# blow up the background behind Installer.app's sidebar or header.
+xcrun swiftc "${swift_flags[@]}" -O "$SOH_MACOS_DIR/tools/make-installer-art.swift" \
+  -o "$REL_OUT/tools/make-installer-art"
+"$REL_OUT/tools/make-installer-art" render "$SOH_ICON_PNG" "$version" "$PKG_WORK/art"
+cp "$PKG_WORK/art/pkg-bg-light.png" "$PKG_WORK/resources/pkg-bg-light.png"
+cp "$PKG_WORK/art/pkg-bg-dark.png" "$PKG_WORK/resources/pkg-bg-dark.png"
+
+for bg_png in "$PKG_WORK/resources/pkg-bg-light.png" "$PKG_WORK/resources/pkg-bg-dark.png"; do
+  bg_dpi="$(sips -g dpiWidth "$bg_png" | awk '/dpiWidth:/ { print $2 }')"
+  [ "$bg_dpi" = "144.000" ] || die "expected 144.000 DPI on $bg_png, got $bg_dpi"
+done
+
+# Note: macOS Installer.app renders HTML via Cocoa NSAttributedString (not WKWebView):
+#   - Never use <img> data URIs (NSAttributedString renders a broken `[ ? ]` attachment).
+#   - Never hardcode CSS `color` or `background` (Dark Mode inverts text color only,
+#     which turns light `code { background: ... }` blocks white-on-white unreadable).
+SHARED_HTML_STYLE='body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.62; margin: 4px 2px; }
+h1 { font-size: 18px; font-weight: 700; margin: 0 0 4px 0; }
+p { margin: 0 0 10px 0; }
+ul, ol { margin: 6px 0 12px 0; padding-left: 20px; }
+li { margin-bottom: 7px; }
+code { font-family: Menlo, Monaco, monospace; font-size: 12px; font-weight: 600; }'
+
+cat >"$PKG_WORK/resources/en.lproj/welcome.html" <<EOF
 <!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><style>
-body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; font-size: 13px; line-height: 1.55; color: #1d1d20; }
-.hero { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
-.hero img { width: 56px; height: 56px; border-radius: 13px; }
-h1 { font-size: 18px; margin: 0 0 3px 0; }
-.sub { color: #555; margin: 0; }
-code { background: #f1f1f3; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
-</style></head>
+<head><meta charset="utf-8"><style>${SHARED_HTML_STYLE}</style></head>
 <body>
-<div class="hero">
-  <img src="data:image/png;base64,${ICON_96_B64}" alt="Soh icon"/>
-  <div>
-    <h1>Soh ${version}</h1>
-    <p class="sub">意図を読む、日本語入力。 / Japanese input that reads intent.</p>
-  </div>
-</div>
-<p>Local-first Japanese IME powered by Rust and an on-device language model.</p>
+<h1>Soh ${version} &mdash; Japanese input that reads intent.</h1>
+<p>Local-first Japanese Input Method for macOS powered by a memory-safe Rust core and an on-device 100% Apache-2.0 language model (<strong>Soh-LM v2</strong>).</p>
 <ul>
-  <li><strong>100% On-Device:</strong> Zero network calls, zero telemetry, zero screen capture.</li>
+  <li><strong>100% On-Device Privacy:</strong> Zero network calls, zero telemetry, and no screen-capture or Accessibility permissions required.</li>
+  <li><strong>Context-Aware &amp; Fast:</strong> Sub-millisecond keystroke response (&lt; 1 ms) and ~20 ms contextual conversion with pollution-free personal learning.</li>
   <li><strong>Install Location:</strong> <code>/Library/Input Methods/Soh.app</code></li>
-  <li><strong>System Requirements:</strong> macOS ${SOH_DEPLOYMENT_TARGET}+ (Apple Silicon arm64)</li>
+  <li><strong>System Requirements:</strong> macOS ${SOH_DEPLOYMENT_TARGET} or later (Apple Silicon arm64)</li>
 </ul>
 </body></html>
 EOF
 
-cat >"$PKG_WORK/resources/conclusion.html" <<EOF
+cat >"$PKG_WORK/resources/ja.lproj/welcome.html" <<EOF
 <!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><style>
-body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; font-size: 13px; line-height: 1.55; color: #1d1d20; }
-.hero { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
-.hero img { width: 44px; height: 44px; border-radius: 10px; }
-h1 { font-size: 17px; margin: 0; }
-ol { padding-left: 20px; }
-li { margin-bottom: 6px; }
-code { background: #f1f1f3; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
-</style></head>
+<html lang="ja">
+<head><meta charset="utf-8"><style>${SHARED_HTML_STYLE}</style></head>
 <body>
-<div class="hero">
-  <img src="data:image/png;base64,${ICON_96_B64}" alt="Soh icon"/>
-  <h1>Soh has been installed. / インストールが完了しました。</h1>
-</div>
-<p>Enable Soh in macOS System Settings (システム設定 &gt; キーボード &gt; 入力ソース):</p>
-<ol>
-  <li>Open <strong>System Settings &rarr; Keyboard &rarr; Text Input &rarr; Input Sources &rarr; Edit… &rarr; +</strong>.</li>
-  <li>Select <strong>Japanese (日本語)</strong> and add both <strong>Soh</strong> and <strong>Soh 英数</strong>.</li>
-  <li>If Soh does not appear immediately, log out and log back in once so macOS refreshes Input Method registration.</li>
-</ol>
-<p>Uninstall anytime by removing <code>/Library/Input Methods/Soh.app</code>.</p>
+<h1>Soh ${version} &mdash; 意図を読む、日本語入力。</h1>
+<p>メモリ安全な Rust 変換コアと 100% Apache-2.0 のオンデバイス言語モデル（<strong>Soh-LM v2</strong>）を搭載した、完全オフラインの macOS 用日本語入力メソッドです。</p>
+<ul>
+  <li><strong>完全オンデバイス（通信 0 バイト）：</strong>入力内容やテレメトリの外部送信は一切なく、画面収録・アクセシビリティ権限も不要です。</li>
+  <li><strong>文脈を読む高速変換：</strong>毎打鍵 1 ms 未満・変換約 20 ms で直前の文脈に沿った自然な候補を選び、誤学習で普段の変換を壊しません。</li>
+  <li><strong>インストール先：</strong><code>/Library/Input Methods/Soh.app</code></li>
+  <li><strong>動作環境：</strong>macOS ${SOH_DEPLOYMENT_TARGET} 以降（Apple Silicon arm64）</li>
+</ul>
 </body></html>
 EOF
+cp "$PKG_WORK/resources/en.lproj/welcome.html" "$PKG_WORK/resources/welcome.html"
+
+cat >"$PKG_WORK/resources/en.lproj/conclusion.html" <<EOF
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><style>${SHARED_HTML_STYLE}</style></head>
+<body>
+<h1>Soh ${version} has been installed.</h1>
+<p>To start typing with Soh, enable its input modes in macOS System Settings:</p>
+<ol>
+  <li>Open <strong>System Settings &rarr; Keyboard &rarr; Text Input &rarr; Input Sources &rarr; Edit&hellip; &rarr; +</strong>.</li>
+  <li>Select <strong>Japanese</strong> and add both <strong>Soh</strong> and <strong>Soh 英数</strong>.</li>
+  <li>Select <strong>Soh</strong> from the menu bar input menu. (If it does not appear immediately after installation, log out of macOS and log back in once.)</li>
+</ol>
+<p>To uninstall at any time, remove <code>/Library/Input Methods/Soh.app</code>.</p>
+</body></html>
+EOF
+
+cat >"$PKG_WORK/resources/ja.lproj/conclusion.html" <<EOF
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><style>${SHARED_HTML_STYLE}</style></head>
+<body>
+<h1>Soh ${version} のインストールが完了しました。</h1>
+<p>macOS の「システム設定」から入力ソースを有効にすると、すぐに入力を開始できます：</p>
+<ol>
+  <li><strong>システム設定 &rarr; キーボード &rarr; テキスト入力 &rarr; 入力ソース「編集…」&rarr; 左下の「＋」</strong>を開きます。</li>
+  <li><strong>「日本語」</strong>を選び、一覧から<strong>「Soh」</strong>と<strong>「Soh 英数」</strong>の両方を追加します。</li>
+  <li>メニューバーの入力メニューから<strong>「Soh」</strong>を選択してください（※導入直後に一覧へ表示されない場合は、一度ログアウトして再ログインしてください）。</li>
+</ol>
+<p>アンインストールする場合は <code>/Library/Input Methods/Soh.app</code> を削除してください。</p>
+</body></html>
+EOF
+cp "$PKG_WORK/resources/en.lproj/conclusion.html" "$PKG_WORK/resources/conclusion.html"
 
 cat >"$PKG_WORK/distribution.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
@@ -357,8 +390,8 @@ cat >"$PKG_WORK/distribution.xml" <<EOF
   <organization>com.elsoullabo</organization>
   <domains enable_localSystem="true"/>
   <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
-  <background file="soh-installer-bg.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
-  <background-darkAqua file="soh-installer-bg.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+  <background file="pkg-bg-light.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+  <background-darkAqua file="pkg-bg-dark.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
   <welcome file="welcome.html" mime-type="text/html"/>
   <license file="LICENSE.txt" mime-type="text/plain"/>
   <conclusion file="conclusion.html" mime-type="text/html"/>
@@ -390,9 +423,19 @@ echo "== verify extracted package payload & signature"
 VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/soh-pkg-verify.XXXXXX")"
 trap 'rm -rf "${VERIFY_DIR:-}"' EXIT
 pkgutil --expand-full "$FINAL_PKG" "$VERIFY_DIR/full"
-[ -s "$VERIFY_DIR/full/Resources/soh-installer-bg.png" ] || die "missing soh-installer-bg.png in expanded package"
-grep -q 'data:image/png;base64,' "$VERIFY_DIR/full/Resources/welcome.html" || die "welcome.html missing inline Soh icon data URI"
-grep -q 'data:image/png;base64,' "$VERIFY_DIR/full/Resources/conclusion.html" || die "conclusion.html missing inline Soh icon data URI"
+[ -s "$VERIFY_DIR/full/Resources/pkg-bg-light.png" ] || die "missing pkg-bg-light.png in expanded package"
+[ -s "$VERIFY_DIR/full/Resources/pkg-bg-dark.png" ] || die "missing pkg-bg-dark.png in expanded package"
+[ -s "$VERIFY_DIR/full/Resources/en.lproj/welcome.html" ] || die "missing en.lproj/welcome.html in expanded package"
+[ -s "$VERIFY_DIR/full/Resources/ja.lproj/welcome.html" ] || die "missing ja.lproj/welcome.html in expanded package"
+for html_f in \
+  "$VERIFY_DIR/full/Resources/en.lproj/welcome.html" \
+  "$VERIFY_DIR/full/Resources/ja.lproj/welcome.html" \
+  "$VERIFY_DIR/full/Resources/en.lproj/conclusion.html" \
+  "$VERIFY_DIR/full/Resources/ja.lproj/conclusion.html"; do
+  if grep -qiE '<img|background(-color)?:' "$html_f"; then
+    die "installer HTML $html_f contains forbidden <img> or hardcoded CSS background (breaks Dark Mode / NSAttributedString)"
+  fi
+done
 stray_sidecars="$(find "$VERIFY_DIR/full/Soh-component.pkg/Payload" -name '._*' || true)"
 if [ -n "$stray_sidecars" ]; then
   die "extracted package payload contains AppleDouble sidecar files: $stray_sidecars"
