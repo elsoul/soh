@@ -51,6 +51,9 @@ FLAG_ESCAPE_WHITESPACES = 1 << 3
 FLAG_WPE_F16 = 1 << 4
 FLAG_BYTE_FALLBACK = 1 << 5
 FLAG_UNTIED_LM_HEAD = 1 << 6
+FLAG_READING_CONDITIONED = 1 << 7
+READING_PREFIX_START_ID = 5
+READING_PREFIX_END_ID = 6
 
 PIECE_TYPE_NORMAL = 1
 PIECE_TYPE_UNKNOWN = 2
@@ -470,6 +473,7 @@ def compile_sohlm_llama(
     label_prefix: str,
     quant: str,
     score_scale: float,
+    reading_conditioned: bool = False,
 ) -> str:
     cfg_path = source_dir / "config.json"
     tok_path = source_dir / "tokenizer.json"
@@ -518,6 +522,8 @@ def compile_sohlm_llama(
         h = sha256_file(fpath)
         label_hasher.update(f"{h}  {fname}\n".encode("utf-8"))
     label_hasher.update(f"quant={quant} score_scale={score_scale:.8g}\n".encode("utf-8"))
+    if reading_conditioned:
+        label_hasher.update(b"reading_conditioned=1\n")
     label_hasher.update(COMPILER_RULES_V2.encode("utf-8"))
     label = f"{label_prefix}+{label_hasher.hexdigest()[:12]}"
     label_bytes = label.encode("ascii")
@@ -525,6 +531,14 @@ def compile_sohlm_llama(
         raise ValueError(f"invalid ASCII label: {label!r}")
 
     tok_sec, flags, unk_id = build_hf_unigram_tokenizer_section(tok_path, vocab_size)
+    if reading_conditioned:
+        tj_chk = json.loads(tok_path.read_text(encoding="utf-8"))
+        added_ids = {int(a["id"]) for a in tj_chk.get("added_tokens", [])}
+        if READING_PREFIX_START_ID not in added_ids or READING_PREFIX_END_ID not in added_ids:
+            raise ValueError(
+                f"--reading-conditioned requires control tokens {READING_PREFIX_START_ID} and {READING_PREFIX_END_ID} in added_tokens"
+            )
+        flags |= FLAG_READING_CONDITIONED
 
     sd = load_safetensors_numpy(st_path)
     untied = not tie_word_embeddings
@@ -722,6 +736,11 @@ def main() -> None:
     ap.add_argument("--arch", choices=("gpt2", "llama"), default="gpt2")
     ap.add_argument("--quant", choices=("q8_0", "q6_0"), default="q8_0")
     ap.add_argument("--score-scale", type=float, default=1.0)
+    ap.add_argument(
+        "--reading-conditioned",
+        action="store_true",
+        help="Set FLAG_READING_CONDITIONED (bit 7) for Soh-LM v3 dual-mode reading-prefix models",
+    )
     ap.add_argument("--source", "--model-dir", dest="source", type=Path, required=True)
     ap.add_argument("--output", "--out", dest="output", type=Path, required=True)
     ap.add_argument("--label", type=str, required=True)
@@ -734,16 +753,26 @@ def main() -> None:
             raise SystemExit("--arch gpt2 (.sohlm v1) only supports --quant q8_0")
         if args.score_scale != 1.0:
             raise SystemExit("--arch gpt2 (.sohlm v1) requires --score-scale 1.0")
+        if args.reading_conditioned:
+            raise SystemExit("--arch gpt2 (.sohlm v1) does not support --reading-conditioned")
         label = compile_sohlm(args.source, args.output, args.label)
     else:
         label = compile_sohlm_llama(
-            args.source, args.output, args.label, args.quant, args.score_scale
+            args.source,
+            args.output,
+            args.label,
+            args.quant,
+            args.score_scale,
+            reading_conditioned=args.reading_conditioned,
         )
     elapsed = time.perf_counter() - t0
     size = args.output.stat().st_size
     sha = sha256_file(args.output)
     print(f"compiled: {args.output}")
-    print(f"arch: {args.arch}, quant: {args.quant}, score_scale: {args.score_scale}")
+    print(
+        f"arch: {args.arch}, quant: {args.quant}, score_scale: {args.score_scale}, "
+        f"reading_conditioned: {args.reading_conditioned}"
+    )
     print(f"label: {label}")
     print(f"bytes: {size}")
     print(f"sha256: {sha}")

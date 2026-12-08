@@ -37,16 +37,33 @@ use crate::ranking::{neighbor_pair_bonuses, PairRanker};
 use crate::romaji::RomajiTable;
 use crate::text::to_katakana;
 
-use self::lm_rerank::{apply_lm_rerank_factorized_with_bias, FactorizedOverride, LmRerankOutcome};
+pub use self::lm_rerank::{InspectedShortlist, InspectedShortlistCandidate};
+use self::lm_rerank::{
+    apply_lm_rerank_factorized_with_bias, build_inspected_shortlist, contains_kanji,
+    heteronym_log_reading_prior, period_vs_eos_gap, saturating_lm_penalty,
+    splits_kana_word_into_secondary_heteronym, FactorizedOverride, LmRerankOutcome,
+    LM_HETERONYM_PRIOR_GAMMA,
+};
 use self::veto::{promote_segment_biases, select_stage5_bias_winner, LM_CONVERSION_DEADLINE_MS};
 
 #[cfg(test)]
-use self::lm_rerank::{
-    apply_lm_rerank, apply_lm_rerank_factorized, heteronym_log_reading_prior,
-    splits_kana_word_into_secondary_heteronym,
-};
+use self::lm_rerank::{apply_lm_rerank, apply_lm_rerank_factorized};
 #[cfg(test)]
 use self::veto::{current_clause_left_context, veto_recheck_left_context};
+
+struct SplicedNodePath {
+    path: SentencePath,
+    nodes: Vec<u32>,
+    pre_cost: i64,
+    eff_cost: i64,
+    score: Option<f64>,
+}
+
+enum BeamRefineOutcome {
+    SkippedOrTimedOut,
+    VerifiedAnchor(bool),
+    Promoted(SplicedNodePath),
+}
 
 /// Number of initial global `next_best` lattice paths collected when a local
 /// language model is active, before local morpheme-window probe expansion.
@@ -54,7 +71,7 @@ const LM_INITIAL_LATTICE_PATHS: usize = 128;
 
 /// Maximum local lattice sub-span cost margin inspected when synthesizing
 /// 1-word morpheme confusion-set probes around `P_0`.
-const LOCAL_WORD1_PROBE_MARGIN: i64 = 3_600;
+const LOCAL_WORD1_PROBE_MARGIN: i64 = 4_200;
 
 /// Tighter local lattice sub-span cost margin for 1-character words so genuine
 /// 1-mora nouns (`目`/`市`/`氏`/`木`/`気`) are probed without pulling in `+4000`
@@ -62,17 +79,17 @@ const LOCAL_WORD1_PROBE_MARGIN: i64 = 3_600;
 const LOCAL_WORD1_SINGLE_CHAR_MARGIN: i64 = 2_000;
 
 /// Maximum 1-word probes synthesized per base word node.
-const MAX_LOCAL_PROBES_PER_WORD1: usize = 4;
+const MAX_LOCAL_PROBES_PER_WORD1: usize = 6;
 
 /// Maximum local lattice sub-span cost margin inspected when synthesizing
 /// 2-word boundary-changing / compound-merge probes around `P_0`.
-const LOCAL_WORD2_PROBE_MARGIN: i64 = 3_200;
+const LOCAL_WORD2_PROBE_MARGIN: i64 = 3_600;
 
 /// Maximum combined reading length (in scalar chars) of an adjacent 2-word window.
 const MAX_LOCAL_WORD2_PROBE_CHARS: usize = 12;
 
 /// Maximum 2-word probes synthesized per adjacent word pair.
-const MAX_LOCAL_PROBES_PER_WORD2: usize = 2;
+const MAX_LOCAL_PROBES_PER_WORD2: usize = 3;
 
 /// Maximum local lattice sub-span cost margin inspected when synthesizing
 /// 3-word compound-merge probes around `P_0`.
@@ -276,6 +293,82 @@ impl Engine {
         self.plan_with(reading, range, bias, lm)
     }
 
+    /// Captures the exact production `v0.4.0` diverse LM shortlist (`K <= 13`),
+    /// active `B2` work-context priority, virtual-period disambiguation state,
+    /// Bayesian heteronym reading-prior offsets, and single-span static rarity
+    /// tapering without invoking an LM. Used for 1:1 decoder-matched training
+    /// data mining (`mine-nbest --v040-shortlist`).
+    pub fn inspect_lm_shortlist(
+        &self,
+        reading: &Reading,
+        range: Range<usize>,
+        context: Option<&str>,
+    ) -> Option<InspectedShortlist> {
+        let text = reading.slice(range.clone());
+        if text.is_empty() || range.len() > MAX_READING_CHARS {
+            return None;
+        }
+        let view = self.dictionary.view();
+        let specials = *view.specials();
+        let bias = context.filter(|c| !c.is_empty()).and_then(|ctx| {
+            let wc = crate::context::WorkContext::extract(view, 1, ctx);
+            let empty_adapt = crate::context::AdaptationTable::default();
+            let features = crate::context::SessionFeatures::WORK_CONTEXT
+                | crate::context::SessionFeatures::LM_RERANK;
+            ConversionBias::from_session(features, &wc, "", &empty_adapt, None, text).map(Arc::new)
+        });
+
+        let needs = self.ranker.needs();
+        let want_paths = needs.sentence_paths.max(LM_INITIAL_LATTICE_PATHS);
+        let extra_words = bias
+            .as_deref()
+            .filter(|b| b.has_ranking_bias())
+            .map(|b| b.personal_oov_words(view, text, false))
+            .unwrap_or_default();
+        let lattice = Lattice::build_with_extras(view, text, IndexKind::Reading, &extra_words);
+        let forward = lattice.forward(Some(specials.bos_right));
+        let sentence_end = Some(specials.eos_left);
+
+        let mut paths: Vec<SentencePath> = Vec::new();
+        let mut path_nodes: Vec<Vec<u32>> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let margin = match specials.path_cost_margin {
+            0 => None,
+            m => Some(i64::from(m)),
+        };
+        lattice.next_best(&forward, sentence_end, margin, &mut |cost, path| {
+            let sentence = sentence_path(&lattice, cost, path);
+            if seen.insert(sentence.surface()) {
+                paths.push(sentence);
+                path_nodes.push(path.to_vec());
+            }
+            paths.len() < want_paths
+        });
+        if paths.len() < 2 {
+            return None;
+        }
+        self.expand_local_confusion_probes(text, &lattice, &mut paths, &mut path_nodes, &mut seen);
+
+        let sentence_req = SentenceRequest {
+            reading: text,
+            paths: &paths,
+        };
+        let mut base_costs = self.ranker.sentence_costs(&sentence_req);
+        if base_costs.len() != paths.len() {
+            base_costs = paths.iter().map(|p| p.cost).collect();
+        }
+        let lm_left_context = bias.as_deref().and_then(ConversionBias::lm_left_context);
+        let bias_priority = bias
+            .as_deref()
+            .filter(|b| b.has_ranking_bias())
+            .map(|active_bias| {
+                Self::select_bias_priority_paths(view, text, &paths, &base_costs, active_bias)
+            })
+            .unwrap_or_default();
+
+        build_inspected_shortlist(view, &base_costs, &paths, lm_left_context, true, &bias_priority)
+    }
+
     /// Plans a conversion using an optional frozen snapshot of session work
     /// context and short-term adaptation and an optional whole-sentence
     /// language model reranker. When both are `None`, runs the exact stateless
@@ -355,7 +448,7 @@ impl Engine {
         // Single-pass `K <= 8` fast path for the common 1-stray-consonant case
         // without ranking bias (`3 raw + 2 clean + 3 counterfactual probes <= 8`).
         if let Some(reranker) = lm {
-            if !has_ranking_bias && reading.has_stray_romaji() && !paths.is_empty() {
+            if !has_ranking_bias && reading.has_recoverable_stray_romaji() && !paths.is_empty() {
                 let stray_list = reading.stray_romaji_in(range.clone());
                 if stray_list.len() == 1 {
                     let sentence_req = SentenceRequest {
@@ -415,10 +508,11 @@ impl Engine {
             if !valid_costs && lm.is_some() {
                 base_costs = paths.iter().map(|path| path.cost).collect();
             }
-            let pre_lm_costs = base_costs.clone();
+            let mut pre_lm_costs = base_costs.clone();
+            let stage4_t0 = Instant::now();
             if let Some(reranker) = lm {
                 lm_deadline =
-                    Instant::now() + Duration::from_millis(u64::from(LM_CONVERSION_DEADLINE_MS));
+                    stage4_t0 + Duration::from_millis(u64::from(LM_CONVERSION_DEADLINE_MS));
                 let bias_priority = bias
                     .as_deref()
                     .filter(|b| b.has_ranking_bias())
@@ -426,8 +520,8 @@ impl Engine {
                         Self::select_bias_priority_paths(
                             view,
                             text,
-                            &paths[..natural_paths_len.min(CONTEXT_PLAN_PATHS)],
-                            &base_costs[..natural_paths_len.min(CONTEXT_PLAN_PATHS)],
+                            &paths,
+                            &base_costs,
                             active_bias,
                         )
                     })
@@ -447,7 +541,7 @@ impl Engine {
                     lm_veto_timed_out = true;
                 }
             }
-            let base_chosen = if base_costs.len() == paths.len() {
+            let mut base_chosen = if base_costs.len() == paths.len() {
                 base_costs
                     .iter()
                     .enumerate()
@@ -461,6 +555,123 @@ impl Engine {
                     0
                 }
             };
+            let pass1_best_idx = base_chosen;
+            if let LmRerankOutcome::Scored {
+                ref mut scores,
+                virtual_period,
+            } = lm_outcome
+            {
+                let strict_splice = self.try_splice_disjoint_node_edits(
+                    &lattice,
+                    &paths,
+                    &path_nodes,
+                    &pre_lm_costs,
+                    &base_costs,
+                    scores,
+                    pass1_best_idx,
+                    -75,
+                );
+                let relaxed_splice = self.try_splice_disjoint_node_edits(
+                    &lattice,
+                    &paths,
+                    &path_nodes,
+                    &pre_lm_costs,
+                    &base_costs,
+                    scores,
+                    pass1_best_idx,
+                    -10,
+                );
+                let mut ran_beam_pass2 = false;
+                if let Some(reranker) = lm {
+                    let elapsed_80_ms = stage4_t0
+                        .elapsed()
+                        .as_millis()
+                        .min(u128::from(u32::MAX)) as u32;
+                    let rem_80_ms = LM_RERANK_BUDGET_MS.saturating_sub(elapsed_80_ms);
+                    if rem_80_ms >= 44 {
+                        match self.try_refine_stage4_beam(
+                            text,
+                            &lattice,
+                            &paths,
+                            &path_nodes,
+                            &pre_lm_costs,
+                            &base_costs,
+                            scores,
+                            pass1_best_idx,
+                            strict_splice.as_ref(),
+                            relaxed_splice.as_ref(),
+                            reranker,
+                            lm_left_context,
+                            virtual_period,
+                            rem_80_ms.saturating_sub(6),
+                        ) {
+                            BeamRefineOutcome::Promoted(SplicedNodePath {
+                                path: win_path,
+                                nodes: win_nodes,
+                                pre_cost: win_pre,
+                                eff_cost: win_eff,
+                                score: win_score,
+                            }) => {
+                                ran_beam_pass2 = true;
+                                if let Some(existing_idx) =
+                                    paths.iter().position(|p| p.surface() == win_path.surface())
+                                {
+                                    pre_lm_costs[existing_idx] = win_pre;
+                                    base_costs[existing_idx] = win_eff;
+                                    scores[existing_idx] = win_score;
+                                    base_chosen = existing_idx;
+                                    factorized_override = None;
+                                } else {
+                                    let new_idx = paths.len();
+                                    paths.push(win_path);
+                                    path_nodes.push(win_nodes);
+                                    pre_lm_costs.push(win_pre);
+                                    base_costs.push(win_eff);
+                                    scores.push(win_score);
+                                    base_chosen = new_idx;
+                                    factorized_override = None;
+                                }
+                            }
+                            BeamRefineOutcome::VerifiedAnchor(tested_splice) => {
+                                ran_beam_pass2 = true;
+                                if tested_splice {
+                                    factorized_override = None;
+                                }
+                            }
+                            BeamRefineOutcome::SkippedOrTimedOut => {}
+                        }
+                    }
+                }
+                if !ran_beam_pass2 {
+                    if let Some(SplicedNodePath {
+                        path: spliced_path,
+                        nodes: spliced_nodes,
+                        pre_cost: spliced_pre,
+                        eff_cost: spliced_eff,
+                        score: spliced_score,
+                    }) = strict_splice
+                    {
+                        if let Some(existing_idx) =
+                            paths.iter().position(|p| p.surface() == spliced_path.surface())
+                        {
+                            pre_lm_costs[existing_idx] = spliced_pre;
+                            base_costs[existing_idx] = spliced_eff;
+                            scores[existing_idx] = spliced_score;
+                            base_chosen = existing_idx;
+                            factorized_override = None;
+                        } else {
+                            let new_idx = paths.len();
+                            paths.push(spliced_path);
+                            path_nodes.push(spliced_nodes);
+                            pre_lm_costs.push(spliced_pre);
+                            base_costs.push(spliced_eff);
+                            scores.push(spliced_score);
+                            base_chosen = new_idx;
+                            factorized_override = None;
+                        }
+                    }
+                }
+            }
             if let Some(active_bias) = bias.as_deref().filter(|b| b.has_ranking_bias()) {
                 // Stage 5 evaluates bias overrides over the natural lattice paths
                 // (plus `base_chosen` if Stage 4 selected a local probe) so passive
@@ -589,7 +800,7 @@ impl Engine {
         }
 
         if let Some(reranker) = lm {
-            if !lm_veto_timed_out && reading.has_stray_romaji() {
+            if !lm_veto_timed_out && reading.has_recoverable_stray_romaji() {
                 if let Some(recovered_segments) = self.try_recover_stray_consonants(
                     reading,
                     range,
@@ -1013,7 +1224,10 @@ impl Engine {
                         .first()
                         .and_then(|&id| lattice.node(id))
                         .is_some_and(|first| first.end != orig_split);
-                    if changes_split {
+                    let is_joint_two_word_change = sub_nodes.len() == 2
+                        && sub_nodes[0] != p0_nodes[k]
+                        && sub_nodes[1] != p0_nodes[k + 1];
+                    if changes_split || is_joint_two_word_change {
                         let mut spliced = Vec::with_capacity(n_words - 2 + sub_nodes.len());
                         spliced.extend_from_slice(&p0_nodes[..k]);
                         spliced.extend_from_slice(sub_nodes);
@@ -1201,10 +1415,11 @@ impl Engine {
         }
     }
 
-    /// Selects up to 2 active-bias-boosted path indices so `B2` work-context,
-    /// `M3` session-adaptation, and `M4` personal-learning contenders (including
-    /// newly synthesized per-segment probes) are guaranteed direct LM evaluation
-    /// inside Stage 4 `top_k`.
+    /// Selects up to 3 active-bias-boosted path indices across `paths` (including
+    /// local morpheme confusion-set probes within a bounded base-cost margin) so
+    /// `B2` work-context, `M3` session-adaptation, and `M4` personal-learning
+    /// contenders are guaranteed direct LM evaluation inside Stage 4 `top_k`
+    /// without widening Stage 5's `natural_limit` override surface.
     fn select_bias_priority_paths(
         view: View<'_>,
         reading_text: &str,
@@ -1212,7 +1427,7 @@ impl Engine {
         base_costs: &[i64],
         active_bias: &ConversionBias,
     ) -> Vec<usize> {
-        let Some((p0_idx, _)) = base_costs
+        let Some((p0_idx, &p0_cost)) = base_costs
             .iter()
             .enumerate()
             .min_by_key(|&(idx, &cost)| (cost, idx))
@@ -1228,29 +1443,643 @@ impl Engine {
                 if idx == p0_idx {
                     return None;
                 }
-                let bonus = active_bias
-                    .sentence_bonus_breakdown(
-                        view,
-                        reading_text,
-                        &paths[p0_idx],
-                        path,
-                        &base_spans,
-                        &base_transitions,
-                    )
-                    .total;
-                if bonus <= 0 {
+                let raw = base_costs.get(idx).copied().unwrap_or(path.cost);
+                let breakdown = active_bias.sentence_bonus_breakdown(
+                    view,
+                    reading_text,
+                    &paths[p0_idx],
+                    path,
+                    &base_spans,
+                    &base_transitions,
+                );
+                if breakdown.total <= 0 {
                     return None;
                 }
-                let eff = base_costs
-                    .get(idx)
-                    .copied()
-                    .unwrap_or(path.cost)
-                    .saturating_sub(bonus);
+                // Guard synthetic probes: passive B2 contenders beyond +4,000 raw
+                // lattice cost gap are ignored so implausible POS splits never enter.
+                if breakdown.explicit_or_ephemeral == 0 && raw.saturating_sub(p0_cost) > 4_000 {
+                    return None;
+                }
+                let eff = raw.saturating_sub(breakdown.total);
                 Some((eff, idx))
             })
             .collect();
         boosted.sort_by_key(|&(eff, idx)| (eff, idx));
-        boosted.into_iter().take(2).map(|(_, idx)| idx).collect()
+        boosted.into_iter().take(3).map(|(_, idx)| idx).collect()
+    }
+
+    /// Synthesizes an exact lattice-validated `SentencePath` by splicing
+    /// mutually disjoint LM-improving node-span replacements from scored `top_k`
+    /// paths onto `base_chosen` (or `P_0`), covering cross-bunsetsu boundary
+    /// edits and `(multi-edit winner) + (disjoint single-edit probe)` combinations
+    /// at zero extra LM passes.
+    #[allow(clippy::too_many_arguments)]
+    fn try_splice_disjoint_node_edits(
+        &self,
+        lattice: &Lattice<'_>,
+        paths: &[SentencePath],
+        path_nodes: &[Vec<u32>],
+        pre_lm_costs: &[i64],
+        post_lm_costs: &[i64],
+        scores: &[Option<f64>],
+        winner_idx: usize,
+        max_net_delta: i64,
+    ) -> Option<SplicedNodePath> {
+        let (p0_idx, &p0_pre) = pre_lm_costs
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| scores.get(idx).copied().flatten().is_some())
+            .min_by_key(|&(idx, &c)| (c, idx))?;
+        let p0_post = *post_lm_costs.get(p0_idx)?;
+        let winner_post = *post_lm_costs.get(winner_idx)?;
+        let p0_nodes = path_nodes.get(p0_idx)?;
+        if p0_nodes.len() < 2 {
+            return None;
+        }
+
+        #[derive(Clone)]
+        struct NodeEdit {
+            p0_range: Range<usize>,
+            replacement: Vec<u32>,
+            net_delta: i64,
+        }
+
+        let diff_against_p0 = |cand_nodes: &[u32]| -> Option<Vec<(Range<usize>, Vec<u32>)>> {
+            let mut edits = Vec::new();
+            let mut bi = 0usize;
+            let mut ci = 0usize;
+            while bi < p0_nodes.len() && ci < cand_nodes.len() {
+                if p0_nodes[bi] == cand_nodes[ci] {
+                    bi += 1;
+                    ci += 1;
+                    continue;
+                }
+                let b_start = bi;
+                let c_start = ci;
+                let mut b_end_char = lattice.node(p0_nodes[bi])?.end;
+                let mut c_end_char = lattice.node(cand_nodes[ci])?.end;
+                bi += 1;
+                ci += 1;
+                loop {
+                    while b_end_char != c_end_char {
+                        if b_end_char < c_end_char && bi < p0_nodes.len() {
+                            b_end_char = lattice.node(p0_nodes[bi])?.end;
+                            bi += 1;
+                        } else if c_end_char < b_end_char && ci < cand_nodes.len() {
+                            c_end_char = lattice.node(cand_nodes[ci])?.end;
+                            ci += 1;
+                        } else {
+                            return None;
+                        }
+                    }
+                    if bi < p0_nodes.len()
+                        && ci < cand_nodes.len()
+                        && p0_nodes[bi] != cand_nodes[ci]
+                    {
+                        b_end_char = lattice.node(p0_nodes[bi])?.end;
+                        c_end_char = lattice.node(cand_nodes[ci])?.end;
+                        bi += 1;
+                        ci += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if b_end_char != c_end_char {
+                    return None;
+                }
+                edits.push((b_start..bi, cand_nodes[c_start..ci].to_vec()));
+            }
+            if bi != p0_nodes.len() || ci != cand_nodes.len() {
+                return None;
+            }
+            Some(edits)
+        };
+
+        let mut single_edits: Vec<NodeEdit> = Vec::new();
+        for (idx, post_cost) in post_lm_costs.iter().copied().enumerate() {
+            if idx == p0_idx || scores.get(idx).copied().flatten().is_none() {
+                continue;
+            }
+            let net_delta = post_cost.saturating_sub(p0_post);
+            if net_delta > max_net_delta {
+                continue;
+            }
+            let Some(c_nodes) = path_nodes.get(idx) else {
+                continue;
+            };
+            let Some(mut diffs) = diff_against_p0(c_nodes) else {
+                continue;
+            };
+            if diffs.len() == 1 {
+                let (p0_range, replacement) = diffs.pop().unwrap();
+                single_edits.push(NodeEdit {
+                    p0_range,
+                    replacement,
+                    net_delta,
+                });
+            }
+        }
+        if single_edits.is_empty() {
+            return None;
+        }
+        single_edits.sort_by(|a, b| {
+            a.net_delta
+                .cmp(&b.net_delta)
+                .then_with(|| a.p0_range.start.cmp(&b.p0_range.start))
+        });
+
+        // Start from `winner_idx`'s edits (even if `winner_idx` had >= 2 edits!)
+        // and splice in all non-overlapping improving single-span edits.
+        let mut chosen: Vec<NodeEdit> = Vec::new();
+        let mut total_delta = 0i64;
+        if winner_idx != p0_idx {
+            if let Some(w_nodes) = path_nodes.get(winner_idx) {
+                if let Some(w_diffs) = diff_against_p0(w_nodes) {
+                    let w_delta = winner_post.saturating_sub(p0_post);
+                    if w_delta < 0 && !w_diffs.is_empty() {
+                        for (i, (r, rep)) in w_diffs.into_iter().enumerate() {
+                            chosen.push(NodeEdit {
+                                p0_range: r,
+                                replacement: rep,
+                                net_delta: if i == 0 { w_delta } else { 0 },
+                            });
+                        }
+                        total_delta = w_delta;
+                    }
+                }
+            }
+        }
+        let anchor_count = chosen.len();
+        for ed in single_edits {
+            let overlaps = chosen
+                .iter()
+                .any(|c| ed.p0_range.start < c.p0_range.end && c.p0_range.start < ed.p0_range.end);
+            if !overlaps {
+                total_delta = total_delta.saturating_add(ed.net_delta);
+                chosen.push(ed);
+            }
+        }
+        if chosen.len() < 2 || chosen.len() == anchor_count {
+            return None;
+        }
+        let winner_delta = winner_post.saturating_sub(p0_post);
+        if total_delta >= winner_delta {
+            return None;
+        }
+
+        chosen.sort_by_key(|e| e.p0_range.start);
+        let mut spliced: Vec<u32> = Vec::with_capacity(p0_nodes.len());
+        let mut cursor = 0usize;
+        for ed in &chosen {
+            if ed.p0_range.start < cursor || ed.p0_range.end > p0_nodes.len() {
+                return None;
+            }
+            spliced.extend_from_slice(&p0_nodes[cursor..ed.p0_range.start]);
+            spliced.extend_from_slice(&ed.replacement);
+            cursor = ed.p0_range.end;
+        }
+        spliced.extend_from_slice(&p0_nodes[cursor..]);
+
+        let specials = *self.dictionary.specials();
+        let full_cost =
+            lattice.path_cost(&spliced, Some(specials.bos_right), Some(specials.eos_left))?;
+        let sentence = sentence_path(lattice, full_cost, &spliced);
+        let surf = sentence.surface();
+        if paths
+            .iter()
+            .enumerate()
+            .any(|(idx, p)| scores.get(idx).copied().flatten().is_some() && p.surface() == surf)
+        {
+            return None;
+        }
+        let view = self.dictionary.view();
+        if splits_kana_word_into_secondary_heteronym(view, &paths[p0_idx], &sentence) {
+            return None;
+        }
+        let eff_cost = p0_post
+            .saturating_add(total_delta)
+            .min(winner_post.saturating_sub(1));
+        let approx_score = scores.get(winner_idx).copied().flatten();
+        let pre_cost = p0_pre.max(full_cost);
+        Some(SplicedNodePath {
+            path: sentence,
+            nodes: spliced,
+            pre_cost,
+            eff_cost,
+            score: approx_score,
+        })
+    }
+
+    /// Second-stage coordinate-ascent beam refinement (`K_2 <= 9`) executed on
+    /// multi-clause (`>= 3` segments) sentences when Stage 4 finished with at
+    /// least 44 ms of unused budget:
+    /// 1. Directly scores multi-span spliced candidates (`strict` and `relaxed`)
+    ///    with the causal LM so joint multi-clause coherence is verified exactly.
+    /// 2. Probes fresh 1-word and 2-word alternatives around the best Pass-1
+    ///    node sequence (`spliced` or `pass1_best`) that missed Pass 1's `K <= 16`
+    ///    shortlist or became reachable after Pass-1 resegmentation.
+    #[allow(clippy::too_many_arguments)]
+    fn try_refine_stage4_beam(
+        &self,
+        reading_text: &str,
+        lattice: &Lattice<'_>,
+        paths: &[SentencePath],
+        path_nodes: &[Vec<u32>],
+        pre_lm_costs: &[i64],
+        post_lm_costs: &[i64],
+        scores: &[Option<f64>],
+        pass1_best_idx: usize,
+        strict_splice: Option<&SplicedNodePath>,
+        relaxed_splice: Option<&SplicedNodePath>,
+        reranker: &dyn SentenceReranker,
+        lm_left_context: Option<&str>,
+        virtual_period: Option<u16>,
+        rem_budget_ms: u32,
+    ) -> BeamRefineOutcome {
+        let scored_count = scores.iter().filter(|s| s.is_some()).count();
+        if scored_count == 0 || scored_count >= paths.len() {
+            return BeamRefineOutcome::SkippedOrTimedOut;
+        }
+        let Some(anchor_base_path) = paths.get(pass1_best_idx) else {
+            return BeamRefineOutcome::SkippedOrTimedOut;
+        };
+        let Some((p0_idx, &p0_pre_raw)) = pre_lm_costs
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| scores.get(idx).copied().flatten().is_some())
+            .min_by_key(|&(idx, &c)| (c, idx))
+        else {
+            return BeamRefineOutcome::SkippedOrTimedOut;
+        };
+        let allow_two_seg_refinement = anchor_base_path.segments.len() == 2
+            && (pass1_best_idx != p0_idx || strict_splice.is_some());
+        if anchor_base_path.segments.len() < 3 && !allow_two_seg_refinement {
+            return BeamRefineOutcome::SkippedOrTimedOut;
+        }
+        let p0_path = &paths[p0_idx];
+        let view = self.dictionary.view();
+        let specials = *view.specials();
+        let bos = Some(specials.bos_right);
+        let eos = Some(specials.eos_left);
+
+        let mut already_scored: HashSet<String> = HashSet::with_capacity(scored_count + 4);
+        for (idx, sc) in scores.iter().enumerate() {
+            if sc.is_some() {
+                if let Some(p) = paths.get(idx) {
+                    already_scored.insert(p.surface());
+                }
+            }
+        }
+
+        // Batch slot 0 is ALWAYS `paths[pass1_best_idx]` so Pass-2 comparisons
+        // share the exact same prefix tree and baseline.
+        let mut cands: Vec<(SentencePath, Vec<u32>)> = Vec::with_capacity(9);
+        let mut batch_seen: HashSet<String> = HashSet::with_capacity(12);
+        let best_surf = anchor_base_path.surface();
+        batch_seen.insert(best_surf);
+        let Some(anchor_nodes_vec) = path_nodes.get(pass1_best_idx).cloned() else {
+            return BeamRefineOutcome::SkippedOrTimedOut;
+        };
+        cands.push((anchor_base_path.clone(), anchor_nodes_vec));
+
+        let mut tested_splice = false;
+        for sp in [strict_splice, relaxed_splice].into_iter().flatten() {
+            let s = sp.path.surface();
+            if !already_scored.contains(&s) && batch_seen.insert(s) {
+                cands.push((sp.path.clone(), sp.nodes.clone()));
+                tested_splice = true;
+            }
+        }
+
+        // Probe fresh 1-word and 2-word confusion alternatives around the
+        // strongest Pass-1 node sequence (`strict_splice` if available, else `pass1_best`).
+        let Some(probe_center_nodes): Option<&[u32]> = strict_splice
+            .map(|sp| sp.nodes.as_slice())
+            .or_else(|| path_nodes.get(pass1_best_idx).map(Vec::as_slice))
+        else {
+            return BeamRefineOutcome::SkippedOrTimedOut;
+        };
+        let n_w = probe_center_nodes.len();
+        let mut fresh_pool: Vec<(SentencePath, Vec<u32>, usize)> = Vec::new();
+        let mut pool_seen = already_scored.clone();
+        for (p, _) in &cands {
+            pool_seen.insert(p.surface());
+        }
+
+        if n_w >= 2 {
+            for k in 0..n_w {
+                let Some(wn) = lattice.node(probe_center_nodes[k]) else {
+                    continue;
+                };
+                let span = wn.start..wn.end;
+                let margin = if span.len() == 1 {
+                    LOCAL_WORD1_SINGLE_CHAR_MARGIN
+                } else {
+                    LOCAL_WORD1_PROBE_MARGIN
+                };
+                let l_id = if k == 0 {
+                    bos
+                } else {
+                    lattice.node(probe_center_nodes[k - 1]).map(|n| n.right)
+                };
+                let r_id = if k + 1 == n_w {
+                    eos
+                } else {
+                    lattice.node(probe_center_nodes[k + 1]).map(|n| n.left)
+                };
+                let mut added = 0usize;
+                let mut visited = 0usize;
+                lattice.next_best_subspan(
+                    span,
+                    l_id,
+                    r_id,
+                    Some(margin),
+                    &mut |_sc, sub_nodes| {
+                        visited += 1;
+                        if sub_nodes != &probe_center_nodes[k..=k] {
+                            let mut spliced = Vec::with_capacity(n_w - 1 + sub_nodes.len());
+                            spliced.extend_from_slice(&probe_center_nodes[..k]);
+                            spliced.extend_from_slice(sub_nodes);
+                            spliced.extend_from_slice(&probe_center_nodes[k + 1..]);
+                            if let Some(fc) = lattice.path_cost(&spliced, bos, eos) {
+                                let sp = sentence_path(lattice, fc, &spliced);
+                                if pool_seen.insert(sp.surface()) {
+                                    fresh_pool.push((sp, spliced, k));
+                                    added += 1;
+                                }
+                            }
+                        }
+                        added < 3 && visited < 16
+                    },
+                );
+            }
+            for k in 0..n_w - 1 {
+                let (Some(n0), Some(n1)) = (
+                    lattice.node(probe_center_nodes[k]),
+                    lattice.node(probe_center_nodes[k + 1]),
+                ) else {
+                    continue;
+                };
+                let span = n0.start..n1.end;
+                if span.len() > MAX_LOCAL_WORD2_PROBE_CHARS {
+                    continue;
+                }
+                let orig_split = n0.end;
+                let l_id = if k == 0 {
+                    bos
+                } else {
+                    lattice.node(probe_center_nodes[k - 1]).map(|n| n.right)
+                };
+                let r_id = if k + 2 == n_w {
+                    eos
+                } else {
+                    lattice.node(probe_center_nodes[k + 2]).map(|n| n.left)
+                };
+                let mut added = 0usize;
+                let mut visited = 0usize;
+                lattice.next_best_subspan(
+                    span,
+                    l_id,
+                    r_id,
+                    Some(LOCAL_WORD2_PROBE_MARGIN),
+                    &mut |_sc, sub_nodes| {
+                        visited += 1;
+                        let changes_split = sub_nodes
+                            .first()
+                            .and_then(|&id| lattice.node(id))
+                            .is_some_and(|first| first.end != orig_split);
+                        let is_joint_two_word_change = sub_nodes.len() == 2
+                            && sub_nodes[0] != probe_center_nodes[k]
+                            && sub_nodes[1] != probe_center_nodes[k + 1];
+                        if changes_split || is_joint_two_word_change {
+                            let mut spliced = Vec::with_capacity(n_w - 2 + sub_nodes.len());
+                            spliced.extend_from_slice(&probe_center_nodes[..k]);
+                            spliced.extend_from_slice(sub_nodes);
+                            spliced.extend_from_slice(&probe_center_nodes[k + 2..]);
+                            if let Some(fc) = lattice.path_cost(&spliced, bos, eos) {
+                                let sp = sentence_path(lattice, fc, &spliced);
+                                if pool_seen.insert(sp.surface()) {
+                                    fresh_pool.push((sp, spliced, k));
+                                    added += 1;
+                                }
+                            }
+                        }
+                        added < 2 && visited < 12
+                    },
+                );
+            }
+        }
+
+        if !fresh_pool.is_empty() && cands.len() < 9 {
+            let pool_paths: Vec<SentencePath> =
+                fresh_pool.iter().map(|(p, _, _)| p.clone()).collect();
+            let req = SentenceRequest {
+                reading: reading_text,
+                paths: &pool_paths,
+            };
+            let mut pool_costs = self.ranker.sentence_costs(&req);
+            if pool_costs.len() != pool_paths.len() {
+                pool_costs = pool_paths.iter().map(|p| p.cost).collect();
+            }
+            let center_base_cost = pre_lm_costs
+                .get(pass1_best_idx)
+                .copied()
+                .unwrap_or(anchor_base_path.cost);
+            let mut order: Vec<usize> = (0..fresh_pool.len())
+                .filter(|&i| pool_costs[i].saturating_sub(center_base_cost) <= 3_800)
+                .collect();
+            order.sort_by_key(|&i| (pool_costs[i], i));
+            // Diverse span admission: 1 per word position `k` first, then fill remaining slots.
+            let mut used_k: HashSet<usize> = HashSet::new();
+            for &i in &order {
+                if cands.len() >= 9 {
+                    break;
+                }
+                if used_k.insert(fresh_pool[i].2) && batch_seen.insert(fresh_pool[i].0.surface()) {
+                    cands.push((fresh_pool[i].0.clone(), fresh_pool[i].1.clone()));
+                }
+            }
+            if cands.len() < 9 {
+                for &i in &order {
+                    if cands.len() >= 9 {
+                        break;
+                    }
+                    let s = fresh_pool[i].0.surface();
+                    if batch_seen.insert(s) {
+                        cands.push((fresh_pool[i].0.clone(), fresh_pool[i].1.clone()));
+                    }
+                }
+            }
+        }
+
+        if cands.len() <= 1 {
+            return BeamRefineOutcome::SkippedOrTimedOut;
+        }
+
+        // Include `p0_path` in `SentenceRequest` if needed? `sentence_costs` scores each path independently.
+        let cand_paths: Vec<SentencePath> = cands.iter().map(|(p, _)| p.clone()).collect();
+        let cand_req = SentenceRequest {
+            reading: reading_text,
+            paths: &cand_paths,
+        };
+        let mut raw_costs = self.ranker.sentence_costs(&cand_req);
+        if raw_costs.len() != cand_paths.len() {
+            raw_costs = cand_paths.iter().map(|p| p.cost).collect();
+        }
+
+        let mut eff_base = raw_costs.clone();
+        let mut p0_eff = p0_pre_raw;
+        if let Some(period_left) = virtual_period {
+            let p0_gap = p0_path
+                .words
+                .last()
+                .map_or(0, |w| period_vs_eos_gap(view, w.right, period_left));
+            let mut min_gap = p0_gap;
+            let gaps: Vec<i64> = cand_paths
+                .iter()
+                .map(|p| {
+                    let g = p
+                        .words
+                        .last()
+                        .map_or(0, |w| period_vs_eos_gap(view, w.right, period_left));
+                    if g < min_gap {
+                        min_gap = g;
+                    }
+                    g
+                })
+                .collect();
+            p0_eff = p0_eff.saturating_add(p0_gap.saturating_sub(min_gap).max(0));
+            for (c, g) in eff_base.iter_mut().zip(gaps) {
+                *c = c.saturating_add(g.saturating_sub(min_gap).max(0));
+            }
+        }
+
+        let p0_prior = heteronym_log_reading_prior(view, p0_path);
+        let p0_kanji_words = p0_path
+            .words
+            .iter()
+            .filter(|w| contains_kanji(&w.surface))
+            .count();
+        for (i, cp) in cand_paths.iter().enumerate() {
+            let prior = heteronym_log_reading_prior(view, cp);
+            let splits = splits_kana_word_into_secondary_heteronym(view, p0_path, cp);
+            let non_frag = cp.words.len() <= p0_path.words.len()
+                || (cp.words.len() <= p0_path.words.len() + 1
+                    && cp.segments.len() <= p0_path.segments.len()
+                    && cp
+                        .words
+                        .iter()
+                        .filter(|w| contains_kanji(&w.surface))
+                        .count()
+                        <= p0_kanji_words);
+            if !splits && prior >= p0_prior - 0.5 && non_frag {
+                // Count differing word spans relative to `p0_path` (up to 3 knees on 4+-segment inputs).
+                let max_knees = if p0_path.segments.len() >= 4 { 3 } else { 2 };
+                let diff_words = cp
+                    .words
+                    .iter()
+                    .filter(|cw| !p0_path.words.iter().any(|bw| bw == *cw))
+                    .count()
+                    .clamp(1, max_knees) as i64;
+                let base_knee = if p0_path.segments.len() >= 3 {
+                    450i64
+                } else if lm_left_context.is_some_and(|c| !c.trim().is_empty()) {
+                    850i64
+                } else {
+                    600i64
+                };
+                let num = if p0_path.segments.len() >= 3 {
+                    52i64
+                } else {
+                    55i64
+                };
+                let knee = base_knee.saturating_mul(diff_words);
+                let raw_gap = eff_base[i].saturating_sub(p0_eff);
+                let lattice_gap = cp.cost.saturating_sub(p0_path.cost).max(0);
+                let static_part = raw_gap.min(lattice_gap);
+                if static_part > knee {
+                    let pair_part = raw_gap - static_part;
+                    let excess = static_part - knee;
+                    let tapered_static = knee + (excess * num) / 100;
+                    eff_base[i] = p0_eff.saturating_add(tapered_static.saturating_add(pair_part));
+                }
+            }
+        }
+
+        let scoring_reading_owned = if virtual_period.is_some() {
+            format!("{reading_text}。")
+        } else {
+            String::new()
+        };
+        let scoring_reading = if virtual_period.is_some() {
+            scoring_reading_owned.as_str()
+        } else {
+            reading_text
+        };
+        let owned_surfaces: Vec<String> = cand_paths
+            .iter()
+            .map(|p| {
+                if virtual_period.is_some() {
+                    format!("{}。", p.surface())
+                } else {
+                    p.surface()
+                }
+            })
+            .collect();
+        let surf_refs: Vec<&str> = owned_surfaces.iter().map(String::as_str).collect();
+        let Some(scores2) = reranker.score_candidates_with_reading(
+            lm_left_context,
+            scoring_reading,
+            &surf_refs,
+            rem_budget_ms,
+        ) else {
+            return BeamRefineOutcome::SkippedOrTimedOut;
+        };
+        if scores2.len() != cand_paths.len() || !scores2.iter().all(|s| s.is_finite()) {
+            return BeamRefineOutcome::SkippedOrTimedOut;
+        }
+
+        let alpha = match lm_left_context {
+            Some(ctx) if !ctx.is_empty() => LM_CTX_RERANK_ALPHA,
+            _ => LM_RERANK_ALPHA,
+        };
+        let mut adj2: Vec<f64> = cand_paths
+            .iter()
+            .zip(scores2.iter())
+            .map(|(cp, &s)| f64::from(s) + LM_HETERONYM_PRIOR_GAMMA * heteronym_log_reading_prior(view, cp))
+            .collect();
+        let anchor_adj = adj2[0];
+        for (i, cp) in cand_paths.iter().enumerate().skip(1) {
+            if splits_kana_word_into_secondary_heteronym(view, p0_path, cp) {
+                adj2[i] = adj2[i].min(anchor_adj);
+            }
+        }
+        let max_adj2 = adj2.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let mut best_i = 0usize;
+        let mut best_total = i64::MAX;
+        for (i, (&eb, &a)) in eff_base.iter().zip(adj2.iter()).enumerate() {
+            let total = eb.saturating_add(saturating_lm_penalty(max_adj2 - a, alpha));
+            if total < best_total {
+                best_total = total;
+                best_i = i;
+            }
+        }
+        if best_i == 0 {
+            return BeamRefineOutcome::VerifiedAnchor(tested_splice);
+        }
+
+        let Some(&pass1_best_post) = post_lm_costs.get(pass1_best_idx) else {
+            return BeamRefineOutcome::SkippedOrTimedOut;
+        };
+        let win_eff_post = pass1_best_post.saturating_sub(1);
+        let (win_path, win_nodes) = cands.swap_remove(best_i);
+        BeamRefineOutcome::Promoted(SplicedNodePath {
+            path: win_path,
+            nodes: win_nodes,
+            pre_cost: raw_costs[best_i],
+            eff_cost: win_eff_post,
+            score: Some(adj2[best_i]),
+        })
     }
 
     /// Derives a reading for committed text (contract section 4.7).

@@ -31,11 +31,11 @@ const UNPUNCTUATED_NOUN_PERIOD_GAP_MIN: i64 = 1_300;
 /// that cleanly terminates a Japanese clause while excluding incomplete
 /// particles (`に` +2,648, `は` +3,379, `を` +3,409, `の` +12,828).
 /// Maximum candidates admitted into the diverse prefix-tree-budgeted LM shortlist.
-const MAX_DIVERSE_SHORTLIST_K: usize = 13;
+const MAX_DIVERSE_SHORTLIST_K: usize = 16;
 
 /// Target character budget for extra causal prefix-tree candidates beyond
 /// [`LM_RERANK_TOP_K`].
-const MAX_SHORTLIST_TREE_CHARS: usize = 280;
+const MAX_SHORTLIST_TREE_CHARS: usize = 360;
 
 /// Static dictionary cost gap knees above which primary-reading non-fragmenting
 /// lexical alternatives taper excess Mozc unigram rarity, offsetting unigram
@@ -55,8 +55,8 @@ const STATIC_RARITY_TAPER_DEN: i64 = 100;
 /// required for an individual single-span edit to participate in unverified
 /// multi-span first-order recombination, preventing marginal tie noise from
 /// piggybacking onto clean single-edit winners.
-const DIVERSE_PASS1_MAX_COST_GAP: i64 = 3_000;
-const DIVERSE_EXTRA_SLOT_MAX_COST_GAP: i64 = 3_600;
+const DIVERSE_PASS1_MAX_COST_GAP: i64 = 3_400;
+const DIVERSE_EXTRA_SLOT_MAX_COST_GAP: i64 = 4_000;
 const RECOMB_MIN_EDIT_GAIN: i64 = 75;
 
 const UNPUNCTUATED_PREDICATE_PERIOD_GAP_MAX: i64 = 1_000;
@@ -73,6 +73,49 @@ pub(super) enum LmRerankOutcome {
 pub(super) struct FactorizedOverride {
     pub(super) base_path_idx: usize,
     pub(super) replacements: Vec<(usize, String)>,
+}
+
+/// Exact production shortlist candidate metadata exposed for offline
+/// decoder-matched distillation mining (`mine-nbest --v040-shortlist`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InspectedShortlistCandidate {
+    /// Emitted candidate surface (without virtual period).
+    pub surface: String,
+    /// Exact surface passed to [`SentenceReranker`] (includes trailing `。`
+    /// when unpunctuated clause-final virtual-period disambiguation fires).
+    pub scoring_surface: String,
+    /// Raw lattice Viterbi cost before `PairRanker` adjustments.
+    pub lattice_cost: i64,
+    /// `PairRanker` whole-sentence base cost before virtual-period / taper.
+    pub raw_base_cost: i64,
+    /// Effective base cost entering LM combination (after virtual-period gap
+    /// shift and single-span static rarity tapering).
+    pub effective_base_cost: i64,
+    /// Scaled Bayesian same-POS heteronym reading-prior offset
+    /// (`LM_HETERONYM_PRIOR_GAMMA * heteronym_log_reading_prior <= 0.0`)
+    /// added directly to the LM log-likelihood score in production.
+    pub prior_offset: f64,
+    /// True when this candidate splits a lexicalized base kana word into a
+    /// secondary kanji heteronym (clamped to `<= base_adjusted` in production).
+    pub splits_kana_heteronym: bool,
+    /// `Some(((byte_start, byte_end), alt_surface))` when this candidate is a
+    /// single-span edit relative to `candidates[0]`.
+    pub single_span_edit: Option<((usize, usize), String)>,
+}
+
+/// Exact production LM shortlist snapshot for one `(reading, left_context)` input.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InspectedShortlist {
+    /// Normalized `lm_left_context` (`<= MAX_LM_LEFT_CONTEXT_CHARS`, empty if none).
+    pub lm_left_context: String,
+    /// Exact reading string passed to [`SentenceReranker::score_candidates_with_reading`].
+    pub scoring_reading: String,
+    /// Active production interpolation scale (`LM_RERANK_ALPHA` or `LM_CTX_RERANK_ALPHA`).
+    pub alpha: f64,
+    /// True when unpunctuated clause-final virtual-period disambiguation fired.
+    pub virtual_period: bool,
+    /// Ordered shortlist candidates (`K <= MAX_DIVERSE_SHORTLIST_K`, index 0 is `P_0`).
+    pub candidates: Vec<InspectedShortlistCandidate>,
 }
 
 pub(super) fn contains_kanji(s: &str) -> bool {
@@ -118,9 +161,17 @@ pub(super) fn is_sentence_closing_punct(ch: char) -> bool {
     )
 }
 
-/// Computes the same-POS relative reading log-odds
-/// `log(P(w.reading | w.surface, l, r) / max_{r'} P(r' | w.surface, l, r)) <= 0`
+/// Computes the relative reading log-odds
+/// `log(P(w.reading | w.surface) / max_{r'} P(r' | w.surface)) <= 0`
 /// for a single kanji dictionary word `word`.
+///
+/// For standalone common nominals (`POS_NOMINAL`), compares the gauge-invariant
+/// boundary-folded CRF unigram energy `conn(BOS, l) + cost + conn(r, EOS)`
+/// across all `POS_NOMINAL` entries sharing `word.surface` so fine-grained
+/// Mozc nominal subcategories (`名詞,一般` vs `名詞,サ変接続` / `形容動詞語幹` /
+/// `副詞可能` / `非自立`) cannot hide secondary readings (e.g. `ほか -> 外`,
+/// `ぴんふ -> 平和`, `ひとごと -> 人事`), while excluding bound affixes
+/// (`接尾`/`接頭詞`), proper nouns (`固有名詞`), and cross-conjugation verb stems.
 pub(super) fn word_heteronym_log_reading_prior(view: View<'_>, word: &Word) -> f64 {
     if !word.from_dictionary || word.surface == word.reading || !contains_kanji(&word.surface) {
         return 0.0;
@@ -128,25 +179,52 @@ pub(super) fn word_heteronym_log_reading_prior(view: View<'_>, word: &Word) -> f
     let Some(surface_key) = view.find(IndexKind::Surface, &word.surface) else {
         return 0.0;
     };
-    let mut min_cost: Option<i32> = None;
-    let mut target_cost: Option<i32> = None;
+    let specials = view.specials();
+    let bos_right = specials.bos_right;
+    let eos_left = specials.eos_left;
+    let ranking = view.ranking();
+    let word_is_nominal = ranking
+        .as_ref()
+        .is_some_and(|r| r.pos_class(word.left) == crate::dict::ranking::POS_NOMINAL);
+
+    let mut min_energy: Option<i64> = None;
+    let mut target_energy: Option<i64> = None;
     view.for_each_entry(IndexKind::Surface, surface_key, &mut |entry| {
         let Some(class) = view.entry_class(entry) else {
             return;
         };
-        if class.left != word.left || class.right != word.right {
+        let same_pos = class.left == word.left && class.right == word.right;
+        let both_nominal = word_is_nominal
+            && ranking
+                .as_ref()
+                .is_some_and(|r| r.pos_class(class.left) == crate::dict::ranking::POS_NOMINAL);
+        if !same_pos && !both_nominal {
             return;
         }
-        min_cost = Some(min_cost.map_or(class.cost, |m| m.min(class.cost)));
+        let energy = if both_nominal {
+            i64::from(view.connection(bos_right, class.left))
+                .saturating_add(i64::from(class.cost))
+                .saturating_add(i64::from(view.connection(class.right, eos_left)))
+        } else {
+            i64::from(class.cost)
+        };
+        min_energy = Some(min_energy.map_or(energy, |m| m.min(energy)));
         if view.entry_reading(entry) == word.reading {
-            target_cost = Some(target_cost.map_or(class.cost, |t| t.min(class.cost)));
+            target_energy = Some(target_energy.map_or(energy, |t| t.min(energy)));
         }
     });
-    let Some(min_cost) = min_cost else {
+    let Some(min_energy) = min_energy else {
         return 0.0;
     };
-    let target_cost = target_cost.unwrap_or(word.cost);
-    let delta = i64::from(target_cost) - i64::from(min_cost);
+    let fallback_energy = if word_is_nominal {
+        i64::from(view.connection(bos_right, word.left))
+            .saturating_add(i64::from(word.cost))
+            .saturating_add(i64::from(view.connection(word.right, eos_left)))
+    } else {
+        i64::from(word.cost)
+    };
+    let target_energy = target_energy.unwrap_or(fallback_energy);
+    let delta = target_energy.saturating_sub(min_energy);
     if delta > 0 {
         -(delta as f64) / MOZC_COST_SCALE
     } else {
@@ -328,7 +406,7 @@ fn lookup_period_left_id(view: View<'_>) -> Option<u16> {
     best.map(|(_, left)| left)
 }
 
-fn period_vs_eos_gap(view: View<'_>, right: u16, period_left: u16) -> i64 {
+pub(super) fn period_vs_eos_gap(view: View<'_>, right: u16, period_left: u16) -> i64 {
     let eos_left = view.specials().eos_left;
     i64::from(view.connection(right, period_left)) - i64::from(view.connection(right, eos_left))
 }
@@ -362,6 +440,7 @@ fn unpunctuated_clause_final_period_id(
         return None;
     }
 
+    let ranking = view.ranking();
     let has_competing_predicate = top_k.iter().skip(1).any(|&idx| {
         let p = &paths[idx];
         if p.words.len() < 2 {
@@ -370,7 +449,16 @@ fn unpunctuated_clause_final_period_id(
         let Some(last) = p.words.last() else {
             return false;
         };
-        last.from_dictionary
+        let is_particle = ranking.as_ref().is_some_and(|r| {
+            matches!(
+                r.pos_class(last.right),
+                crate::dict::ranking::POS_PART_CONJ
+                    | crate::dict::ranking::POS_PART_CASE_TOPIC
+                    | crate::dict::ranking::POS_PART_FINAL
+            )
+        });
+        !is_particle
+            && last.from_dictionary
             && !last.surface.is_empty()
             && last.surface.chars().all(is_hiragana_char)
             && period_vs_eos_gap(view, last.right, period_left)
@@ -590,9 +678,9 @@ fn select_diverse_lm_shortlist(
     let mut admitted_chars: Vec<Vec<char>> = vec![base_path.surface().chars().collect()];
     let base_char_len = admitted_chars[0].len();
     let max_k = if base_char_len >= 46 {
-        LM_RERANK_TOP_K
+        9
     } else if base_char_len >= 34 {
-        10
+        12
     } else {
         MAX_DIVERSE_SHORTLIST_K
     };
@@ -831,8 +919,23 @@ pub(super) fn apply_lm_rerank_factorized_with_bias(
 
     let mut orig_base_costs: Vec<i64> = top_k.iter().map(|&idx| base_costs[idx]).collect();
     let owned_surfaces: Vec<String> = top_k.iter().map(|&idx| paths[idx].surface()).collect();
+    let base_reading: String = base_path
+        .words
+        .iter()
+        .map(|w| w.reading.as_str())
+        .collect();
 
     let virtual_period = unpunctuated_clause_final_period_id(view, paths, top_k);
+    let scoring_reading_owned = if virtual_period.is_some() {
+        format!("{base_reading}。")
+    } else {
+        String::new()
+    };
+    let scoring_reading = if virtual_period.is_some() {
+        scoring_reading_owned.as_str()
+    } else {
+        base_reading.as_str()
+    };
     let scoring_surfaces: Vec<String> = if virtual_period.is_some() {
         owned_surfaces.iter().map(|s| format!("{s}。")).collect()
     } else {
@@ -843,16 +946,16 @@ pub(super) fn apply_lm_rerank_factorized_with_bias(
     } else {
         owned_surfaces.iter().map(String::as_str).collect()
     };
-    let (scores, alpha) = match left_context {
-        Some(ctx) if !ctx.is_empty() => (
-            reranker.score_candidates_with_context(ctx, &surface_refs, LM_RERANK_BUDGET_MS),
-            LM_CTX_RERANK_ALPHA,
-        ),
-        _ => (
-            reranker.score_candidates(&surface_refs, LM_RERANK_BUDGET_MS),
-            LM_RERANK_ALPHA,
-        ),
+    let alpha = match left_context {
+        Some(ctx) if !ctx.is_empty() => LM_CTX_RERANK_ALPHA,
+        _ => LM_RERANK_ALPHA,
     };
+    let scores = reranker.score_candidates_with_reading(
+        left_context,
+        scoring_reading,
+        &surface_refs,
+        LM_RERANK_BUDGET_MS,
+    );
     let Some(scores) = scores else {
         return (LmRerankOutcome::TimedOut, None);
     };
@@ -924,12 +1027,17 @@ pub(super) fn apply_lm_rerank_factorized_with_bias(
     };
 
     let active_ctx = left_context.map(str::trim).filter(|c| !c.is_empty());
+    let multi_clause = base_path.segments.len() >= 3;
     for (rank, &idx) in top_k.iter().enumerate().skip(1) {
         let splits_kana = splits_kana_word_into_secondary_heteronym(view, base_path, &paths[idx]);
-        let is_single_span_edit = topk_edits.get(rank).is_some_and(|e| e.len() == 1);
+        let edit_count = topk_edits.get(rank).map_or(0, Vec::len);
+        let is_taper_edit = edit_count == 1
+            || (edit_count == 2 && multi_clause)
+            || (edit_count == 3 && base_path.segments.len() >= 4);
+        let allow_plus_one_decomp = active_ctx.is_none() || multi_clause;
         let non_fragmenting = paths[idx].words.len() <= base_path.words.len()
-            || (active_ctx.is_none()
-                && is_single_span_edit
+            || (allow_plus_one_decomp
+                && edit_count == 1
                 && paths[idx].words.len() == base_path.words.len() + 1
                 && paths[idx].segments.len() <= base_path.segments.len()
                 && paths[idx]
@@ -942,29 +1050,34 @@ pub(super) fn apply_lm_rerank_factorized_with_bias(
         if splits_kana {
             adjusted_scores[rank] = adjusted_scores[rank].min(base_adjusted);
         } else if enable_recombination
-            && is_single_span_edit
+            && is_taper_edit
             && has_context_for_taper
             && priors[rank] >= priors[0] - 0.5
             && non_fragmenting
         {
-            let (knee, num) = if active_ctx.is_some() {
-                (STATIC_RARITY_TAPER_KNEE_CTX, STATIC_RARITY_TAPER_NUM_CTX)
-            } else if base_path.segments.len() >= 3 {
+            let (base_knee, num) = if multi_clause {
                 (
                     STATIC_RARITY_TAPER_KNEE_MULTI_CLAUSE,
                     STATIC_RARITY_TAPER_NUM_MULTI_CLAUSE,
                 )
+            } else if active_ctx.is_some() {
+                (STATIC_RARITY_TAPER_KNEE_CTX, STATIC_RARITY_TAPER_NUM_CTX)
             } else {
                 (
                     STATIC_RARITY_TAPER_KNEE_SHORT,
                     STATIC_RARITY_TAPER_NUM_SHORT,
                 )
             };
+            let knee = base_knee.saturating_mul(edit_count as i64);
             let raw_gap = orig_base_costs[rank].saturating_sub(p0_orig);
-            if raw_gap > knee {
-                let excess = raw_gap - knee;
-                let tapered_gap = knee + (excess * num) / STATIC_RARITY_TAPER_DEN;
-                orig_base_costs[rank] = p0_orig.saturating_add(tapered_gap);
+            let lattice_gap = paths[idx].cost.saturating_sub(base_path.cost).max(0);
+            let static_part = raw_gap.min(lattice_gap);
+            if static_part > knee {
+                let pair_part = raw_gap - static_part;
+                let excess = static_part - knee;
+                let tapered_static = knee + (excess * num) / STATIC_RARITY_TAPER_DEN;
+                orig_base_costs[rank] =
+                    p0_orig.saturating_add(tapered_static.saturating_add(pair_part));
                 base_costs[idx] = orig_base_costs[rank];
             }
         }
@@ -1132,4 +1245,193 @@ pub(super) fn apply_lm_rerank_factorized_with_bias(
         },
         factorized,
     )
+}
+
+/// Builds an exact production [`InspectedShortlist`] snapshot matching
+/// [`apply_lm_rerank_factorized_with_bias`] without invoking an LM.
+pub(super) fn build_inspected_shortlist(
+    view: View<'_>,
+    base_costs: &[i64],
+    paths: &[SentencePath],
+    left_context: Option<&str>,
+    enable_recombination: bool,
+    bias_priority: &[usize],
+) -> Option<InspectedShortlist> {
+    if paths.len() <= 1 || base_costs.len() != paths.len() {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..paths.len()).collect();
+    order.sort_by_key(|&idx| (base_costs[idx], idx));
+    let shortlist = select_diverse_lm_shortlist(
+        paths,
+        base_costs,
+        &order,
+        enable_recombination,
+        bias_priority,
+    );
+    let top_k = shortlist.as_slice();
+    let base_idx = top_k[0];
+    let base_path = &paths[base_idx];
+
+    let raw_costs: Vec<i64> = top_k.iter().map(|&idx| base_costs[idx]).collect();
+    let mut eff_costs = raw_costs.clone();
+    let owned_surfaces: Vec<String> = top_k.iter().map(|&idx| paths[idx].surface()).collect();
+    let base_reading: String = base_path
+        .words
+        .iter()
+        .map(|w| w.reading.as_str())
+        .collect();
+
+    let virtual_period = unpunctuated_clause_final_period_id(view, paths, top_k);
+    let scoring_reading = if virtual_period.is_some() {
+        format!("{base_reading}。")
+    } else {
+        base_reading
+    };
+    let scoring_surfaces: Vec<String> = if virtual_period.is_some() {
+        owned_surfaces.iter().map(|s| format!("{s}。")).collect()
+    } else {
+        owned_surfaces.clone()
+    };
+
+    if let Some(period_left) = virtual_period {
+        let top_gaps: Vec<i64> = top_k
+            .iter()
+            .map(|&idx| {
+                paths[idx]
+                    .words
+                    .last()
+                    .map_or(0, |w| period_vs_eos_gap(view, w.right, period_left))
+            })
+            .collect();
+        let min_gap = top_gaps.iter().copied().min().unwrap_or(0);
+        for (rank, &gap) in top_gaps.iter().enumerate() {
+            let delta = gap.saturating_sub(min_gap).max(0);
+            eff_costs[rank] = eff_costs[rank].saturating_add(delta);
+        }
+    }
+
+    let priors: Vec<f64> = top_k
+        .iter()
+        .map(|&idx| heteronym_log_reading_prior(view, &paths[idx]))
+        .collect();
+    let p0_orig = eff_costs[0];
+    let base_kanji_words = base_path
+        .words
+        .iter()
+        .filter(|w| contains_kanji(&w.surface))
+        .count();
+    let mut base_words: Vec<((usize, usize), &str, &str)> =
+        Vec::with_capacity(base_path.words.len());
+    let mut b_pos = 0usize;
+    for w in &base_path.words {
+        let start = b_pos;
+        b_pos += w.reading.len();
+        base_words.push(((start, b_pos), w.reading.as_str(), w.surface.as_str()));
+    }
+    let topk_edits: Vec<Vec<(ReadingSpan, String)>> = if enable_recombination {
+        top_k
+            .iter()
+            .enumerate()
+            .map(|(rank, &idx)| {
+                if rank == 0 {
+                    Vec::new()
+                } else {
+                    extract_disjoint_word_span_edits(&base_words, &paths[idx])
+                }
+            })
+            .collect()
+    } else {
+        vec![Vec::new(); top_k.len()]
+    };
+
+    let active_ctx = left_context.map(str::trim).filter(|c| !c.is_empty());
+    let multi_clause = base_path.segments.len() >= 3;
+    let mut splits_flags = vec![false; top_k.len()];
+    for (rank, &idx) in top_k.iter().enumerate().skip(1) {
+        let splits_kana = splits_kana_word_into_secondary_heteronym(view, base_path, &paths[idx]);
+        splits_flags[rank] = splits_kana;
+        let edit_count = topk_edits.get(rank).map_or(0, Vec::len);
+        let is_taper_edit = edit_count == 1
+            || (edit_count == 2 && multi_clause)
+            || (edit_count == 3 && base_path.segments.len() >= 4);
+        let allow_plus_one_decomp = active_ctx.is_none() || multi_clause;
+        let non_fragmenting = paths[idx].words.len() <= base_path.words.len()
+            || (allow_plus_one_decomp
+                && edit_count == 1
+                && paths[idx].words.len() == base_path.words.len() + 1
+                && paths[idx].segments.len() <= base_path.segments.len()
+                && paths[idx]
+                    .words
+                    .iter()
+                    .filter(|w| contains_kanji(&w.surface))
+                    .count()
+                    <= base_kanji_words);
+        let has_context_for_taper = active_ctx.is_some() || base_path.words.len() >= 2;
+        if !splits_kana
+            && enable_recombination
+            && is_taper_edit
+            && has_context_for_taper
+            && priors[rank] >= priors[0] - 0.5
+            && non_fragmenting
+        {
+            let (base_knee, num) = if multi_clause {
+                (
+                    STATIC_RARITY_TAPER_KNEE_MULTI_CLAUSE,
+                    STATIC_RARITY_TAPER_NUM_MULTI_CLAUSE,
+                )
+            } else if active_ctx.is_some() {
+                (STATIC_RARITY_TAPER_KNEE_CTX, STATIC_RARITY_TAPER_NUM_CTX)
+            } else {
+                (
+                    STATIC_RARITY_TAPER_KNEE_SHORT,
+                    STATIC_RARITY_TAPER_NUM_SHORT,
+                )
+            };
+            let knee = base_knee.saturating_mul(edit_count as i64);
+            let raw_gap = eff_costs[rank].saturating_sub(p0_orig);
+            let lattice_gap = paths[idx].cost.saturating_sub(base_path.cost).max(0);
+            let static_part = raw_gap.min(lattice_gap);
+            if static_part > knee {
+                let pair_part = raw_gap - static_part;
+                let excess = static_part - knee;
+                let tapered_static = knee + (excess * num) / STATIC_RARITY_TAPER_DEN;
+                eff_costs[rank] = p0_orig.saturating_add(tapered_static.saturating_add(pair_part));
+            }
+        }
+    }
+
+    let alpha = if active_ctx.is_some() {
+        LM_CTX_RERANK_ALPHA
+    } else {
+        LM_RERANK_ALPHA
+    };
+    let candidates = top_k
+        .iter()
+        .enumerate()
+        .map(|(rank, &idx)| {
+            let single_span_edit = topk_edits
+                .get(rank)
+                .filter(|e| e.len() == 1)
+                .and_then(|e| e.first().cloned());
+            InspectedShortlistCandidate {
+                surface: owned_surfaces[rank].clone(),
+                scoring_surface: scoring_surfaces[rank].clone(),
+                lattice_cost: paths[idx].cost,
+                raw_base_cost: raw_costs[rank],
+                effective_base_cost: eff_costs[rank],
+                prior_offset: LM_HETERONYM_PRIOR_GAMMA * priors[rank],
+                splits_kana_heteronym: splits_flags[rank],
+                single_span_edit,
+            }
+        })
+        .collect();
+
+    Some(InspectedShortlist {
+        lm_left_context: active_ctx.unwrap_or("").to_owned(),
+        scoring_reading,
+        alpha,
+        virtual_period: virtual_period.is_some(),
+        candidates,
+    })
 }

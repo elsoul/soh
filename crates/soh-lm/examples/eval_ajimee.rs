@@ -251,6 +251,17 @@ impl SentenceReranker for BudgetOverrideLm {
             .score_candidates_with_context(left_context, surfaces, self.budget_ms)
     }
 
+    fn score_candidates_with_reading(
+        &self,
+        left_context: Option<&str>,
+        reading: &str,
+        surfaces: &[&str],
+        _budget_ms: u32,
+    ) -> Option<Vec<f32>> {
+        self.inner
+            .score_candidates_with_reading(left_context, reading, surfaces, self.budget_ms)
+    }
+
     fn label(&self) -> &str {
         self.inner.label()
     }

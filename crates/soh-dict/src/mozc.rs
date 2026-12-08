@@ -110,14 +110,31 @@
 //!   `3677`) while leaving `兵器` (`名詞,一般`, `4751`) untouched so `平気？`/
 //!   `こうなってたけど平気？` win cleanly under `B0+P` without disturbing `X兵器`
 //!   vs `Xへ行き` margins.
+//! - Lexicalized idiom `きのせい -> 気のせい` (`名詞,一般,*,*,*,*,気` ->
+//!   `名詞,非自立,一般,*,*,*,せい`) receives [`KINOSEI_IDIOM_COST_OFFSET`]
+//!   (`-2750`, moving raw `5599` to `2849`, alongside `気づけ 2770`) to remove
+//!   Mozc OSS's `left_id=1885` incoming-transition double-count (`BOS->1885 =
+//!   4289` vs `BOS->名詞一般 = 1067`), preventing `きのせい`/`きのせいか？` from
+//!   defaulting to archaic `気の所為` (`3964`) or `木のせいか？` and preventing
+//!   `こいつがいたがきのせいか？` from collapsing across the clause boundary into
+//!   `こいつが板垣のせいか？`, while leaving `木`, `板垣`, `この木のせいか？`,
+//!   `桜の木のせいか？`, and standalone `板垣のせいか？` untouched.
+//! - Secondary heteronym `ほか -> 外` under its single-entry dependent POS
+//!   (`名詞,非自立,副詞可能,*,*,*,外`) receives [`HOKA_GAI_DEPENDENT_COST_OFFSET`]
+//!   (`+1350`, moving raw `20` to `1370`), aligning it with the `+1,317`
+//!   `名詞,一般` differential between `外(ほか)` (`5814`) and `他(ほか)` (`4497`)
+//!   so `ほかでも`/`ほかです`/`ほかだけ`/`ほかこそ`/`ほかさえ`/`ほかばかり` do
+//!   not default to `外〜` via Mozc OSS's sparse backoff transitions while
+//!   preserving `思いの外`, `その他`, `そと -> 外`, and candidate-list `ほか -> 外`.
 
 use std::collections::{HashMap, HashSet};
 
 use soh_core::dict::compile::{PartEntry, Parts};
 use soh_core::dict::ranking::{
     PairPosition, RankingConfig, RankingPair, RankingParts, RankingPreference, MAX_WEIGHT, POS_ADJ,
-    POS_ADJ_GARU, POS_AUX, POS_OTHER, POS_PART_CASE_TOPIC, POS_PART_CONJ, POS_PART_FINAL,
-    POS_SYMBOL, POS_VERB, POS_VERB_HOJO, POS_VERB_HOJO_CONTRACTED, POS_VERB_HOJO_POLITE,
+    POS_ADJ_GARU, POS_AUX, POS_NOMINAL, POS_OTHER, POS_PART_CASE_TOPIC, POS_PART_CONJ,
+    POS_PART_FINAL, POS_SYMBOL, POS_VERB, POS_VERB_HOJO, POS_VERB_HOJO_CONTRACTED,
+    POS_VERB_HOJO_POLITE,
 };
 use soh_core::dict::{Specials, WordClass};
 
@@ -153,6 +170,22 @@ const NINATTE_VERB_COST_OFFSET: i32 = 1_400;
 /// untouched so `平気？`/`こうなってたけど平気？`/`これで平気` win under `B0+P`
 /// without narrowing `X兵器` vs `Xへ行き` margins.
 const HEIKI_NA_ADJ_COST_OFFSET: i32 = -600;
+
+/// Cost calibration applied strictly to lexicalized idiom `きのせい -> 気のせい`
+/// (`left = 名詞,一般,*,*,*,*,気`, `right = 名詞,非自立,一般,*,*,*,せい`, raw
+/// Mozc cost `5599` -> `2849`, comparable to `気づけ 2770` under the same
+/// `left_id`). Removes Mozc OSS's `+3,222` incoming-transition double-count on
+/// `left = 名詞,一般,*,*,*,*,気` (`BOS -> 4289` vs `BOS -> 名詞,一般 = 1067`)
+/// while leaving `木`, `板垣`, `この木のせいか？`, `桜の木のせいか？`, and
+/// standalone `板垣のせいか？` untouched.
+const KINOSEI_IDIOM_COST_OFFSET: i32 = -2_750;
+
+/// Cost calibration applied strictly to dependent heteronym `ほか -> 外`
+/// (`名詞,非自立,副詞可能,*,*,*,外`, raw Mozc cost `20` -> `1370`), restoring
+/// the `+1,317` `名詞,一般` rarity differential between `外(ほか)` (`5814`) and
+/// `他(ほか)` (`4497`) so `ほかでも`/`ほかです`/`ほかだけ` default to `他〜`
+/// rather than `外〜` while preserving `思いの外`, `その他`, and `そと -> 外`.
+const HOKA_GAI_DEPENDENT_COST_OFFSET: i32 = 1_350;
 
 /// Halfwidth sentence-closing punctuation entries present in Mozc OSS whose
 /// fullwidth counterparts are emitted by Soh's romaji table
@@ -275,7 +308,7 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
         None => String::from("ranking: none\n"),
     };
     format!(
-        "soh from-mozc rules 8\n\
+        "soh from-mozc rules 11\n\
          boundary.def folded into the connection costs of the sentence edges\n\
          unknown kana: {UNKNOWN_FEATURE}, cost {UNKNOWN_KANA_COST} + {UNKNOWN_KANA_COST_PER_CHAR} per character, \
          at most {UNKNOWN_KANA_MAX_CHARS} characters in one word\n\
@@ -291,6 +324,8 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
          suffix 編 (名詞,接尾,一般): cost offset +{HEN_SUFFIX_COST_OFFSET}\n\
          verb 担っ (になっ, 動詞,自立,五段・ワ行促音便,連用タ接続): cost offset +{NINATTE_VERB_COST_OFFSET}\n\
          na-adj 平気 (へいき, 名詞,形容動詞語幹): cost offset {HEIKI_NA_ADJ_COST_OFFSET}\n\
+         idiom 気のせい (きのせい, 名詞,一般,気 -> 名詞,非自立,一般,せい): cost offset {KINOSEI_IDIOM_COST_OFFSET}\n\
+         dependent heteronym 外 (ほか, 名詞,非自立,副詞可能,外): cost offset +{HOKA_GAI_DEPENDENT_COST_OFFSET}\n\
          adnominal-to-noun-prefix connection cap: 連体詞 -> productive 接頭詞,名詞接続 capped by は/が offset over 名詞,一般\n\
          {ranking_line}"
     )
@@ -964,6 +999,9 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
         .get("動詞,自立,*,*,五段・ワ行促音便,連用タ接続,*")
         .copied();
     let na_adj_stem_id = id_of.get("名詞,形容動詞語幹,*,*,*,*,*").copied();
+    let ki_lexical_noun_id = id_of.get("名詞,一般,*,*,*,*,気").copied();
+    let sei_dep_noun_id = id_of.get("名詞,非自立,一般,*,*,*,せい").copied();
+    let gai_dep_noun_id = id_of.get("名詞,非自立,副詞可能,*,*,*,外").copied();
     let mut halfwidth_punct: Vec<(&'static str, u16, u16, i16)> = Vec::new();
     let mut existing_fullwidth_punct: HashSet<(String, String, u16, u16)> = HashSet::new();
     let mut entries: Vec<PartEntry> = Vec::new();
@@ -1051,6 +1089,19 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
                 && surface == "平気"
             {
                 (i32::from(cost) + HEIKI_NA_ADJ_COST_OFFSET).clamp(0, i32::from(i16::MAX)) as i16
+            } else if Some(left) == ki_lexical_noun_id
+                && Some(right) == sei_dep_noun_id
+                && reading == "きのせい"
+                && surface == "気のせい"
+            {
+                (i32::from(cost) + KINOSEI_IDIOM_COST_OFFSET).clamp(0, i32::from(i16::MAX)) as i16
+            } else if left == right
+                && Some(left) == gai_dep_noun_id
+                && reading == "ほか"
+                && surface == "外"
+            {
+                (i32::from(cost) + HOKA_GAI_DEPENDENT_COST_OFFSET).clamp(0, i32::from(i16::MAX))
+                    as i16
             } else {
                 cost
             };
@@ -1269,7 +1320,7 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
 }
 
 /// Maps one `id.def` feature string (`p1,p2,p3,p4,ctype,cform,base`) to its
-/// compact System A morphosyntactic class (`0..=11`).
+/// compact System A morphosyntactic & nominal class (`0..=12`).
 fn classify_pos_feature(feature: &str) -> u8 {
     let mut cols = feature.split(',');
     let p1 = cols.next().unwrap_or("");
@@ -1280,6 +1331,20 @@ fn classify_pos_feature(feature: &str) -> u8 {
     let cform = cols.next().unwrap_or("");
     let base = cols.next().unwrap_or("");
     match p1 {
+        "名詞"
+            if matches!(
+                p2,
+                "一般"
+                    | "サ変接続"
+                    | "形容動詞語幹"
+                    | "副詞可能"
+                    | "ナイ形容詞語幹"
+                    | "代名詞"
+                    | "非自立"
+            ) =>
+        {
+            POS_NOMINAL
+        }
         "動詞" if p2 == "非自立" => match base {
             "てる" | "ちゃう" | "じゃう" | "とく" | "どく" | "てく" => {
                 POS_VERB_HOJO_CONTRACTED
@@ -2067,15 +2132,22 @@ mod tests {
         assert_eq!(shown, vec!["猫が", "犬を", "観る"]);
 
         let rules = own_rules_with_ranking(Some(RankingConfig::default()));
-        assert!(rules.contains("soh from-mozc rules 8"));
+        assert!(rules.contains("soh from-mozc rules 11"));
         assert!(rules.contains("rerank_n=30, pair_bonus=800, pref_bonus=50, window=3"));
         assert!(rules.contains("morphosyntax=true"));
     }
 
     #[test]
-    fn classify_pos_feature_covers_all_twelve_morphosyntax_classes() {
+    fn classify_pos_feature_covers_all_morphosyntax_and_nominal_classes() {
         assert_eq!(classify_pos_feature("BOS/EOS,*,*,*,*,*,*"), POS_OTHER);
-        assert_eq!(classify_pos_feature("名詞,一般,*,*,*,*,*"), POS_OTHER);
+        assert_eq!(classify_pos_feature("名詞,一般,*,*,*,*,*"), POS_NOMINAL);
+        assert_eq!(classify_pos_feature("名詞,サ変接続,*,*,*,*,*"), POS_NOMINAL);
+        assert_eq!(classify_pos_feature("名詞,形容動詞語幹,*,*,*,*,*"), POS_NOMINAL);
+        assert_eq!(classify_pos_feature("名詞,非自立,副詞可能,*,*,*,外"), POS_NOMINAL);
+        assert_eq!(classify_pos_feature("名詞,接尾,一般,*,*,*,*"), POS_OTHER);
+        assert_eq!(classify_pos_feature("名詞,固有名詞,一般,*,*,*,*"), POS_OTHER);
+        assert_eq!(classify_pos_feature("名詞,数,アラビア数字,*,*,*,*"), POS_OTHER);
+        assert_eq!(classify_pos_feature("接頭詞,名詞接続,*,*,*,*,*"), POS_OTHER);
         assert_eq!(
             classify_pos_feature("動詞,自立,*,*,五段・カ行イ音便,基本形,*"),
             POS_VERB
@@ -2361,15 +2433,18 @@ mod tests {
 1 動詞,自立,*,*,五段・ワ行促音便,連用タ接続,*
 2 名詞,サ変接続,*,*,*,*,*
 3 名詞,一般,*,*,*,*,*
-4 名詞,形容動詞語幹,*,*,*,*,*
-5 名詞,数,アラビア数字,*,*,*,*
-6 記号,一般,*,*,*,*,*
-7 記号,句点,*,*,*,*,!
-8 記号,句点,*,*,*,*,?
-9 記号,括弧閉,*,*,*,*,*
-10 記号,括弧開,*,*,*,*,*
+4 名詞,一般,*,*,*,*,気
+5 名詞,形容動詞語幹,*,*,*,*,*
+6 名詞,数,アラビア数字,*,*,*,*
+7 名詞,非自立,一般,*,*,*,せい
+8 名詞,非自立,副詞可能,*,*,*,外
+9 記号,一般,*,*,*,*,*
+10 記号,句点,*,*,*,*,!
+11 記号,句点,*,*,*,*,?
+12 記号,括弧閉,*,*,*,*,*
+13 記号,括弧開,*,*,*,*,*
 ";
-        let ids = 11usize;
+        let ids = 14usize;
         let mut conn_text = format!("{ids}\n");
         for _ in 0..(ids * ids) {
             conn_text.push_str("1000\n");
@@ -2377,13 +2452,18 @@ mod tests {
         let dict_text = "\
 になっ\t1\t1\t2600\t担っ
 になっ\t1\t1\t4577\tになっ
-へいき\t4\t4\t4277\t平気
+へいき\t5\t5\t4277\t平気
 へいき\t3\t3\t5097\t平気
 へいき\t3\t3\t4751\t兵器
-!\t7\t7\t0\t!
-?\t8\t8\t0\t?
-)\t9\t9\t504\t)
-(\t10\t10\t492\t(
+きのせい\t4\t7\t5599\t気のせい
+きのせい\t4\t3\t3964\t気の所為
+ほか\t8\t8\t20\t外
+ほか\t3\t3\t5814\t外
+そと\t3\t3\t4212\t外
+!\t10\t10\t0\t!
+?\t11\t11\t0\t?
+)\t12\t12\t504\t)
+(\t13\t13\t492\t(
 ";
         let inp = Inputs {
             id_def: id_def.to_owned(),
@@ -2413,17 +2493,28 @@ mod tests {
         );
         assert_eq!(cost_of("になっ", 1, "になっ"), Some(4577));
         assert_eq!(
-            cost_of("へいき", 4, "平気"),
+            cost_of("へいき", 5, "平気"),
             Some(4277 + HEIKI_NA_ADJ_COST_OFFSET as i16)
         );
         // General-noun `平気` and `兵器` remain untouched.
         assert_eq!(cost_of("へいき", 3, "平気"), Some(5097));
         assert_eq!(cost_of("へいき", 3, "兵器"), Some(4751));
+        assert_eq!(
+            cost_of("きのせい", 4, "気のせい"),
+            Some(5599 + KINOSEI_IDIOM_COST_OFFSET as i16)
+        );
+        assert_eq!(cost_of("きのせい", 4, "気の所為"), Some(3964));
+        assert_eq!(
+            cost_of("ほか", 8, "外"),
+            Some(20 + HOKA_GAI_DEPENDENT_COST_OFFSET as i16)
+        );
+        assert_eq!(cost_of("ほか", 3, "外"), Some(5814));
+        assert_eq!(cost_of("そと", 3, "外"), Some(4212));
         // Fullwidth closing punctuation mirrored with exact POS and cost;
         // parentheses are intentionally left unmirrored.
-        assert_eq!(cost_of("！", 7, "！"), Some(0));
-        assert_eq!(cost_of("？", 8, "？"), Some(0));
-        assert_eq!(cost_of("）", 9, "）"), None);
-        assert_eq!(cost_of("（", 10, "（"), None);
+        assert_eq!(cost_of("！", 10, "！"), Some(0));
+        assert_eq!(cost_of("？", 11, "？"), Some(0));
+        assert_eq!(cost_of("）", 12, "）"), None);
+        assert_eq!(cost_of("（", 13, "（"), None);
     }
 }

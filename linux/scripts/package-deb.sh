@@ -4,7 +4,7 @@
 # Debian/Ubuntu binary package (`target/packages/soh-ibus_<version>_<arch>.deb`).
 #
 # Run `linux/scripts/build.sh` and `linux/scripts/check.sh` on Ubuntu first, then:
-#   linux/scripts/package-deb.sh [--version 0.4.0] [--arch amd64]
+#   linux/scripts/package-deb.sh [--version 0.5.0] [--arch amd64]
 #
 # Use `--stage-only` to stage and validate the package tree, control metadata,
 # icons, and legal files without invoking `dpkg-deb` (works on non-Linux hosts
@@ -15,8 +15,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE_SRC="$ROOT/target/linux"
 PKG_DIR="$ROOT/target/packages"
 WORK="$STAGE_SRC/deb-work"
-VERSION="0.4.0"
-RELEASE_DATE="${SOH_RELEASE_DATE:-2026-12-07}"
+VERSION="0.5.0"
+RELEASE_DATE="${SOH_RELEASE_DATE:-2026-12-08}"
 ARCH=""
 STAGE_ONLY=0
 ALLOW_MISSING_BIN=0

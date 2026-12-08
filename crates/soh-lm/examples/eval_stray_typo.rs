@@ -20,8 +20,10 @@ use soh_lm::SohLm;
 enum Category {
     IntraWordTypo,
     BoundaryTypo,
+    VcTranspositionTypo,
     ProtectedLeading,
     ProtectedMidSentence,
+    ProtectedVowelSlot,
     MixedAndImmunity,
 }
 
@@ -30,8 +32,10 @@ impl Category {
         match self {
             Category::IntraWordTypo => "intra_word_typo",
             Category::BoundaryTypo => "boundary_typo",
+            Category::VcTranspositionTypo => "vc_transposition_typo",
             Category::ProtectedLeading => "protected_leading",
             Category::ProtectedMidSentence => "protected_mid_sentence",
+            Category::ProtectedVowelSlot => "protected_vowel_slot",
             Category::MixedAndImmunity => "mixed_and_immunity",
         }
     }
@@ -752,6 +756,248 @@ fn cases() -> Vec<Case> {
             check_reversibility: false,
             untyped: true,
         },
+        // 6. Vowel-Consonant (V-C) Transposition Typos (20 cases: mid-clause, pre-punct, clause-final)
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "kochirasaikaikanouninatteimasuak?",
+            expected: "こちら再開可能になっていますか？",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "kochirasaikaikanouninatteimasuak",
+            expected: "こちら再開可能になっていますか",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "sounandesuak?",
+            expected: "そうなんですか？",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "daijoubudesuak?",
+            expected: "大丈夫ですか？",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "mondainaideshouak?",
+            expected: "問題ないでしょうか？",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "kakuninshimasuak?",
+            expected: "確認しますか？",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "kakuninshiat",
+            expected: "確認した",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "kakuninshimashiat.",
+            expected: "確認しました。",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "onegaishietkudasai",
+            expected: "お願いしてください",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "arigatouogzaimasu",
+            expected: "ありがとうございます",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "yoroshikuonegaiismasu",
+            expected: "よろしくお願いします",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "korekaarhajimemasu",
+            expected: "これから始めます",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "hontoudesuak!",
+            expected: "本当ですか！",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "douomoimasuak?",
+            expected: "どう思いますか？",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "susumeteikimasuak?",
+            expected: "進めていきますか？",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "owarimashiat!",
+            expected: "終わりました！",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "henkoushietmashita",
+            expected: "変更してました",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "jissousuurhitsuyougaaru",
+            expected: "実装する必要がある",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "sounanodedaijoubuedsu.",
+            expected: "そうなので大丈夫です。",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        Case {
+            category: Category::VcTranspositionTypo,
+            keys: "ikagadeshouak?",
+            expected: "如何でしょうか？",
+            must_preserve_char: None,
+            check_reversibility: true,
+            untyped: false,
+        },
+        // 7. Adversarial vowel-ending protected Latin slots (10 cases — MUST preserve Latin char)
+        Case {
+            category: Category::ProtectedVowelSlot,
+            keys: "shiryoukwomiru",
+            expected: "資料kを見る",
+            must_preserve_char: Some('k'),
+            check_reversibility: false,
+            untyped: false,
+        },
+        Case {
+            category: Category::ProtectedVowelSlot,
+            keys: "shiryouk",
+            expected: "資料k",
+            must_preserve_char: Some('k'),
+            check_reversibility: false,
+            untyped: false,
+        },
+        Case {
+            category: Category::ProtectedVowelSlot,
+            keys: "hensuuk",
+            expected: "変数k",
+            must_preserve_char: Some('k'),
+            check_reversibility: false,
+            untyped: false,
+        },
+        Case {
+            category: Category::ProtectedVowelSlot,
+            keys: "kansuufwoteigisuru",
+            expected: "関数fを定義する",
+            must_preserve_char: Some('f'),
+            check_reversibility: false,
+            untyped: false,
+        },
+        Case {
+            category: Category::ProtectedVowelSlot,
+            keys: "mondaijwotoku",
+            expected: "問題jを解く",
+            must_preserve_char: Some('j'),
+            check_reversibility: false,
+            untyped: false,
+        },
+        Case {
+            category: Category::ProtectedVowelSlot,
+            keys: "keisuukwomotomeru",
+            expected: "係数kを求める",
+            must_preserve_char: Some('k'),
+            check_reversibility: false,
+            untyped: false,
+        },
+        Case {
+            category: Category::ProtectedVowelSlot,
+            keys: "meidaipwoshimesu",
+            expected: "命題pを示す",
+            must_preserve_char: Some('p'),
+            check_reversibility: false,
+            untyped: false,
+        },
+        Case {
+            category: Category::ProtectedVowelSlot,
+            keys: "eigabwomiru",
+            expected: "映画bを見る",
+            must_preserve_char: Some('b'),
+            check_reversibility: false,
+            untyped: false,
+        },
+        Case {
+            category: Category::ProtectedVowelSlot,
+            keys: "hyoukaswoeru",
+            expected: "評価sを得る",
+            must_preserve_char: Some('s'),
+            check_reversibility: false,
+            untyped: false,
+        },
+        Case {
+            category: Category::ProtectedVowelSlot,
+            keys: "bunruicniwakeru",
+            expected: "分類cに分ける",
+            must_preserve_char: Some('c'),
+            check_reversibility: false,
+            untyped: false,
+        },
     ]
 }
 
@@ -814,10 +1060,14 @@ fn main() {
     let mut intra_n = 0usize;
     let mut bound_ok = 0usize;
     let mut bound_n = 0usize;
+    let mut vctrans_ok = 0usize;
+    let mut vctrans_n = 0usize;
     let mut prot0_ok = 0usize;
     let mut prot0_n = 0usize;
     let mut protm_ok = 0usize;
     let mut protm_n = 0usize;
+    let mut protvc_ok = 0usize;
+    let mut protvc_n = 0usize;
     let mut mixed_ok = 0usize;
     let mut mixed_n = 0usize;
     let mut rev_ok = 0usize;
@@ -858,6 +1108,14 @@ fn main() {
                 }
                 ok
             }
+            Category::VcTranspositionTypo => {
+                vctrans_n += 1;
+                let ok = got == case.expected;
+                if ok {
+                    vctrans_ok += 1;
+                }
+                ok
+            }
             Category::ProtectedLeading => {
                 prot0_n += 1;
                 let ok = case.must_preserve_char.is_some_and(|ch| got.contains(ch));
@@ -871,6 +1129,14 @@ fn main() {
                 let ok = case.must_preserve_char.is_some_and(|ch| got.contains(ch));
                 if ok {
                     protm_ok += 1;
+                }
+                ok
+            }
+            Category::ProtectedVowelSlot => {
+                protvc_n += 1;
+                let ok = case.must_preserve_char.is_some_and(|ch| got.contains(ch));
+                if ok {
+                    protvc_ok += 1;
                 }
                 ok
             }
@@ -941,8 +1207,10 @@ fn main() {
 
     let total_typo_ok = intra_ok + bound_ok;
     let total_typo_n = intra_n + bound_n;
-    let total_prot_ok = prot0_ok + protm_ok;
-    let total_prot_n = prot0_n + protm_n;
+    let all_typo_ok = total_typo_ok + vctrans_ok;
+    let all_typo_n = total_typo_n + vctrans_n;
+    let total_prot_ok = prot0_ok + protm_ok + protvc_ok;
+    let total_prot_n = prot0_n + protm_n + protvc_n;
 
     println!("\n=== Stray Consonant Recovery Summary (Soh-LM v2) ===");
     println!(
@@ -954,8 +1222,16 @@ fn main() {
         100.0 * bound_ok as f64 / bound_n as f64
     );
     println!(
-        "Combined typo rescue:  {total_typo_ok}/{total_typo_n} ({:.1}%)",
+        "Insertion typo rescue: {total_typo_ok}/{total_typo_n} ({:.1}%)",
         100.0 * total_typo_ok as f64 / total_typo_n as f64
+    );
+    println!(
+        "V-C transpositions:    {vctrans_ok}/{vctrans_n} ({:.1}%)",
+        100.0 * vctrans_ok as f64 / vctrans_n.max(1) as f64
+    );
+    println!(
+        "Combined typo rescue:  {all_typo_ok}/{all_typo_n} ({:.1}%)",
+        100.0 * all_typo_ok as f64 / all_typo_n.max(1) as f64
     );
     println!(
         "Protected leading:     {prot0_ok}/{prot0_n} ({:.1}%)",
@@ -966,7 +1242,11 @@ fn main() {
         100.0 * protm_ok as f64 / protm_n as f64
     );
     println!(
-        "Combined protection:   {total_prot_ok}/{total_prot_n} ({:.1}%, false deletions: {})",
+        "Protected vowel-slot:  {protvc_ok}/{protvc_n} ({:.1}%)",
+        100.0 * protvc_ok as f64 / protvc_n.max(1) as f64
+    );
+    println!(
+        "Combined protection:   {total_prot_ok}/{total_prot_n} ({:.1}%, false deletions/transpositions: {})",
         100.0 * total_prot_ok as f64 / total_prot_n as f64,
         total_prot_n - total_prot_ok
     );
@@ -978,7 +1258,7 @@ fn main() {
 
     if let Some(path) = out_json {
         let json = format!(
-            "{{\n  \"summary\": {{\n    \"intra_ok\": {intra_ok}, \"intra_n\": {intra_n},\n    \"bound_ok\": {bound_ok}, \"bound_n\": {bound_n},\n    \"total_typo_ok\": {total_typo_ok}, \"total_typo_n\": {total_typo_n},\n    \"prot0_ok\": {prot0_ok}, \"prot0_n\": {prot0_n},\n    \"protm_ok\": {protm_ok}, \"protm_n\": {protm_n},\n    \"total_prot_ok\": {total_prot_ok}, \"total_prot_n\": {total_prot_n},\n    \"false_deletions\": {},\n    \"mixed_ok\": {mixed_ok}, \"mixed_n\": {mixed_n},\n    \"rev_ok\": {rev_ok}, \"rev_n\": {rev_n},\n    \"p50_ms\": {p50:.3}, \"p95_ms\": {p95:.3}, \"p99_ms\": {p99:.3}, \"max_ms\": {max_ms:.3}\n  }},\n  \"cases\": [\n{}\n  ]\n}}\n",
+            "{{\n  \"summary\": {{\n    \"intra_ok\": {intra_ok}, \"intra_n\": {intra_n},\n    \"bound_ok\": {bound_ok}, \"bound_n\": {bound_n},\n    \"total_typo_ok\": {total_typo_ok}, \"total_typo_n\": {total_typo_n},\n    \"vctrans_ok\": {vctrans_ok}, \"vctrans_n\": {vctrans_n},\n    \"all_typo_ok\": {all_typo_ok}, \"all_typo_n\": {all_typo_n},\n    \"prot0_ok\": {prot0_ok}, \"prot0_n\": {prot0_n},\n    \"protm_ok\": {protm_ok}, \"protm_n\": {protm_n},\n    \"protvc_ok\": {protvc_ok}, \"protvc_n\": {protvc_n},\n    \"total_prot_ok\": {total_prot_ok}, \"total_prot_n\": {total_prot_n},\n    \"false_deletions\": {},\n    \"mixed_ok\": {mixed_ok}, \"mixed_n\": {mixed_n},\n    \"rev_ok\": {rev_ok}, \"rev_n\": {rev_n},\n    \"p50_ms\": {p50:.3}, \"p95_ms\": {p95:.3}, \"p99_ms\": {p99:.3}, \"max_ms\": {max_ms:.3}\n  }},\n  \"cases\": [\n{}\n  ]\n}}\n",
             total_prot_n - total_prot_ok,
             rows_json.join(",\n")
         );
@@ -988,6 +1268,10 @@ fn main() {
     assert_eq!(
         total_prot_ok, total_prot_n,
         "ZERO false deletions allowed on protected cases!"
+    );
+    assert_eq!(
+        protvc_ok, protvc_n,
+        "ZERO false V-C transpositions allowed on vowel-ending Latin slots!"
     );
     assert_eq!(
         mixed_ok, mixed_n,
