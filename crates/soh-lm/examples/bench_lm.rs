@@ -104,7 +104,7 @@ fn run() -> Result<(), String> {
         println!("label: {}", lm.label());
         println!("load_ms: {load_ms:.2}");
         println!(
-            "version: {}, arch: {}, bytes: {}, vocab: {}, n_positions: {}, n_embd: {}, n_layer: {}, n_head: {}, n_kv_head: {}, n_inner: {}, quant: {}, bos: {}, unk: {}, rope_theta: {}, rms_norm_eps: {}, score_scale: {}, lower: {}, dummy_prefix: {}, wpe_f16: {}, byte_fallback: {}, untied_lm_head: {}",
+            "version: {}, arch: {}, bytes: {}, vocab: {}, n_positions: {}, n_embd: {}, n_layer: {}, n_head: {}, n_kv_head: {}, n_inner: {}, quant: {}, bos: {}, unk: {}, rope_theta: {}, rms_norm_eps: {}, score_scale: {}, lower: {}, dummy_prefix: {}, wpe_f16: {}, byte_fallback: {}, untied_lm_head: {}, reading_conditioned: {}",
             info.version,
             info.arch_kind,
             info.file_size,
@@ -125,7 +125,8 @@ fn run() -> Result<(), String> {
             info.add_dummy_prefix,
             info.wpe_f16,
             info.byte_fallback,
-            info.untied_lm_head
+            info.untied_lm_head,
+            info.reading_conditioned
         );
     }
 
@@ -406,6 +407,59 @@ impl SentenceReranker for TimedLm {
         };
         let t = Instant::now();
         let res = self.inner.score_candidates_relative(surfaces, eff_budget);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if res.is_none() {
+            self.timeouts.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Ok(mut guard) = self.latencies_ms.lock() {
+            guard.push(ms);
+        }
+        res
+    }
+
+    fn score_candidates_with_context(
+        &self,
+        left_context: &str,
+        surfaces: &[&str],
+        budget_ms: u32,
+    ) -> Option<Vec<f32>> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let eff_budget = if self.budget_override == 0 {
+            budget_ms
+        } else {
+            self.budget_override
+        };
+        let t = Instant::now();
+        let res = self
+            .inner
+            .score_candidates_with_context(left_context, surfaces, eff_budget);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if res.is_none() {
+            self.timeouts.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Ok(mut guard) = self.latencies_ms.lock() {
+            guard.push(ms);
+        }
+        res
+    }
+
+    fn score_candidates_with_reading(
+        &self,
+        left_context: Option<&str>,
+        reading: &str,
+        surfaces: &[&str],
+        budget_ms: u32,
+    ) -> Option<Vec<f32>> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let eff_budget = if self.budget_override == 0 {
+            budget_ms
+        } else {
+            self.budget_override
+        };
+        let t = Instant::now();
+        let res = self
+            .inner
+            .score_candidates_with_reading(left_context, reading, surfaces, eff_budget);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         if res.is_none() {
             self.timeouts.fetch_add(1, Ordering::Relaxed);

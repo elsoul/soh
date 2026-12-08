@@ -342,6 +342,31 @@ pub trait SentenceReranker: Send + Sync {
         self.score_candidates(surfaces, budget_ms)
     }
 
+    /// Like [`SentenceReranker::score_candidates_with_context`], additionally
+    /// supplying the shared input `reading` when scoring reading-exact
+    /// whole-sentence conversion shortlists (`Soh-LM v3`).
+    ///
+    /// Non-reading-conditioned models (`Soh-LM v1` / `v2`) ignore `reading` via
+    /// the default delegation, while `stray` and `veto` probes (whose
+    /// candidates do not share one reading) keep calling
+    /// [`SentenceReranker::score_candidates`] /
+    /// [`SentenceReranker::score_candidates_with_context`] directly.
+    fn score_candidates_with_reading(
+        &self,
+        left_context: Option<&str>,
+        reading: &str,
+        surfaces: &[&str],
+        budget_ms: u32,
+    ) -> Option<Vec<f32>> {
+        let _ = reading;
+        match left_context {
+            Some(ctx) if !ctx.is_empty() => {
+                self.score_candidates_with_context(ctx, surfaces, budget_ms)
+            }
+            _ => self.score_candidates(surfaces, budget_ms),
+        }
+    }
+
     /// Short ASCII label identifying the model (safe to log; never user text).
     fn label(&self) -> &str;
 }

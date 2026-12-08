@@ -1318,7 +1318,7 @@ fn stray_aware_bias_query(
     range: std::ops::Range<usize>,
 ) -> std::borrow::Cow<'_, str> {
     let raw_slice = reading.slice(range.clone());
-    if reading.has_stray_romaji() {
+    if reading.has_recoverable_stray_romaji() {
         let stray_indices = reading.stray_romaji_in(range);
         if !stray_indices.is_empty() {
             let clean_query: String = raw_slice

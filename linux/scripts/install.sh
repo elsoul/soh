@@ -13,7 +13,7 @@ BIN_SRC="$STAGE/libexec/ibus-engine-soh"
 DATA_SRC="$STAGE/share/soh"
 XML_TMPL="$ROOT/linux/ibus/soh.xml.in"
 ICON_SRC="$ROOT/assets/brand/logos/soh-symbol-ruby.svg"
-VERSION="0.4.0"
+VERSION="0.5.0"
 
 mode="system"
 allow_minimal=0

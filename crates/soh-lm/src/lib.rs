@@ -30,13 +30,21 @@ pub use format::{
     checksum, encode_sohlm, encode_sohlm_v2, f16_to_f32, f32_to_f16, parse_header,
     tiny_synthetic_llama_sohlm, tiny_synthetic_sohlm, Header, LayerSpec, LlamaLayerSpec,
     LlamaModelSpec, LmError, LmInfo, ModelSpec, ARCH_GPT2, ARCH_LLAMA, FLAG_ADD_DUMMY_PREFIX,
-    FLAG_BYTE_FALLBACK, FLAG_DO_LOWER_CASE, FLAG_ESCAPE_WHITESPACES, FLAG_REMOVE_EXTRA_WHITESPACES,
-    FLAG_UNTIED_LM_HEAD, FLAG_WPE_F16, FORMAT_VERSION, FORMAT_VERSION_V2, HEADER_SIZE,
-    HEADER_SIZE_V2, MAGIC, MAX_LABEL_BYTES, MAX_MODEL_BYTES, PIECE_TYPE_BYTE, PIECE_TYPE_CONTROL,
-    PIECE_TYPE_NORMAL, PIECE_TYPE_UNKNOWN, PIECE_TYPE_UNUSED, PIECE_TYPE_USER_DEFINED, QUANT_Q6_0,
-    QUANT_Q8_0,
+    FLAG_BYTE_FALLBACK, FLAG_DO_LOWER_CASE, FLAG_ESCAPE_WHITESPACES, FLAG_READING_CONDITIONED,
+    FLAG_REMOVE_EXTRA_WHITESPACES, FLAG_UNTIED_LM_HEAD, FLAG_WPE_F16, FORMAT_VERSION,
+    FORMAT_VERSION_V2, HEADER_SIZE, HEADER_SIZE_V2, MAGIC, MAX_LABEL_BYTES, MAX_MODEL_BYTES,
+    PIECE_TYPE_BYTE, PIECE_TYPE_CONTROL, PIECE_TYPE_NORMAL, PIECE_TYPE_UNKNOWN, PIECE_TYPE_UNUSED,
+    PIECE_TYPE_USER_DEFINED, QUANT_Q6_0, QUANT_Q8_0, READING_PREFIX_END_ID,
+    READING_PREFIX_START_ID,
 };
 use format::{inspect_header_prefix, parse_file, ModelWeights};
+
+/// Maximum reading length (in Unicode scalar values) for which
+/// [`SohLm::score_candidates_with_reading`] prepends the `<CLS> reading <SEP>`
+/// trunk. Longer multi-clause conversions (> 32 chars) already carry rich
+/// intra-sentence context and seamlessly use the dual-mode model's pure-surface
+/// `P(Y | C)` path so `p99` stays comfortably inside the 80 ms HCI budget.
+pub const MAX_READING_TRUNK_CHARS: usize = 32;
 use tokenizer::Tokenizer;
 
 /// Immutable, thread-safe local small Japanese GPT-2 / Llama language model
@@ -158,6 +166,7 @@ impl SohLm {
             wpe_f16: self.header.wpe_f16(),
             byte_fallback: self.header.byte_fallback(),
             untied_lm_head: self.header.untied_lm_head(),
+            reading_conditioned: self.header.reading_conditioned(),
         }
     }
 
@@ -212,6 +221,55 @@ impl SohLm {
         let sequences = fit_left_context_sequences(
             &self.tokenizer,
             left_context,
+            surfaces,
+            self.header.n_positions as usize,
+        )?;
+        let lcp_len = longest_common_prefix_len(&sequences);
+        let score_from_pos = lcp_len.saturating_sub(1);
+        self.score_sequences_with_deadline(&sequences, score_from_pos, deadline)
+    }
+
+    /// Scores reading-exact candidate surfaces conditioned on optional
+    /// `left_context` and shared input `reading` (`Soh-LM v3`).
+    ///
+    /// When `header.reading_conditioned()` is true, prepends the shared trunk
+    /// `[bos_id] + encode(ctx) + [READING_PREFIX_START_ID (5)] + encode(reading) + [READING_PREFIX_END_ID (6)]`
+    /// once across all candidates so Final Norm and `lm_head` skip 100% of both
+    /// `left_context` and `reading` while every candidate token causally attends
+    /// to the full sentence reading. Non-reading-conditioned `.sohlm` v1/v2
+    /// binaries transparently fall back to [`score_candidates_with_context`] /
+    /// [`score_candidates_relative`].
+    pub fn score_candidates_with_reading(
+        &self,
+        left_context: Option<&str>,
+        reading: &str,
+        surfaces: &[&str],
+        budget_ms: u32,
+    ) -> Option<Vec<f32>> {
+        if surfaces.is_empty() {
+            return Some(Vec::new());
+        }
+        if budget_ms == 0 {
+            return None;
+        }
+        if !self.header.reading_conditioned()
+            || reading.is_empty()
+            || surfaces.len() <= 1
+            || reading.chars().count() > MAX_READING_TRUNK_CHARS
+        {
+            return match left_context {
+                Some(ctx) if !ctx.is_empty() => {
+                    self.score_candidates_with_context(ctx, surfaces, budget_ms)
+                }
+                _ => self.score_candidates_relative(surfaces, budget_ms),
+            };
+        }
+        let deadline = Instant::now().checked_add(Duration::from_millis(u64::from(budget_ms)));
+        let sequences = fit_reading_conditioned_sequences(
+            &self.tokenizer,
+            self.header.bos_id,
+            left_context.unwrap_or(""),
+            reading,
             surfaces,
             self.header.n_positions as usize,
         )?;
@@ -338,6 +396,71 @@ fn fit_left_context_sequences(
     }
 }
 
+/// Builds `[bos_id] + enc(ctx, false) + [5] + enc(reading, false) + [6] + enc(surface, false)`
+/// for every candidate, shrinking `ctx` from the left on UTF-8 character boundaries
+/// if any sequence would exceed `n_positions`.
+fn fit_reading_conditioned_sequences(
+    tokenizer: &Tokenizer,
+    bos_id: u32,
+    left_context: &str,
+    reading: &str,
+    surfaces: &[&str],
+    n_positions: usize,
+) -> Option<Vec<Vec<u32>>> {
+    let read_ids = tokenizer.encode(reading, false);
+    let surf_ids: Vec<Vec<u32>> = surfaces
+        .iter()
+        .map(|&s| tokenizer.encode(s, false))
+        .collect();
+    let max_surf_len = surf_ids.iter().map(Vec::len).max().unwrap_or(0);
+    let fixed_len = 3usize
+        .checked_add(read_ids.len())?
+        .checked_add(max_surf_len)?;
+    if fixed_len > n_positions {
+        return None;
+    }
+
+    let mut ctx = left_context;
+    let ctx_ids = loop {
+        let ids = if ctx.is_empty() {
+            Vec::new()
+        } else {
+            tokenizer.encode(ctx, false)
+        };
+        if ids.len().saturating_add(fixed_len) <= n_positions {
+            break ids;
+        }
+        if ctx.is_empty() {
+            return None;
+        }
+        let excess = ids.len() + fixed_len - n_positions;
+        let ctx_chars = ctx.chars().count();
+        let drop_chars = excess.max(1).min(ctx_chars);
+        let next_start = ctx
+            .char_indices()
+            .nth(drop_chars)
+            .map_or(ctx.len(), |(idx, _)| idx);
+        ctx = &ctx[next_start..];
+    };
+
+    let prefix_len = 3 + ctx_ids.len() + read_ids.len();
+    let mut prefix = Vec::with_capacity(prefix_len);
+    prefix.push(bos_id);
+    prefix.extend_from_slice(&ctx_ids);
+    prefix.push(READING_PREFIX_START_ID);
+    prefix.extend_from_slice(&read_ids);
+    prefix.push(READING_PREFIX_END_ID);
+
+    let mut sequences = Vec::with_capacity(surf_ids.len());
+    for s_ids in &surf_ids {
+        let mut seq = Vec::with_capacity(prefix.len() + s_ids.len());
+        seq.extend_from_slice(&prefix);
+        seq.extend_from_slice(s_ids);
+        sequences.push(seq);
+    }
+    Some(sequences)
+}
+
 /// Length of the longest common token prefix across all sequences.
 fn longest_common_prefix_len(sequences: &[Vec<u32>]) -> usize {
     let Some(first) = sequences.first() else {
@@ -370,6 +493,16 @@ impl SentenceReranker for SohLm {
         budget_ms: u32,
     ) -> Option<Vec<f32>> {
         SohLm::score_candidates_with_context(self, left_context, surfaces, budget_ms)
+    }
+
+    fn score_candidates_with_reading(
+        &self,
+        left_context: Option<&str>,
+        reading: &str,
+        surfaces: &[&str],
+        budget_ms: u32,
+    ) -> Option<Vec<f32>> {
+        SohLm::score_candidates_with_reading(self, left_context, reading, surfaces, budget_ms)
     }
 
     fn label(&self) -> &str {
@@ -1995,5 +2128,137 @@ mod tests {
             "論文も読んでもらっておく？",
             "post-stray-recovery Stage 7 must still enforce 5.5-nat LM veto on M4 unigrams"
         );
+    }
+
+    #[test]
+    fn reading_conditioned_v2_skips_shared_reading_trunk_in_lm_head_and_matches_full_deltas() {
+        let n_embd = 32u32;
+        let n_layer = 2u16;
+        let n_head = 4u16;
+        let n_inner = 64u32;
+        let c = n_embd as usize;
+        let i_dim = n_inner as usize;
+
+        let mut pieces: Vec<(String, u8, f32)> = vec![
+            ("<unk>".to_owned(), PIECE_TYPE_UNKNOWN, -127.5),
+            ("<s>".to_owned(), PIECE_TYPE_CONTROL, -127.5),
+            ("</s>".to_owned(), PIECE_TYPE_CONTROL, -127.5),
+            ("<MASK>".to_owned(), PIECE_TYPE_CONTROL, -127.5),
+            ("<PAD>".to_owned(), PIECE_TYPE_CONTROL, -127.5),
+            ("<CLS>".to_owned(), PIECE_TYPE_CONTROL, -127.5),
+            ("<SEP>".to_owned(), PIECE_TYPE_CONTROL, -127.5),
+            ("<EOD>".to_owned(), PIECE_TYPE_CONTROL, -127.5),
+        ];
+        for b in 0u16..256 {
+            pieces.push((format!("<0x{b:02X}>"), PIECE_TYPE_BYTE, -127.5));
+        }
+        for (txt, sc) in [("▁", -1.0), ("あ", -1.5), ("い", -1.5), ("漢", -1.2), ("字", -1.2), ("漢字", -1.8)] {
+            pieces.push((txt.to_owned(), PIECE_TYPE_NORMAL, sc));
+        }
+        let v = pieces.len();
+        let det = |rows: usize, cols: usize, seed: usize| -> Vec<f32> {
+            (0..rows * cols)
+                .map(|k| (((k * 29 + seed * 17) % 31) as f32 - 15.0) * 0.015)
+                .collect()
+        };
+        let spec = LlamaModelSpec {
+            label: "test-v3-read+123456789abc",
+            vocab_size: v as u32,
+            n_positions: 32,
+            n_embd,
+            n_layer,
+            n_head,
+            n_kv_head: n_head,
+            n_inner,
+            quant_kind: QUANT_Q8_0,
+            flags: FLAG_ADD_DUMMY_PREFIX
+                | FLAG_ESCAPE_WHITESPACES
+                | FLAG_BYTE_FALLBACK
+                | FLAG_UNTIED_LM_HEAD
+                | FLAG_READING_CONDITIONED,
+            bos_id: 1,
+            unk_id: 0,
+            rope_theta: 10_000.0,
+            rms_norm_eps: 1e-5,
+            score_scale: 1.15,
+            pieces,
+            charsmap: Vec::new(),
+            embed_tokens: det(v, c, 1),
+            layers: (0..n_layer as usize)
+                .map(|l| LlamaLayerSpec {
+                    input_layernorm_weight: vec![1.0; c],
+                    q_proj: det(c, c, 10 + l),
+                    k_proj: det(c, c, 20 + l),
+                    v_proj: det(c, c, 30 + l),
+                    o_proj: det(c, c, 40 + l),
+                    post_attention_layernorm_weight: vec![1.0; c],
+                    gate_proj: det(i_dim, c, 50 + l),
+                    up_proj: det(i_dim, c, 60 + l),
+                    down_proj: det(c, i_dim, 70 + l),
+                })
+                .collect(),
+            norm_weight: vec![1.0; c],
+            lm_head: Some(det(v, c, 99)),
+        };
+        let bytes = encode_sohlm_v2(&spec).expect("encode reading-conditioned v2");
+        let lm = SohLm::from_bytes(bytes).expect("open reading-conditioned v2");
+        assert!(lm.info().reading_conditioned);
+
+        let ctx = "あい";
+        let reading = "あいあい";
+        let surfaces = ["漢字", "漢", "あい", "漢字あ"];
+        let cond_scores = lm
+            .score_candidates_with_reading(Some(ctx), reading, &surfaces, 5_000)
+            .expect("reading-conditioned scores");
+        assert_eq!(cond_scores.len(), surfaces.len());
+
+        // Verify exact equivalence against full unskipped sequence scores (`score_from_pos = 0`).
+        let seqs = fit_reading_conditioned_sequences(
+            &lm.tokenizer,
+            lm.header.bos_id,
+            ctx,
+            reading,
+            &surfaces,
+            lm.header.n_positions as usize,
+        )
+        .unwrap();
+        let lcp = longest_common_prefix_len(&seqs);
+        assert!(
+            lcp >= 8,
+            "shared trunk [BOS, ctx..., <CLS>, reading..., <SEP>] must be >= 8 tokens, got {lcp}"
+        );
+        let mut scratch = model::ScratchBuffers::default();
+        let full_scores = model::score_sequences(
+            &lm.bytes,
+            &lm.header,
+            &lm.weights,
+            &seqs,
+            0,
+            None,
+            &mut scratch,
+        )
+        .unwrap();
+        let (skipped_scores, stats) = model::score_sequences_with_stats(
+            &lm.bytes,
+            &lm.header,
+            &lm.weights,
+            &seqs,
+            lcp.saturating_sub(1),
+            None,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(skipped_scores, cond_scores);
+        assert_eq!(stats.total_nodes - stats.lm_head_nodes, lcp - 1);
+        for i in 0..surfaces.len() {
+            for j in 0..surfaces.len() {
+                let d_full = full_scores[i] - full_scores[j];
+                let d_cond = cond_scores[i] - cond_scores[j];
+                assert!(
+                    (d_full - d_cond).abs() < 1e-4,
+                    "pair ({i},{j}): d_full={d_full} d_cond={d_cond}"
+                );
+            }
+        }
     }
 }

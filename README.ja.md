@@ -17,7 +17,7 @@
 ## Soh の特長
 
 1. **毎打鍵 `< 1 ms` ＋ 人間工学に基づく高速変換（80 ms コア予算）**: ローマ字→かな入力中は LM を一切呼ばず `< 1 ms` で追従。離散的な `Space` 変換は人間工学（HCI）の「即時応答」限界である **100 ms key-to-glass**（Miller 1968 / Card ら 1983 / Nielsen 1993 / Deber ら 2015）の内側に収まる **80 ms コア予算** で動作し、Apple Silicon で **約 11–21 ms**、Linux ゼロ依存マルチスレッド AVX2+FMA（`v0.3.2`、最大 4 スレッド）でも **アイドル時約 13.7 ms（16 スレッド飽和の高負荷時でも p50 23.5 ms / max 35.1 ms、タイムアウト 0）** で完了します（超過時は即座に `< 1 ms` 辞書へフォールバック）。
-2. **読みに忠実な Rust 辞書ラティス＋多様な競合集合 `K ≤ 13` プレフィックス木デコーダ（`v0.4.0`）＋誤混入ローマ字子音の安全回復＋無句点文末の述語・名詞識別**: 独自の Rust ラティス上で `P_0` 周辺の局所形態素・文節競合プローブを展開し、スパン被覆型の多様ショートリスト（`K ≤ 13`）・追加推論ゼロの非重複スパン再結合・単一スパン静的レア度テーパを組み合わせることで、同一の 102.4 MB `Soh-LM v2` 重みのまま **`AJIMEE-Bench` 80.5%（161/200、無文脈 85.0%、Micro CER `0.0231`）** およびブラインド口語分割 **100.0%（50/50）** を達成しています（正当な単語の禁止は一切行いません）。かな入力中に混入した孤立ローマ字子音（例: `tatoebaskonoyouni` → **`例えばこのように`**、`kakuninshikmashita` → **`確認しました`**）は **`Soh-LM v2` 反実仮想スロット判定**で安全に回復（誤打鍵救済 **38/40 [95.0%]**、意図的 1 文字英字 `p値`/`c言語`/`t検定`/`x軸`/`このlサイズ`/`変数j` 保護 **42/42 [100.0%, 誤削除 0 件]**、元表記を常に第 2 候補へ保持・`Escape` 無損失復元）し、さらに辞書接続コストに基づく**無句点文末・仮想句点判定**（`v0.3.0`）で `Skeetと同じに使用` → **`Skeetと同じにしよう`**、`それに使用` → **`それにしよう`**、`テストを使用` → **`テストをしよう`** といった文末「しよう→使用」誤変換も単一パスで解消します。
+2. **読みに忠実な Rust 辞書ラティス＋ゲージ不変 CRF 名詞事前分布＋2 段階 `K ≤ 16 → 9` 連動ビームデコーダ（`v0.5.0`）＋孤立子音・逆順タイポ自動救済＋助詞安全仮想句点**: `BOS`/`EOS` 境界接続コストを厳密に折り込んだゲージ不変 CRF 名詞異字同音事前分布（`POS 12`）、品詞結合 2 語プローブおよび残余予算ガード付き Pass-2 座標上昇（`K₂ ≤ 9`、2 文節アンカー反転時の連動解消・未評価パスへの厳密スパン接合を含む）、非減衰 `PairRanker` 共起マージン（830 グループ / 21,800 ペア＋補助語彙 191 語＋最大 16 文字の外来語未知カタカナ生成）により、正当な単語の禁止ゼロ・同一の 102.4 MB `Soh-LM v2` 重みのまま **`AJIMEE-Bench` 83.5%（167/200、無文脈 86.0%、左文脈あり 81.0%、MinCER `0.0177`［Mozc OSS 比 `−73.9%`］、Micro CER `0.0193`）** および未知一般文 `measured` **98.7%（602/610、`15.37 ms` p50）** を達成しています。さらにローマ字入力中の誤打鍵は、孤立子音混入（`tatoebaskonoyouni` → **`例えばこのように`**）に加えて**母音＋子音の逆順タイポ**（`saikaikanouni natteimasuak` / `あk` → **`再開可能になっていますか`**）まで **`Soh-LM v2` 反実仮想スロット判定**で安全に自動救済（通常入力 `+0.00 ms`、誤打鍵救済 **58/60 [96.7%、逆順 20/20]**、意図的 1 文字英字・感動詞 `p値`/`c言語`/`t検定`/`あっk`/`えっt` 保護 **52/52 [100.0%, 誤変換 0 件]**、元表記を常に第 2 候補へ保持・`Escape` 無損失復元）し、助詞安全な**無句点文末・仮想句点判定**で `-ka` 複合名詞（`状況下`・`スポーツ化`）を守りつつ `Skeetと同じに使用` → **`Skeetと同じにしよう`**、`テストを使用` → **`テストをしよう`** の誤変換を単一パスで解消します。
 3. **文脈を読むオンデバイス LM（`Soh-LM v1` / `v2`）＋ `Soh 英数` の二重メリット**: 多様な候補群（最大 13 候補）を直前段落（最大 48 文字）ごと 1 本のプレフィックス木に束ねて通信ゼロで推論します。**英数入力に macOS 標準の ABC ではなく `Soh 英数` を使うと、直前の英語・コード文脈を保持して直後の日本語変換精度が上がるだけでなく（例: `main に追いついて`）、意図的な英字入力の誤補正除外も 100% 保証されます。**
 4. **誤学習で壊れない、辞書外語・複合語対応の個人学習（`v0.3.1`）**: 明示的な候補選択のみを学習し、文脈依存ペアと単独語の分離＋複文節 LM サニティ拒否ガードにより他文脈への誤汚染を防止。`v0.3.1` では学習済みの辞書外語・複合語（造語・固有名詞・ビジネス語等）の動的ラティス注入・文節頭ボーナス対応・隣接 1 文字形態素のアトミック複合語学習に加え、同音競合のない独自 Apache-2.0 現代ビジネス・技術補助語彙を収録しました。メニューから **ON/OFF・直前の学習を 1 ステップ取消・全リセット** が可能です。
 
@@ -55,7 +55,7 @@
 
 ### macOS（Apple Silicon / macOS 12+）
 
-`Soh-0.4.0-arm64.dmg` 内の **`Install Soh.pkg`** をダブルクリックしてインストールすると、完了と同時に **`Soh かんたん初期設定` ウィザード**が自動で開きます。画面の「はい」ボタンに沿って進めるだけで入力ソース追加の自動検知・Soh への即時切り替え・その場での試し打ちまで迷わず完了できます。
+`Soh-0.5.0-arm64.dmg` 内の **`Install Soh.pkg`** をダブルクリックしてインストールすると、旧版が入っていても個人学習データを保持したまま自動で上書き更新され、完了と同時に **`Soh かんたん初期設定` ウィザード**が自動で開きます。画面の「はい」ボタンに沿って進めるだけで入力ソース追加の自動検知・Soh への即時切り替え・その場での試し打ちまで迷わず完了できます。導入済み環境では `./scripts/upgrade-soh.sh --install`（SHA-256・Apple Team ID `WQKVF95A8W` 公証・導入前ゼロ通信バイナリ監査の 3 層検証、詳細は [docs/architecture/secure-updates.md](docs/architecture/secure-updates.md)）でも安全にアップデートできます。
 
 **ソースからビルドして現ユーザーへ導入**（`./scripts/build-lm.sh --fetch` は SHA-256 検証済みの **102.4 MB・100% Apache-2.0 `Soh-LM v2`** を既定取得するため Python 不要；FP32 `safetensors` からのビット一致再ビルド検証は `--from-fp32`、軽量 39.2 MB 版は `--v1`、初期 `rinna` ベースライン再現は `--baseline-rinna`）：
 
@@ -70,7 +70,7 @@
 導入後、**システム設定 → キーボード → テキスト入力 → 入力ソース → 編集… → + → 日本語** から **`Soh` と `Soh 英数` の両方** を追加してください。  
 > **活用のコツ:** 英数字の入力に macOS の `ABC` ではなく **`Soh 英数`** を使うと、Soh 内の揮発バッファ（直前最大 48 文字）に英語・コード文脈がそのまま残るため、直後に続く日本語の変換精度がさらに上がります。
 
-**配布用 `.pkg` / `.dmg` インストーラーのビルド（`target/packages/Soh-0.4.0-arm64.{pkg,dmg}`）：**
+**配布用 `.pkg` / `.dmg` インストーラーのビルド（`target/packages/Soh-0.5.0-arm64.{pkg,dmg}`）：**
 
 ```bash
 ./macos/scripts/package-pkg.sh
@@ -79,7 +79,7 @@
 
 ### Linux（Ubuntu 26.04 / IBus）
 
-`soh-ibus_0.4.0_amd64.deb` の導入後、アプリ一覧から **「Soh かんたん初期設定」** を開いて「はい」を押す（または通常ユーザーで `soh-setup --yes` を実行する）だけで、Ubuntu の設定画面を開かずに入力ソース追加と切り替えが一発で完了します。
+`soh-ibus_0.5.0_amd64.deb` の導入後、アプリ一覧から **「Soh かんたん初期設定」** を開いて「はい」を押す（または通常ユーザーで `soh-setup --yes` を実行する）だけで、Ubuntu の設定画面を開かずに入力ソース追加と切り替えが一発で完了します。
 
 ソースからビルドする場合は依存パッケージ（`sudo apt install build-essential pkg-config libibus-1.0-dev libglib2.0-dev`）を導入後：
 
@@ -94,7 +94,7 @@ soh-setup --yes
 
 詳細は [linux/README.md](linux/README.md) と [docs/architecture/linux-ibus.md](docs/architecture/linux-ibus.md) を参照してください。
 
-**配布用 `.deb` パッケージのビルド（`target/packages/soh-ibus_0.4.0_<arch>.deb`）：**
+**配布用 `.deb` パッケージのビルド（`target/packages/soh-ibus_0.5.0_<arch>.deb`）：**
 
 ```bash
 ./linux/scripts/package-deb.sh
@@ -102,16 +102,16 @@ soh-setup --yes
 
 ### Windows 10/11（x64 / TSF）
 
-> **公開状況（`v0.4.0`）:** Windows 10/11（x64）ネイティブ TSF 実装・CI 検証・HiDPI ブランドデザイン Inno Setup 梱包・完了画面でのワンクリック既定日本語入力切り替え（`ActivateSohImeW`）一式は `v0.4.0` に収録済みです。ビルド済みの **`ELSOUL LABO B.V.` 公式 Authenticode 署名版 `Soh-0.4.0-x64-setup.exe`** は Microsoft Azure Artifact Signing 審査完了次第 GitHub Release へ追加添付します（ソースからのローカルビルドは今すぐ利用可能です）。
+> **公開状況（`v0.5.0`）:** Windows 10/11（x64）ネイティブ TSF 実装・CI 検証・HiDPI ブランドデザイン Inno Setup 梱包・完了画面でのワンクリック既定日本語入力切り替え（`ActivateSohImeW`）一式は `v0.5.0` に収録済みです。ビルド済みの **`ELSOUL LABO B.V.` 公式 Authenticode 署名版 `Soh-0.5.0-x64-setup.exe`** は Microsoft Azure Artifact Signing 審査完了次第 GitHub Release へ追加添付します（ソースからのローカルビルドは今すぐ利用可能です）。
 
-公開後は [GitHub Releases](https://github.com/elsoul/soh/releases) から **`Soh-0.4.0-x64-setup.exe`** を実行し、完了画面の **「今すぐ Soh を既定の日本語入力に切り替える（推奨）」** にチェックを入れたまま「完了」を押すだけで、直後から Soh で日本語入力を開始できます（`Win + Space` でいつでも切り替え可能）。
+公開後は [GitHub Releases](https://github.com/elsoul/soh/releases) から **`Soh-0.5.0-x64-setup.exe`** を実行し、完了画面の **「今すぐ Soh を既定の日本語入力に切り替える（推奨）」** にチェックを入れたまま「完了」を押すだけで、直後から Soh で日本語入力を開始できます（`Win + Space` でいつでも切り替え可能）。
 
 **Windows x64 でのソースビルド＆パッケージング（MSVC Build Tools + Rust + Inno Setup 6）：**
 
 ```powershell
 bash -lc "./scripts/fetch-dictionary.sh && ./scripts/build-dictionary.sh && ./scripts/build-lm.sh --fetch"
 pwsh -File windows/scripts/build.ps1
-pwsh -File windows/scripts/package-installer.ps1 -Version 0.4.0
+pwsh -File windows/scripts/package-installer.ps1 -Version 0.5.0
 ```
 
 詳細は [windows/README.md](windows/README.md) と [docs/architecture/windows-tsf.md](docs/architecture/windows-tsf.md) を参照してください。
@@ -121,6 +121,12 @@ pwsh -File windows/scripts/package-installer.ps1 -Version 0.4.0
 ## ベンチマーク（再現可能）
 
 以下はすべて**個人学習ゼロ基準**での実測値です。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks/soh-progression-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/benchmarks/soh-progression-light.png">
+  <img alt="Soh v0.1.0 から v0.5.0 までの段階的精度・MinCER 推移プロット（102.4 MB 以下 / 80 ms CPU 予算内）" src="assets/benchmarks/soh-progression-light.png" width="100%">
+</picture>
 
 ### 外部公開ベンチマーク：[`AJIMEE-Bench`](https://github.com/azooKey/AJIMEE-Bench)（`JWTD_v2/v1`、200 件）
 
@@ -139,12 +145,14 @@ pwsh -File windows/scripts/package-installer.ps1 -Version 0.4.0
 | Soh `v0.2.1` / `v0.2.2`（`Soh-LM v2` ＋ ゼロ遅延デコーダ, `+B3`） | 71.0% (142/200) | **79.0%** | 63.0% | `0.0423` (`0.0327`) | `22.3 ms`* |
 | Soh `v0.2.1` / `v0.2.2`（`Soh-LM v2` ＋ ゼロ遅延デコーダ・フル） | **77.5% (155/200)** | **79.0%** | **76.0%** | `0.0297` (`0.0271`) | `25.0 ms`* |
 | Soh `v0.3.0`–`v0.3.7`（`Soh-LM v2` ＋ 無句点文末識別・フル） | 77.5% (155/200) | 79.0% | 76.0% | `0.0293` (`0.0268`) | `25.0 ms`* |
-| **Soh `v0.4.0`（`Soh-LM v2` ＋ 多様競合集合デコーダ, `+B3`）** | **76.0% (152/200)** | **85.0%** | 67.0% | `0.0362` (`0.0273`) | `26.87 / 56.71 ms` |
-| **Soh `v0.4.0`（`Soh-LM v2` ＋ 多様競合集合デコーダ・フル）** | **80.5% (161/200)** | **85.0%** | **76.0%** | **`0.0265` (`0.0231`)** | **`28.78 / 59.13 ms`** |
+| Soh `v0.4.0`（`Soh-LM v2` ＋ 多様競合集合デコーダ, `+B3`） | 76.0% (152/200) | 85.0% | 67.0% | `0.0362` (`0.0273`) | `26.87 / 56.71 ms` |
+| Soh `v0.4.0`（`Soh-LM v2` ＋ 多様競合集合デコーダ・フル） | 80.5% (161/200) | 85.0% | 76.0% | `0.0265` (`0.0231`) | `28.78 / 59.13 ms` |
+| **Soh `v0.5.0`（`Soh-LM v2` ＋ ゲージ不変 CRF ＆ 2 段階連動ビーム, `+B3`）** | **77.0% (154/200)** | **86.0%** | 68.0% | `0.0334` (`0.0261`) | `43.72 / 67.55 ms` |
+| **Soh `v0.5.0`（`Soh-LM v2` ＋ ゲージ不変 CRF ＆ 2 段階連動ビーム・フル）** | **83.5% (167/200)** | **86.0%** | **81.0%** | **`0.0177` (`0.0193`)** | **`42.41 / 65.85 ms`** |
 
-> **同一 `AJIMEE-Bench`（`JWTD_v2/v1`、200 件）における外部一次文献の公開参考値（Micro CER = `sum(EditDistance) / sum(Length)` 対 Soh `v0.4.0` `2.31%` [`0.0231`]）:** 三輪・高橋（[言語処理学会年次大会 NLP2025 `P1-19`](https://www.anlp.jp/proceedings/annual_meeting/2025/pdf_dir/P1-19.pdf)・[さくらのナレッジ 2025](https://knowledge.sakura.ad.jp/42901/)）の報告値は `gpt-4o-mini`（`19.0%` Acc@1, Micro CER `21.8%`）、`Google 日本語入力`（CGI API 句読点分割・左文脈非対応: `54.0%`, `6.7%`）、`gpt-4o-2024-08-06` 1-shot クラウド LLM（`56.0%`, `7.7%`）、`Zenzai xsmall` 19.9 MB GPU CC BY-SA 4.0（`66.5%`, `4.6%`）、`Zenzai small` 72.3 MB GPU CC BY-SA 4.0 の推論回数制約 `L=1/2/3`（`69.5%` / `75.5%` / `77.0%`, Micro CER `3.9%` / `3.8%` / `3.3%`, M2 Pro GPU 平均 `4.2–5.8 ms/文字`）および反復無制限 `L=∞`（`80.0%`, `2.6%`, `6.0 ms/文字`, 日本語 Wikipedia 直接学習込み）、`gpt-4.5-preview` クラウド LLM（`80.5%`, `2.8%`）、237 MB GPU `Zenzai medium`（`86.5%`, `1.7%`）。また Elvez（[IXV-LM 2026](https://github.com/elvezjp/ixv-lm), 91.6M CC BY-SA 4.0）の自己報告値は `73.0%`（辞書のみ `64.5%`）。再学習ゼロ・同一の 100% Apache-2.0 `Soh-LM v2`（102.4 MB CPU 単一パス・通信 0 B）のまま、`Soh v0.4.0` は **Acc@1 `80.5%`（161/200）**・**Micro CER `2.31%`（MinCER `0.0265`、Mozc OSS 比 −60.9%）** に到達し、`gpt-4.5-preview` と完全一致率で並びつつ文字誤り率（`2.31%` vs `2.8%`）で上回り、`Anthy-Unicode`・`AzooKeyKanaKanjiConverter` 辞書単体・`Mozc OSS` を有意（`p < 1e-12`）に凌駕します。
+> **同一 `AJIMEE-Bench`（`JWTD_v2/v1`、200 件）における外部一次文献の公開参考値（Micro CER = `sum(EditDistance) / sum(Length)` 対 Soh `v0.5.0` `1.93%` [`0.0193`]）:** 三輪・高橋（[言語処理学会年次大会 NLP2025 `P1-19`](https://www.anlp.jp/proceedings/annual_meeting/2025/pdf_dir/P1-19.pdf)・[さくらのナレッジ 2025](https://knowledge.sakura.ad.jp/42901/)）の報告値は `gpt-4o-mini`（`19.0%` Acc@1, Micro CER `21.8%`）、`Google 日本語入力`（CGI API 句読点分割・左文脈非対応: `54.0%`, `6.7%`）、`gpt-4o-2024-08-06` 1-shot クラウド LLM（`56.0%`, `7.7%`）、`Zenzai xsmall` 19.9 MB GPU CC BY-SA 4.0（`66.5%`, `4.6%`）、`Zenzai small` 72.3 MB GPU CC BY-SA 4.0 の推論回数制約 `L=1/2/3`（`69.5%` / `75.5%` / `77.0%`, Micro CER `3.9%` / `3.8%` / `3.3%`, M2 Pro GPU 平均 `4.2–5.8 ms/文字`）および反復無制限 `L=∞`（`80.0%`, `2.6%`, `6.0 ms/文字`, 日本語 Wikipedia 直接学習込み）、`gpt-4.5-preview` クラウド LLM（`80.5%`, `2.8%`）、237 MB GPU `Zenzai medium`（`86.5%`, `1.7%`）。また Elvez（[IXV-LM 2026](https://github.com/elvezjp/ixv-lm), 91.6M CC BY-SA 4.0）の自己報告値は `73.0%`（辞書のみ `64.5%`）。再学習ゼロ・同一の 100% Apache-2.0 `Soh-LM v2`（102.4 MB CPU・通信 0 B・`80 ms` 予算内）のまま、`Soh v0.5.0` は **Acc@1 `83.5%`（167/200、無文脈 `86.0%`・左文脈 `81.0%`）**・**Micro CER `1.93%`（MinCER `0.0177`、Mozc OSS 比 −73.9%）** に到達し、反復無制限 GPU `Zenzai small L=∞`（`80.0%`, `2.6%`）およびクラウド `gpt-4.5-preview`（`80.5%`, `2.8%`）の双方を完全一致率・文字誤り率ともに上回り、`Anthy-Unicode`・`AzooKeyKanaKanjiConverter` 辞書単体・`Mozc OSS` を有意（`p < 1e-15`）に凌駕します。
 
-*Apple M2 Max（`VECLIB_MAXIMUM_THREADS=1`、公式 `AJIMEE-Bench` `Acc@1` / `MinCER`）で計測（**`v0.4.0`** は `soh-lm` の単一タイル `2048×512` Q8\_0 射影・ベクトル化 `swiglu_inplace_fast`・ゼロ `HashMap` フラットプレフィックス木高速化により M2 Max `measured` 610 件の `conv_p50` を `19.94 ms` → **`18.29 ms`** へ短縮［`601/610 = 98.5%` 維持］しつつ、`soh-core` の多様な局所形態素・文節競合集合デコーダ（`K ≤ 13`）・非重複スパン再結合・単一スパン静的レア度テーパにより `AJIMEE-Bench` を `77.5%` → **`80.5%（161/200、無文脈 85.0%、MinCER `0.0265`、Micro `0.0231`）`**、ブラインド口語分割 `colloquial-segmentation` を **`100.0%（50/50、Micro CER `0.0000`）`** へ引き上げ、さらに **3 OS かんたん初期設定ウィザード**［macOS `Soh Setup.app`・Ubuntu `soh-setup` GUI/CLI・Windows `ActivateSohImeW` 完了時自動切り替え］と AI エージェント用一発導入プロンプトを搭載しました；\*`v0.2.1`〜`v0.3.7` は厳格 `K=8` プレフィックス木 — Linux Ryzen 9 5950X では `v0.3.2` のゼロ依存 4 スレッド AVX2+FMA プールにより `bench_k8` が `44.66 ms` から **アイドル時 `13.65 ms` p50 / `20.28 ms` p95 / `21.03 ms` p99**、16 スレッド CPU 飽和時でも **`23.46 ms` p50 / `35.14 ms` max（タイムアウト `0/100`）** に短縮）。**`v0.3.7`** は 3 OS すべてのインストーラ UX を刷新し、macOS（144 DPI Retina ライト／ダーク専用 `.pkg` サイドバーバッジ、ダークモード白抜き崩れ・画像リンク切れゼロの `ja.lproj`/`en.lproj` ネイティブ多言語画面、および決定的 `.DS_Store` 配置付きの Retina ブランド背景 `.dmg`）、Windows（2x HiDPI Inno Setup ウィザードバナー・ライセンス画面・日英クイックスタート案内）、Ubuntu Linux（`appstreamcli` 検証済み多言語 AppStream MetaInfo XML `/usr/share/metainfo/nl.elsoul.soh.ibus.metainfo.xml` 同梱および `DEBIAN/control` 導入手順明記）に対応しました。**`v0.3.6`** は `soh-core` ランキングエンジン（`engine/{mod,lm_rerank,veto,stray}`）および `soh-lm` GEMM カーネル（`gemm/{mod,avx2}`）のモジュール分割、Linux/Windows 静的ゼロ通信シンボル／DLL 監査の強化、Linux IBus `.deb` 導入時の `/usr/share/soh` 最優先解決および壊れた／旧版 `.sohdict`・`.sohlm` を自動スキップする多段フォールバック（ホストハーネス `273/273`）、`向こう` vs `無効` の対人・連絡・移動共起拡充（`向こうにお願いすることある？`・`向こうに連絡する`・`向こうと調整する` 等、`21,456` ペア・警告 `0`）、ならびに英語文末ピリオド／Unicode 改行節抽出・節内語彙反復ストリップ・Stage 7 仮想句点＋異読み事前確率・`Shift+←/→` 文節伸縮（前後文節共起維持・変換中プレフィックス LM 左文脈伝播・切り離しかな数字抑制による助詞 `に→2` 化け防止）・孤立子音回復時の個人学習 OOV 注入＆5.5 nat LM 拒否権の境界不変条件統一を行いました。**`v0.3.5`** は個人学習ユニグラムに対する LM 健全性 veto を強化（`LM_UNIGRAM_OVERRIDE_VETO_NATS = 5.5` nats）し、単体で学習された無文脈ユニグラム（`よんで→呼んで`, `おく→置く`, `いきたい→生きたい`, `こうせき→鉱石`）が複数文節や未完結左文脈の自然な後続（`論文も読んでもらっておく？`・`進めていきたいです。`・`やっておく`・`大きな功績を残す`）を上書きする事故を防止しました。あわせて直前完結文による induction-head 反復を抑える現在節ストリップ再検証（`-2.0` nat 疑義ガード、`進めて生きたいです。進めて` + `いきたいです。`）を導入しつつ、単体無文脈の個人学習・明示的 `M4` ペア・OOV/揮発語・正当な同音語（`名前を呼んで`・`机に置く`・`自由に生きたい`）は完全保護しています。さらに `読む` 向けの現代開発ドキュメント共起（`コード`・`仕様書`・`設計書`・`ドキュメント`・`ログ`・`プロンプト`）を追加し、独立ブラインド `adversarial-context` **93.3%（28/30, 誤文脈非汚染 100% [30/30], Micro CER `0.0068`）** をはじめ、`work-context` **95.0%（38/40）**・`colloquial` **98.0%（49/50）**・`session-adaptation` **20/20**・`personal-learning` **20/20**・`AJIMEE-Bench` **77.5%（155/200, MinCER `0.0293`）** を完全維持しています。`v0.3.4` の現代開発・AI 補助語彙（`data/dictionary/supplement.tsv`、+107 語・計 159 語）＆ `起動`/`軌道` 共起調整、`v0.3.3` の 3 OS ホストセキュア入力・フォーカス遷移刷新、M4 個人学習安全化・有界 B2/LM 予算、`v0.3.2` の受動的 B2 単一語分断ガード・並列 AVX2+FMA、`v0.3.1` の辞書外語・複合語個人学習、`v0.3.0` の Windows TSF・無句点文末識別（`AJIMEE-Bench` **77.5% [155/200], MinCER `0.0293` [`Micro 0.0268`], 対 Mozc −56.8%**）、`v0.2.2` の誤混入ローマ字子音回復（`eval_stray_typo`: 誤打鍵救済 **38/40 [95.0%]**、意図的 1 文字英字保護 **42/42 [100.0%, 誤削除 0]**）を包含します。軽量 **39.2 MB `Soh-LM v1`（`--v1`）** も `11.45 ms` p50（73.0%, MinCER `0.0339`, 対 Mozc −50.0%）で引き続き利用可能です。なお `rinna`・`llm-jp-3-150m` いずれの初期重みも事前学習に日本語 Wikipedia を含むため、非 Wikipedia ブラインド評価と併記しています。*
+*Apple M2 Max（`VECLIB_MAXIMUM_THREADS=1`、公式 `AJIMEE-Bench` `Acc@1` / `MinCER`）で計測（**`v0.5.0`** はゲージ不変境界折込 CRF 名詞異字同音事前分布（`POS 12`）、品詞結合 2 語プローブ・2 文節アンカー反転時の Pass-2 座標上昇・厳密スパン接合を備えた 2 段階 `K ≤ 16 → 9` 競合集合ビームデコーダ、非減衰 `PairRanker` 共起マージン（830 グループ / 21,800 ペア＋補助語彙 191 語＋最大 16 文字外来語未知カタカナ）、助詞安全な無句点仮想句点（`状況下`・`スポーツ化` 保護）、母音＋子音逆順タイポ自動救済（`あk → か`、`eval_stray_typo`: 救済 **58/60 [96.7%、逆順 20/20]**・保護 **52/52 [100.0%、誤変換 0]**）、およびゼロ通信バイナリを保った暗号検証付きアップデートチャネル（`scripts/upgrade-soh.sh`・Homebrew Cask・署名付き APT 生成・WinGet マニフェスト生成）を導入し、`AJIMEE-Bench` を `80.5%` → **`83.5%（167/200、無文脈 86.0%、左文脈 81.0%、MinCER `0.0177`、Micro `0.0193`）`**、未知一般文 `measured` を **`98.7%（602/610、`conv_p50` `15.37 ms`、タイムアウト 0）`**、ブラインド `adversarial-context` を **`96.7%（29/30、誤文脈非汚染 100% [30/30]、Micro CER `0.0034`）`** へ引き上げつつ、`colloquial-segmentation` **`100.0%（50/50）`**・`work-context` **`95.0%（38/40）`**・`session-adaptation` **`20/20`**・`personal-learning` **`20/20`** を完全維持しています。**`v0.4.0`** は `soh-lm` の単一タイル `2048×512` Q8\_0 射影・ベクトル化 `swiglu_inplace_fast`・ゼロ `HashMap` フラットプレフィックス木高速化により M2 Max `measured` 610 件の `conv_p50` を `19.94 ms` → **`18.29 ms`** へ短縮［`601/610 = 98.5%` 維持］しつつ、`soh-core` の多様な局所形態素・文節競合集合デコーダ（`K ≤ 13`）・非重複スパン再結合・単一スパン静的レア度テーパにより `AJIMEE-Bench` を `77.5%` → **`80.5%（161/200、無文脈 85.0%、MinCER `0.0265`、Micro `0.0231`）`**、ブラインド口語分割 `colloquial-segmentation` を **`100.0%（50/50、Micro CER `0.0000`）`** へ引き上げ、さらに **3 OS かんたん初期設定ウィザード**［macOS `Soh Setup.app`・Ubuntu `soh-setup` GUI/CLI・Windows `ActivateSohImeW` 完了時自動切り替え］と AI エージェント用一発導入プロンプトを搭載しました；\*`v0.2.1`〜`v0.3.7` は厳格 `K=8` プレフィックス木 — Linux Ryzen 9 5950X では `v0.3.2` のゼロ依存 4 スレッド AVX2+FMA プールにより `bench_k8` が `44.66 ms` から **アイドル時 `13.65 ms` p50 / `20.28 ms` p95 / `21.03 ms` p99**、16 スレッド CPU 飽和時でも **`23.46 ms` p50 / `35.14 ms` max（タイムアウト `0/100`）** に短縮）。**`v0.3.7`** は 3 OS すべてのインストーラ UX を刷新し、macOS（144 DPI Retina ライト／ダーク専用 `.pkg` サイドバーバッジ、ダークモード白抜き崩れ・画像リンク切れゼロの `ja.lproj`/`en.lproj` ネイティブ多言語画面、および決定的 `.DS_Store` 配置付きの Retina ブランド背景 `.dmg`）、Windows（2x HiDPI Inno Setup ウィザードバナー・ライセンス画面・日英クイックスタート案内）、Ubuntu Linux（`appstreamcli` 検証済み多言語 AppStream MetaInfo XML `/usr/share/metainfo/nl.elsoul.soh.ibus.metainfo.xml` 同梱および `DEBIAN/control` 導入手順明記）に対応しました。**`v0.3.6`** は `soh-core` ランキングエンジン（`engine/{mod,lm_rerank,veto,stray}`）および `soh-lm` GEMM カーネル（`gemm/{mod,avx2}`）のモジュール分割、Linux/Windows 静的ゼロ通信シンボル／DLL 監査の強化、Linux IBus `.deb` 導入時の `/usr/share/soh` 最優先解決および壊れた／旧版 `.sohdict`・`.sohlm` を自動スキップする多段フォールバック（ホストハーネス `273/273`）、`向こう` vs `無効` の対人・連絡・移動共起拡充（`向こうにお願いすることある？`・`向こうに連絡する`・`向こうと調整する` 等、`21,456` ペア・警告 `0`）、ならびに英語文末ピリオド／Unicode 改行節抽出・節内語彙反復ストリップ・Stage 7 仮想句点＋異読み事前確率・`Shift+←/→` 文節伸縮（前後文節共起維持・変換中プレフィックス LM 左文脈伝播・切り離しかな数字抑制による助詞 `に→2` 化け防止）・孤立子音回復時の個人学習 OOV 注入＆5.5 nat LM 拒否権の境界不変条件統一を行いました。**`v0.3.5`** は個人学習ユニグラムに対する LM 健全性 veto を強化（`LM_UNIGRAM_OVERRIDE_VETO_NATS = 5.5` nats）し、単体で学習された無文脈ユニグラム（`よんで→呼んで`, `おく→置く`, `いきたい→生きたい`, `こうせき→鉱石`）が複数文節や未完結左文脈の自然な後続（`論文も読んでもらっておく？`・`進めていきたいです。`・`やっておく`・`大きな功績を残す`）を上書きする事故を防止しました。あわせて直前完結文による induction-head 反復を抑える現在節ストリップ再検証（`-2.0` nat 疑義ガード、`進めて生きたいです。進めて` + `いきたいです。`）を導入しつつ、単体無文脈の個人学習・明示的 `M4` ペア・OOV/揮発語・正当な同音語（`名前を呼んで`・`机に置く`・`自由に生きたい`）は完全保護しています。さらに `読む` 向けの現代開発ドキュメント共起（`コード`・`仕様書`・`設計書`・`ドキュメント`・`ログ`・`プロンプト`）を追加し、独立ブラインド `adversarial-context` **93.3%（28/30, 誤文脈非汚染 100% [30/30], Micro CER `0.0068`）** をはじめ、`work-context` **95.0%（38/40）**・`colloquial` **98.0%（49/50）**・`session-adaptation` **20/20**・`personal-learning` **20/20**・`AJIMEE-Bench` **77.5%（155/200, MinCER `0.0293`）** を完全維持しています。`v0.3.4` の現代開発・AI 補助語彙（`data/dictionary/supplement.tsv`、+107 語・計 159 語）＆ `起動`/`軌道` 共起調整、`v0.3.3` の 3 OS ホストセキュア入力・フォーカス遷移刷新、M4 個人学習安全化・有界 B2/LM 予算、`v0.3.2` の受動的 B2 単一語分断ガード・並列 AVX2+FMA、`v0.3.1` の辞書外語・複合語個人学習、`v0.3.0` の Windows TSF・無句点文末識別（`AJIMEE-Bench` **77.5% [155/200], MinCER `0.0293` [`Micro 0.0268`], 対 Mozc −56.8%**）、`v0.2.2` の誤混入ローマ字子音回復（`eval_stray_typo`: 誤打鍵救済 **38/40 [95.0%]**、意図的 1 文字英字保護 **42/42 [100.0%, 誤削除 0]**）を包含します。軽量 **39.2 MB `Soh-LM v1`（`--v1`）** も `11.45 ms` p50（73.0%, MinCER `0.0339`, 対 Mozc −50.0%）で引き続き利用可能です。なお `rinna`・`llm-jp-3-150m` いずれの初期重みも事前学習に日本語 Wikipedia を含むため、非 Wikipedia ブラインド評価と併記しています。*
 
 ### 実機エンドツーエンド評価（786 件、Apple M2 Max、`v0.1.0-rinna` 基準）
 
@@ -156,7 +164,7 @@ pwsh -File windows/scripts/package-installer.ps1 -Version 0.4.0
 
 ## ロードマップ
 
-Soh はユーザー価値の高い順に、macOS `.pkg`・Ubuntu `.deb`・**`Soh-LM v1`**（39.2 MB）を含むローカル IME（`v0.1.0`）、100% Apache-2.0 の 102.4 MB Llama モデル **`Soh-LM v2`** と Apple 公証 `.dmg`/`.pkg`・ゼロ依存 AVX2 Ubuntu `.deb`（`v0.2.0`）、ゼロ遅延デコーダ＆誤混入ローマ字子音回復（`v0.2.1`〜`v0.2.2`）、**Windows 10/11（x64）ネイティブ TSF IME・無句点文末識別（`v0.3.0`〜`v0.3.7`）**、そして **多様競合集合デコーダ（`AJIMEE-Bench` `80.5%`）＆ 3 OS かんたん初期設定ウィザード（`v0.4.0`）** を経て、**`Soh-LM v3` 読み条件付き・ラティス対照蒸留（`v0.5.0`）**、ローカル音声入力の N-best 再順位付け＆組み込み SDK、iOS キーボードへと段階的に拡張します。
+Soh はユーザー価値の高い順に、macOS `.pkg`・Ubuntu `.deb`・**`Soh-LM v1`**（39.2 MB）を含むローカル IME（`v0.1.0`）、100% Apache-2.0 の 102.4 MB Llama モデル **`Soh-LM v2`** と Apple 公証 `.dmg`/`.pkg`・ゼロ依存 AVX2 Ubuntu `.deb`（`v0.2.0`）、ゼロ遅延デコーダ＆誤混入ローマ字子音回復（`v0.2.1`〜`v0.2.2`）、**Windows 10/11（x64）ネイティブ TSF IME・無句点文末識別（`v0.3.0`〜`v0.3.7`）**、**多様競合集合デコーダ（`AJIMEE-Bench` `80.5%`）＆ 3 OS かんたん初期設定ウィザード（`v0.4.0`）**、そして **ゲージ不変 CRF 名詞事前分布＋2 段階連動ビーム（`AJIMEE-Bench` `83.5%`・`measured` `98.7%`）・逆順タイポ自動救済・ゼロ通信アップデート基盤（`v0.5.0`）** を経て、**`Soh-LM v3` 自然文書ラティス対照蒸留＆固有表現語彙拡充（`v0.6.0`）**、ローカル音声入力の N-best 再順位付け＆組み込み SDK、iOS キーボードへと段階的に拡張します。
 
 詳細は **[ROADMAP.md](ROADMAP.md)** を参照してください。
 

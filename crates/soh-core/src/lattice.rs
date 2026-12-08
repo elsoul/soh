@@ -279,6 +279,25 @@ impl<'a> Lattice<'a> {
                             }
                         }
                     }
+                    if direction == IndexKind::Reading && run > unknown_kana_limit {
+                        for len in (unknown_kana_limit + 1)..=run.min(MAX_UNKNOWN_KANA_CHARS) {
+                            let slice = lattice
+                                .offsets
+                                .get(start)
+                                .zip(lattice.offsets.get(start + len))
+                                .and_then(|(&from, &to)| text.get(from..to))
+                                .unwrap_or("");
+                            if is_loanword_like_kana(slice) {
+                                let mut kata =
+                                    made_up(len, specials.unknown_kana, NodeKind::UnknownKatakana);
+                                let per_char = specials
+                                    .unknown_kana_per_char
+                                    .saturating_mul(i32::try_from(len).unwrap_or(i32::MAX));
+                                kata.cost = kata.cost.saturating_add(per_char).saturating_sub(100);
+                                lattice.push(kata);
+                            }
+                        }
+                    }
                 }
                 Some(CharClass::Digit) => {
                     lattice.push(made_up(run, specials.number, NodeKind::Number));

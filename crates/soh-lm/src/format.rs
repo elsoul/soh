@@ -25,6 +25,7 @@
 //!            bit4 = wpe_f16 (0 = F32, 1 = IEEE-754 F16)
 //!            bit5 = byte_fallback (v2: Unigram 256-byte fallback pieces)
 //!            bit6 = untied_lm_head (v2: separate lm_head matrix after final norm)
+//!            bit7 = reading_conditioned (v2: dual-mode `<CLS>` reading `<SEP>` prefix trunk)
 //!  56   4  bos_id
 //!  60   4  unk_id
 //!  --- v2 extension (bytes 64..80) ---
@@ -77,12 +78,16 @@ pub const FLAG_ESCAPE_WHITESPACES: u16 = 1 << 3;
 pub const FLAG_WPE_F16: u16 = 1 << 4;
 pub const FLAG_BYTE_FALLBACK: u16 = 1 << 5;
 pub const FLAG_UNTIED_LM_HEAD: u16 = 1 << 6;
+pub const FLAG_READING_CONDITIONED: u16 = 1 << 7;
+pub const READING_PREFIX_START_ID: u32 = 5;
+pub const READING_PREFIX_END_ID: u32 = 6;
 pub const KNOWN_FLAGS_V1: u16 = FLAG_DO_LOWER_CASE
     | FLAG_ADD_DUMMY_PREFIX
     | FLAG_REMOVE_EXTRA_WHITESPACES
     | FLAG_ESCAPE_WHITESPACES
     | FLAG_WPE_F16;
-pub const KNOWN_FLAGS: u16 = KNOWN_FLAGS_V1 | FLAG_BYTE_FALLBACK | FLAG_UNTIED_LM_HEAD;
+pub const KNOWN_FLAGS: u16 =
+    KNOWN_FLAGS_V1 | FLAG_BYTE_FALLBACK | FLAG_UNTIED_LM_HEAD | FLAG_READING_CONDITIONED;
 
 pub const MAX_VOCAB_SIZE: u32 = 262_144;
 pub const MAX_POSITIONS: u32 = 4_096;
@@ -214,6 +219,10 @@ impl Header {
         self.flags & FLAG_UNTIED_LM_HEAD != 0
     }
 
+    pub const fn reading_conditioned(&self) -> bool {
+        self.flags & FLAG_READING_CONDITIONED != 0
+    }
+
     pub const fn header_size(&self) -> usize {
         if self.version >= FORMAT_VERSION_V2 {
             HEADER_SIZE_V2
@@ -255,6 +264,7 @@ pub struct LmInfo {
     pub wpe_f16: bool,
     pub byte_fallback: bool,
     pub untied_lm_head: bool,
+    pub reading_conditioned: bool,
 }
 
 /// Zero-copy descriptor of a row-wise Q8_0 matrix `[rows, cols]` whose `i8`
@@ -716,6 +726,16 @@ pub(crate) fn parse_file(bytes: &[u8]) -> Result<ParsedFile<'_>, LmError> {
     let (tok_start, tok_end) = sections[1];
     let tok_bytes = &bytes[tok_start..tok_end];
     let (pieces, charsmap) = parse_tokenizer_section(tok_bytes, header.vocab_size)?;
+    if header.reading_conditioned() {
+        let s_idx = READING_PREFIX_START_ID as usize;
+        let e_idx = READING_PREFIX_END_ID as usize;
+        if pieces.len() <= e_idx
+            || pieces[s_idx].piece_type != PIECE_TYPE_CONTROL
+            || pieces[e_idx].piece_type != PIECE_TYPE_CONTROL
+        {
+            return Err(LmError::BadTokenizer);
+        }
+    }
 
     // Section 2: weights.
     let (w_start, w_end) = sections[2];

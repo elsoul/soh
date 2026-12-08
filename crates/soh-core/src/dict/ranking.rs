@@ -41,7 +41,7 @@
 //!                     target_id u32, cue_id u32, w_before u8 (0..=3),
 //!                     w_after u8 (0..=3), pad u16 (0)
 //!   5. string_pool    deduplicated UTF-8 bytes (padded to 4-byte boundary in v2)
-//!   6. pos_classes    (v2 only) pos_class_count x 1 byte (each in 0..=11)
+//!   6. pos_classes    (v2 only) pos_class_count x 1 byte (each in 0..=12)
 //! ```
 //!
 //! Opening a dictionary parses only the mini-header and computes the slice
@@ -73,8 +73,9 @@ pub const DEFAULT_W_BOS_FUNC: i32 = 800;
 pub const DEFAULT_W_DANGLING_GARU: i32 = 1_200;
 pub const DEFAULT_W_MID_SHUJOSHI: i32 = 800;
 
-/// Compact per-POS-id structural classes (`0..=11`) for morphosyntactic
-/// penalties (System A). Any POS id outside the table maps to [`POS_OTHER`].
+/// Compact per-POS-id structural classes (`0..=12`) for morphosyntactic
+/// penalties (System A) and gauge-invariant cross-POS nominal heteronym priors.
+/// Any POS id outside the table maps to [`POS_OTHER`].
 pub const POS_OTHER: u8 = 0;
 pub const POS_VERB: u8 = 1;
 pub const POS_VERB_HOJO: u8 = 2;
@@ -87,7 +88,10 @@ pub const POS_PART_CONJ: u8 = 8;
 pub const POS_PART_CASE_TOPIC: u8 = 9;
 pub const POS_PART_FINAL: u8 = 10;
 pub const POS_SYMBOL: u8 = 11;
-pub const MAX_POS_CLASS: u8 = POS_SYMBOL;
+/// Standalone common nominals (`名詞,{一般,サ変接続,形容動詞語幹,副詞可能,ナイ形容詞語幹,代名詞,非自立}`),
+/// excluding bound affixes (`接尾`/`接頭詞`), proper nouns (`固有名詞`), and numerals (`数`).
+pub const POS_NOMINAL: u8 = 12;
+pub const MAX_POS_CLASS: u8 = POS_NOMINAL;
 
 const KNOWN_FLAGS_MASK_V1: u32 = 0x0000_FFFF | FLAG_DECOMPOSE | FLAG_GUARD_TE_AUX;
 const KNOWN_FLAGS_MASK_V2: u32 = KNOWN_FLAGS_MASK_V1 | FLAG_MORPHOSYNTAX;
@@ -464,7 +468,7 @@ impl<'a> RankingView<'a> {
             .unwrap_or(&[])
     }
 
-    /// O(1) lookup of the morphosyntactic class (`0..=11`) for a dictionary
+    /// O(1) lookup of the morphosyntactic class (`0..=12`) for a dictionary
     /// POS id. Out-of-range ids (or v1 ranking tables) map to [`POS_OTHER`].
     #[inline]
     pub fn pos_class(&self, id: u16) -> u8 {
@@ -1199,6 +1203,7 @@ mod tests {
             POS_PART_CASE_TOPIC,
             POS_PART_FINAL,
             POS_SYMBOL,
+            POS_NOMINAL,
         ];
         let parts = RankingParts {
             config: RankingConfig::default(),
