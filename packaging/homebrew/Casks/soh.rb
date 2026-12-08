@@ -1,6 +1,6 @@
 cask "soh" do
-  version "0.4.0"
-  sha256 "c73174a9863dd8408dcf167f3374a7fbccdd6d907fc840491d958538f8df0b14"
+  version "0.5.0"
+  sha256 "067bc2ddde1e92381c4838094da8d8e0387ecc5b5ee6e14ecb3970bbcf70f85c"
 
   url "https://github.com/elsoul/soh/releases/download/v#{version}/Soh-#{version}-arm64.pkg",
       verified: "github.com/elsoul/soh/"
