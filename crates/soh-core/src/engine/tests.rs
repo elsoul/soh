@@ -2961,7 +2961,11 @@ symbol\t3\t3\t900
     }
     let mid_r = comp.reading();
     let mid_plan = engine.plan_with_lm(&mid_r, 0..mid_r.len(), Some(lm.as_ref()));
-    let mid_shown: String = mid_plan.segments.iter().map(|seg| seg.shown.as_str()).collect();
+    let mid_shown: String = mid_plan
+        .segments
+        .iter()
+        .map(|seg| seg.shown.as_str())
+        .collect();
     assert_eq!(mid_shown, "変更してました");
 
     // 4. Post-noun vowel-ending variable slots (`資料kを見る`, `問題jを解く`) are strictly protected.
@@ -2976,7 +2980,10 @@ symbol\t3\t3\t900
         let r = c.reading();
         let p = engine.plan_with_lm(&r, 0..r.len(), Some(lm.as_ref()));
         let text: String = p.segments.iter().map(|seg| seg.shown.as_str()).collect();
-        assert_eq!(text, expected, "protected post-noun slot `{typed}` must stay `{expected}`");
+        assert_eq!(
+            text, expected,
+            "protected post-noun slot `{typed}` must stay `{expected}`"
+        );
     }
 }
 
@@ -3055,7 +3062,10 @@ symbol\t1\t1\t900
 
     let r = Reading::untyped("きかんのきろくをこうしん");
     let segs = engine.convert_with_lm(&r, 0..r.len(), Some(&MultiClauseSpliceLm));
-    let text: String = segs.iter().map(|s| s.candidates[0].surface.as_str()).collect();
+    let text: String = segs
+        .iter()
+        .map(|s| s.candidates[0].surface.as_str())
+        .collect();
     assert_eq!(text, "機関の記録を行進");
 }
 
@@ -3385,7 +3395,10 @@ fn pair_ranker_cooccurrence_margin_is_not_eroded_by_static_rarity_taper() {
 
     let r = Reading::untyped("きしゃがくる");
     let segs = engine.convert_with_lm(&r, 0..r.len(), Some(&ReporterBiasedLm));
-    let shown: String = segs.iter().map(|s| s.candidates[0].surface.as_str()).collect();
+    let shown: String = segs
+        .iter()
+        .map(|s| s.candidates[0].surface.as_str())
+        .collect();
     assert_eq!(shown, "汽車が来る");
 }
 
@@ -3630,6 +3643,1315 @@ fn long_loanword_katakana_oov_emits_beyond_6_chars_without_absorbing_particle() 
     // 9-character OOV loanword (`> unknown_kana_max_chars = 6`) containing `ー` and `でぃ`:
     let r = Reading::untyped("しゅれーでぃんがーをつかう");
     let segs = engine.convert(&r, 0..r.len());
-    let shown: String = segs.iter().map(|s| s.candidates[0].surface.as_str()).collect();
+    let shown: String = segs
+        .iter()
+        .map(|s| s.candidates[0].surface.as_str())
+        .collect();
     assert_eq!(shown, "シュレーディンガーを使う");
+}
+
+#[test]
+fn intra_clause_cross_boundary_pair_ranker_forwards_same_clause_cues_and_blocks_cross_sentence() {
+    use crate::dict::compile::{build, PartEntry, Parts};
+    use crate::dict::ranking::{
+        PairPosition, RankingConfig, RankingPair, RankingParts, RankingPreference, POS_NOMINAL,
+        POS_OTHER, POS_PART_CASE_TOPIC, POS_PART_CONJ, POS_VERB,
+    };
+    use crate::dict::{Dictionary, Image, Specials, WordClass};
+
+    let n = 6usize;
+    let connection = vec![200i16; n * n];
+    let mut boundary = vec![true; n * n];
+    boundary[n + 2] = false;
+    boundary[n + 5] = false;
+    boundary[5 * n + 2] = false;
+    boundary[4 * n + 3] = false;
+    let specials = Specials {
+        bos_right: 0,
+        eos_left: 0,
+        unknown_kana: WordClass {
+            left: 1,
+            right: 1,
+            cost: 5_000,
+        },
+        unknown_kana_per_char: 2_000,
+        unknown_kana_max_chars: 6,
+        number: WordClass {
+            left: 1,
+            right: 1,
+            cost: 5_000,
+        },
+        literal: WordClass {
+            left: 1,
+            right: 1,
+            cost: 5_000,
+        },
+        symbol: WordClass {
+            left: 0,
+            right: 0,
+            cost: 1_000,
+        },
+        path_cost_margin: 7_000,
+    };
+    let entries = vec![
+        PartEntry {
+            reading: "ないしきょう".into(),
+            surface: "内視鏡".into(),
+            left: 1,
+            right: 1,
+            cost: 2_500,
+        },
+        PartEntry {
+            reading: "しょけん".into(),
+            surface: "所見".into(),
+            left: 1,
+            right: 1,
+            cost: 2_500,
+        },
+        PartEntry {
+            reading: "を".into(),
+            surface: "を".into(),
+            left: 2,
+            right: 2,
+            cost: 500,
+        },
+        PartEntry {
+            reading: "かく".into(),
+            surface: "書く".into(),
+            left: 4,
+            right: 4,
+            cost: 2_000,
+        },
+        PartEntry {
+            reading: "かく".into(),
+            surface: "欠く".into(),
+            left: 4,
+            right: 4,
+            cost: 3_100,
+        },
+        PartEntry {
+            reading: "よん".into(),
+            surface: "読ん".into(),
+            left: 4,
+            right: 4,
+            cost: 1_800,
+        },
+        PartEntry {
+            reading: "で".into(),
+            surface: "で".into(),
+            left: 3,
+            right: 3,
+            cost: 400,
+        },
+        PartEntry {
+            reading: "みる".into(),
+            surface: "みる".into(),
+            left: 4,
+            right: 4,
+            cost: 2_000,
+        },
+        PartEntry {
+            reading: "みる".into(),
+            surface: "見る".into(),
+            left: 4,
+            right: 4,
+            cost: 2_040,
+        },
+        PartEntry {
+            reading: "ぷれすりりーす".into(),
+            surface: "プレスリリース".into(),
+            left: 1,
+            right: 1,
+            cost: 2_400,
+        },
+        PartEntry {
+            reading: "ちょう".into(),
+            surface: "長".into(),
+            left: 5,
+            right: 5,
+            cost: 2_600,
+        },
+        PartEntry {
+            reading: "ちょう".into(),
+            surface: "調".into(),
+            left: 5,
+            right: 5,
+            cost: 3_500,
+        },
+        PartEntry {
+            reading: "の".into(),
+            surface: "の".into(),
+            left: 2,
+            right: 2,
+            cost: 400,
+        },
+    ];
+    let compiled = build(Parts {
+        label: "cross-boundary-pair-test".into(),
+        specials,
+        right_count: n,
+        left_count: n,
+        connection,
+        boundary,
+        entries,
+        ranking: Some(RankingParts {
+            config: RankingConfig::default(),
+            pairs: vec![
+                RankingPair {
+                    target_surface: "欠く".into(),
+                    target_reading: "かく".into(),
+                    cue_surface: "所見".into(),
+                    cue_reading: "しょけん".into(),
+                    position: PairPosition::Before,
+                    weight: 3,
+                },
+                RankingPair {
+                    target_surface: "調".into(),
+                    target_reading: "ちょう".into(),
+                    cue_surface: "プレスリリース".into(),
+                    cue_reading: "ぷれすりりーす".into(),
+                    position: PairPosition::Before,
+                    weight: 3,
+                },
+            ],
+            preferences: vec![RankingPreference {
+                surface: "見る".into(),
+                reading: "みる".into(),
+                weight: 2,
+            }],
+            pos_classes: vec![
+                POS_OTHER,
+                POS_NOMINAL,
+                POS_PART_CASE_TOPIC,
+                POS_PART_CONJ,
+                POS_VERB,
+                POS_OTHER,
+            ],
+        }),
+    })
+    .unwrap();
+    let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+    let engine = Engine::with_dictionary(dict);
+
+    let r = Reading::untyped("をかく");
+    // 1. Without context: `を書く` wins by 1,100 static cost.
+    let no_ctx: String = engine
+        .plan_with_context_and_lm(&r, 0..r.len(), None, None)
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(no_ctx, "を書く");
+
+    // 2. Unfinished same-clause left context (`内視鏡所見`): `所見 -> 欠く` (`+2,400`) crosses boundary!
+    let same_clause: String = engine
+        .plan_with_context_and_lm(&r, 0..r.len(), Some("臨床症状のみで内視鏡所見"), None)
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(same_clause, "を欠く");
+
+    // 3. Completed preceding sentence (`。`) or clause comma (`、`): 0 stale-topic leakage!
+    for stale_ctx in ["内視鏡所見。", "内視鏡所見、"] {
+        let isolated: String = engine
+            .plan_with_context_and_lm(&r, 0..r.len(), Some(stale_ctx), None)
+            .segments
+            .into_iter()
+            .map(|s| s.shown)
+            .collect();
+        assert_eq!(isolated, "を書く", "ctx={stale_ctx}");
+    }
+
+    // 4. Across-boundary TE_AUX_STEMS guard: standalone `"みる"` chooses `"見る"` (+100 pref),
+    //    whereas after committed `"読んで"` across boundary `"見る"`'s pref is suppressed -> `"みる"`.
+    let r_miru = Reading::untyped("みる");
+    let miru_isolated: String = engine
+        .plan_with_context_and_lm(&r_miru, 0..r_miru.len(), None, None)
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(miru_isolated, "見る");
+    let miru_after_te: String = engine
+        .plan_with_context_and_lm(&r_miru, 0..r_miru.len(), Some("読んで"), None)
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(miru_after_te, "みる");
+
+    // 5. Bridge 3 intra-bunsetsu bound-suffix forwarding (`プレスリリース` + `調の` vs `長の`):
+    //    without context `長の` wins by 900 cost; after committed `プレスリリース` (no boundary
+    //    between `POS_NOMINAL` and bound suffix `POS_OTHER`), `調の` wins, while sentence-ended
+    //    `プレスリリース。` blocks stale cross-sentence leakage.
+    let r_chou = Reading::untyped("ちょうの");
+    let chou_no_ctx: String = engine
+        .plan_with_context_and_lm(&r_chou, 0..r_chou.len(), None, None)
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(chou_no_ctx, "長の");
+    let chou_after_noun: String = engine
+        .plan_with_context_and_lm(&r_chou, 0..r_chou.len(), Some("プレスリリース"), None)
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(chou_after_noun, "調の");
+    let chou_stale: String = engine
+        .plan_with_context_and_lm(&r_chou, 0..r_chou.len(), Some("プレスリリース。"), None)
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(chou_stale, "長の");
+}
+
+#[test]
+fn proper_kana_entity_and_truncated_compound_particle_guards_block_false_lm_flips() {
+    use crate::candidate::SentenceReranker;
+    use crate::dict::compile::{build, PartEntry, Parts};
+    use crate::dict::ranking::{
+        RankingConfig, RankingParts, RankingPreference, POS_NOMINAL, POS_OTHER,
+        POS_PART_CASE_TOPIC, POS_PROPER_NOUN, POS_VERB,
+    };
+    use crate::dict::{Dictionary, Image, Specials, WordClass};
+
+    struct BiasedMockLm;
+    impl SentenceReranker for BiasedMockLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|s| {
+                        if s.contains("魚くん") || s.ends_with("に対") || *s == "席に着い"
+                        {
+                            -2.0
+                        } else {
+                            -14.0
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "biased-mock"
+        }
+    }
+
+    // POS 0: BOS/EOS, POS 1: proper noun, POS 2: nominal, POS 3: suffix (`POS_OTHER`),
+    // POS 4: case particle, POS 5: verb.
+    let n = 6usize;
+    let connection = vec![200i16; n * n];
+    let mut boundary = vec![true; n * n];
+    boundary[n + 4] = false;
+    boundary[2 * n + 3] = false;
+    boundary[3 * n + 4] = false;
+    boundary[2 * n + 4] = false;
+
+    let specials = Specials {
+        bos_right: 0,
+        eos_left: 0,
+        unknown_kana: WordClass {
+            left: 2,
+            right: 2,
+            cost: 5_000,
+        },
+        unknown_kana_per_char: 2_000,
+        unknown_kana_max_chars: 6,
+        number: WordClass {
+            left: 2,
+            right: 2,
+            cost: 5_000,
+        },
+        literal: WordClass {
+            left: 2,
+            right: 2,
+            cost: 5_000,
+        },
+        symbol: WordClass {
+            left: 0,
+            right: 0,
+            cost: 1_000,
+        },
+        path_cost_margin: 7_000,
+    };
+    let entries = vec![
+        PartEntry {
+            reading: "さかなくん".into(),
+            surface: "さかなクン".into(),
+            left: 1,
+            right: 1,
+            cost: 3_000,
+        },
+        PartEntry {
+            reading: "さかな".into(),
+            surface: "魚".into(),
+            left: 2,
+            right: 2,
+            cost: 2_200,
+        },
+        PartEntry {
+            reading: "くん".into(),
+            surface: "くん".into(),
+            left: 3,
+            right: 3,
+            cost: 2_200,
+        },
+        PartEntry {
+            reading: "が".into(),
+            surface: "が".into(),
+            left: 4,
+            right: 4,
+            cost: 500,
+        },
+        PartEntry {
+            reading: "ひはん".into(),
+            surface: "批判".into(),
+            left: 2,
+            right: 2,
+            cost: 2_000,
+        },
+        PartEntry {
+            reading: "せき".into(),
+            surface: "席".into(),
+            left: 2,
+            right: 2,
+            cost: 2_000,
+        },
+        PartEntry {
+            reading: "に".into(),
+            surface: "に".into(),
+            left: 4,
+            right: 4,
+            cost: 400,
+        },
+        PartEntry {
+            reading: "つい".into(),
+            surface: "つい".into(),
+            left: 5,
+            right: 5,
+            cost: 1_500,
+        },
+        PartEntry {
+            reading: "つい".into(),
+            surface: "対".into(),
+            left: 2,
+            right: 2,
+            cost: 3_200,
+        },
+        PartEntry {
+            reading: "つい".into(),
+            surface: "着い".into(),
+            left: 5,
+            right: 5,
+            cost: 2_600,
+        },
+    ];
+    let compiled = build(Parts {
+        label: "proper-and-trunc-part-guard".into(),
+        specials,
+        right_count: n,
+        left_count: n,
+        connection,
+        boundary,
+        entries,
+        ranking: Some(RankingParts {
+            config: RankingConfig::default(),
+            pairs: Vec::new(),
+            preferences: vec![RankingPreference {
+                surface: "批判".into(),
+                reading: "ひはん".into(),
+                weight: 1,
+            }],
+            pos_classes: vec![
+                POS_OTHER,
+                POS_PROPER_NOUN,
+                POS_NOMINAL,
+                POS_OTHER,
+                POS_PART_CASE_TOPIC,
+                POS_VERB,
+            ],
+        }),
+    })
+    .unwrap();
+    let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+    let engine = Engine::with_dictionary(dict);
+    let lm = BiasedMockLm;
+
+    // 1. `さかなクンが` is protected against splitting into `魚くんが` even under +12 nats LM bias.
+    let r1 = Reading::untyped("さかなくんが");
+    let p1: String = engine
+        .plan_with_lm(&r1, 0..r1.len(), Some(&lm))
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(p1, "さかなクンが");
+
+    // 2. Truncated compound particle `批判につい` is protected against `批判に対` (`名詞`),
+    //    while legitimate verb stem `席に着い` (`動詞`) can still win via LM.
+    let r2 = Reading::untyped("ひはんについ");
+    let p2: String = engine
+        .plan_with_lm(&r2, 0..r2.len(), Some(&lm))
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(p2, "批判につい");
+
+    let r3 = Reading::untyped("せきについ");
+    let p3: String = engine
+        .plan_with_lm(&r3, 0..r3.len(), Some(&lm))
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(p3, "席に着い");
+}
+
+#[test]
+fn syntactic_compound_decomposition_rescues_clause_from_rare_multi_mora_compound() {
+    use crate::dict::compile::{build, PartEntry, Parts};
+    use crate::dict::ranking::{
+        RankingConfig, RankingParts, POS_ADJ, POS_NOMINAL, POS_OTHER, POS_PART_CASE_TOPIC,
+        POS_PROPER_NOUN, POS_VERB,
+    };
+    use crate::dict::{Image, Specials, WordClass};
+
+    struct ClauseMockLm;
+    impl SentenceReranker for ClauseMockLm {
+        fn score_candidates(&self, candidates: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                candidates
+                    .iter()
+                    .map(|s| {
+                        if s.starts_with("こう書く方がいい") || s.starts_with("こう書くほうがいい")
+                        {
+                            -40.5
+                        } else if s.starts_with("高角砲を撃った") {
+                            -22.0
+                        } else {
+                            -47.0
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "clause-mock-lm"
+        }
+    }
+
+    // POS 0: BOS/EOS, POS 1: adverb, POS 2: nominal, POS 3: case particle,
+    // POS 4: verb, POS 5: adjective, POS 6: proper noun.
+    let n = 7usize;
+    let mut connection = vec![1_400i16; n * n];
+    // Cheap BOS -> nominal (like Mozc's `1067`) vs expensive BOS -> adverb (`4800`)
+    // so 1-token `高角砲` (`300 + 7500 = 7800`) has ~2,550 lower raw CRF cost than
+    // 3-token `こう + 書く + ほう` (`4800 + 0 + 1500 + 1400 + 1500 + 1150 = 10350`),
+    // plus six 2-token `〜法` distractors (`300 + 5200..6200 + 1400 + 900 = 7800..8800`)
+    // crowding A* ahead of the 3-token clause.
+    connection[2] = 300;
+    connection[1] = 4_800;
+    connection[n + 4] = 1_500;
+    connection[4 * n + 2] = 1_500;
+    let mut boundary = vec![true; n * n];
+    boundary[2 * n + 3] = false;
+    boundary[4 * n + 2] = false;
+
+    let specials = Specials {
+        bos_right: 0,
+        eos_left: 0,
+        unknown_kana: WordClass {
+            left: 2,
+            right: 2,
+            cost: 8_000,
+        },
+        unknown_kana_per_char: 2_000,
+        unknown_kana_max_chars: 6,
+        number: WordClass {
+            left: 2,
+            right: 2,
+            cost: 8_000,
+        },
+        literal: WordClass {
+            left: 2,
+            right: 2,
+            cost: 8_000,
+        },
+        symbol: WordClass {
+            left: 0,
+            right: 0,
+            cost: 1_000,
+        },
+        path_cost_margin: 7_000,
+    };
+    let mut entries = vec![
+        PartEntry {
+            reading: "こうかくほう".into(),
+            surface: "高角砲".into(),
+            left: 2,
+            right: 2,
+            cost: 7_500,
+        },
+        PartEntry {
+            reading: "こう".into(),
+            surface: "こう".into(),
+            left: 1,
+            right: 1,
+            cost: 0,
+        },
+        PartEntry {
+            reading: "かく".into(),
+            surface: "書く".into(),
+            left: 4,
+            right: 4,
+            cost: 1_400,
+        },
+        PartEntry {
+            reading: "ほう".into(),
+            surface: "方".into(),
+            left: 2,
+            right: 2,
+            cost: 700,
+        },
+        PartEntry {
+            reading: "ほう".into(),
+            surface: "ほう".into(),
+            left: 2,
+            right: 2,
+            cost: 650,
+        },
+        PartEntry {
+            reading: "ほう".into(),
+            surface: "法".into(),
+            left: 2,
+            right: 2,
+            cost: 900,
+        },
+        PartEntry {
+            reading: "が".into(),
+            surface: "が".into(),
+            left: 3,
+            right: 3,
+            cost: 100,
+        },
+        PartEntry {
+            reading: "いい".into(),
+            surface: "いい".into(),
+            left: 5,
+            right: 5,
+            cost: 200,
+        },
+        PartEntry {
+            reading: "を".into(),
+            surface: "を".into(),
+            left: 3,
+            right: 3,
+            cost: 100,
+        },
+        PartEntry {
+            reading: "うった".into(),
+            surface: "撃った".into(),
+            left: 4,
+            right: 4,
+            cost: 1_500,
+        },
+    ];
+    for (surf, c) in [
+        ("降格", 5_200),
+        ("広角", 5_300),
+        ("口角", 5_600),
+        ("甲殻", 5_700),
+        ("高角", 6_100),
+        ("黄鶴", 6_200),
+    ] {
+        entries.push(PartEntry {
+            reading: "こうかく".into(),
+            surface: surf.into(),
+            left: 2,
+            right: 2,
+            cost: c,
+        });
+    }
+
+    let compiled = build(Parts {
+        label: "syntactic-compound-decomp".into(),
+        specials,
+        right_count: n,
+        left_count: n,
+        connection,
+        boundary,
+        entries,
+        ranking: Some(RankingParts {
+            config: RankingConfig::default(),
+            pairs: Vec::new(),
+            preferences: Vec::new(),
+            pos_classes: vec![
+                POS_OTHER,
+                POS_OTHER,
+                POS_NOMINAL,
+                POS_PART_CASE_TOPIC,
+                POS_VERB,
+                POS_ADJ,
+                POS_PROPER_NOUN,
+            ],
+        }),
+    })
+    .unwrap();
+    let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+    let engine = Engine::with_dictionary(dict);
+    let lm = ClauseMockLm;
+
+    // 1. Clause decomposition (`こう書くほうがいい` / `こう書く方がいい`) enters the
+    //    shortlist despite six 2-word `〜法` distractors and beats `高角砲がいい`.
+    let r_clause = Reading::untyped("こうかくほうがいい");
+    let got_clause: String = engine
+        .plan_with_lm(&r_clause, 0..r_clause.len(), Some(&lm))
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert!(
+        got_clause == "こう書くほうがいい" || got_clause == "こう書く方がいい",
+        "expected syntactic clause decomposition, got {got_clause}"
+    );
+
+    // 2. Legitimate `高角砲` usage (`高角砲を撃った`) remains intact without word bans.
+    let r_cannon = Reading::untyped("こうかくほうをうった");
+    let got_cannon: String = engine
+        .plan_with_lm(&r_cannon, 0..r_cannon.len(), Some(&lm))
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(got_cannon, "高角砲を撃った");
+}
+
+#[test]
+fn standalone_predicate_period_sentence_clamps_bare_relational_noun_without_blocking_clause_continuation(
+) {
+    use crate::dict::compile::{build, PartEntry, Parts};
+    use crate::dict::ranking::{
+        RankingConfig, RankingParts, POS_NOMINAL, POS_OTHER, POS_PROPER_NOUN, POS_VERB,
+    };
+    use crate::dict::{Image, Specials, WordClass};
+
+    struct IkouMockLm;
+    impl SentenceReranker for IkouMockLm {
+        fn score_candidates(&self, candidates: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                candidates
+                    .iter()
+                    .map(|&s| match s {
+                        // Mimics 1-token vs 2-token subword bias (`以降。` -16.89 vs `行こう。` -20.66).
+                        "以降。" => -16.89,
+                        "行こう。" => -20.66,
+                        "山田。" => -14.0,
+                        "山だ。" => -21.0,
+                        _ => -25.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn score_candidates_with_context(
+            &self,
+            _left_context: &str,
+            candidates: &[&str],
+            budget_ms: u32,
+        ) -> Option<Vec<f32>> {
+            self.score_candidates(candidates, budget_ms)
+        }
+        fn label(&self) -> &str {
+            "ikou-mock-lm"
+        }
+    }
+
+    // POS 0: BOS/EOS
+    // POS 1: Verb stem (`行こ`, `動詞,自立`)
+    // POS 2: Volitional aux (`う`, `period_vs_eos_gap = 600 <= 1_000`)
+    // POS 3: Relational temporal noun (`以降`, `period_vs_eos_gap = 2_200 >= 2_100`)
+    // POS 4: Proper/common noun (`山田`, `山`, `period_vs_eos_gap = 1_900 < 2_100`)
+    // POS 5: Copula (`だ`)
+    // POS 6: Period (`。`)
+    let n = 7usize;
+    let mut connection = vec![1_000i16; n * n];
+    // `conn(right, EOS=0)` vs `conn(right, period=6)`
+    connection[2 * n] = 200;
+    connection[2 * n + 6] = 800; // gap = +600 (<= 1_000)
+    connection[3 * n] = 200;
+    connection[3 * n + 6] = 2_400; // gap = +2_200 (>= 2_100)
+    connection[4 * n] = 200;
+    connection[4 * n + 6] = 2_100; // gap = +1_900 (< 2_100)
+    connection[5 * n] = 200;
+    connection[5 * n + 6] = 800;
+    connection[6 * n] = 100;
+    connection[n + 2] = 100;
+    connection[4 * n + 5] = 100;
+
+    let mut boundary = vec![true; n * n];
+    boundary[n + 2] = false; // `行こ` + `う` form one bunsetsu
+    boundary[4 * n + 5] = false; // `山` + `だ` form one bunsetsu
+
+    let specials = Specials {
+        bos_right: 0,
+        eos_left: 0,
+        unknown_kana: WordClass {
+            left: 4,
+            right: 4,
+            cost: 8_000,
+        },
+        unknown_kana_per_char: 2_000,
+        unknown_kana_max_chars: 6,
+        number: WordClass {
+            left: 4,
+            right: 4,
+            cost: 8_000,
+        },
+        literal: WordClass {
+            left: 4,
+            right: 4,
+            cost: 8_000,
+        },
+        symbol: WordClass {
+            left: 6,
+            right: 6,
+            cost: 1_000,
+        },
+        path_cost_margin: 7_000,
+    };
+
+    let entries = vec![
+        PartEntry {
+            reading: "いこ".into(),
+            surface: "行こ".into(),
+            left: 1,
+            right: 1,
+            cost: 2_000,
+        },
+        PartEntry {
+            reading: "う".into(),
+            surface: "う".into(),
+            left: 2,
+            right: 2,
+            cost: 0,
+        },
+        PartEntry {
+            reading: "いこう".into(),
+            surface: "以降".into(),
+            left: 3,
+            right: 3,
+            cost: 1_360,
+        },
+        PartEntry {
+            reading: "やま".into(),
+            surface: "山".into(),
+            left: 4,
+            right: 4,
+            cost: 2_000,
+        },
+        PartEntry {
+            reading: "だ".into(),
+            surface: "だ".into(),
+            left: 5,
+            right: 5,
+            cost: 0,
+        },
+        PartEntry {
+            reading: "やまだ".into(),
+            surface: "山田".into(),
+            left: 4,
+            right: 4,
+            cost: 900,
+        },
+        PartEntry {
+            reading: "。".into(),
+            surface: "。".into(),
+            left: 6,
+            right: 6,
+            cost: 0,
+        },
+    ];
+
+    let compiled = build(Parts {
+        label: "standalone-predicate-period-guard".into(),
+        specials,
+        right_count: n,
+        left_count: n,
+        connection,
+        boundary,
+        entries,
+        ranking: Some(RankingParts {
+            config: RankingConfig::default(),
+            pairs: Vec::new(),
+            preferences: Vec::new(),
+            pos_classes: vec![
+                POS_OTHER,
+                POS_VERB,
+                POS_OTHER,
+                POS_NOMINAL,
+                POS_PROPER_NOUN,
+                POS_OTHER,
+                POS_OTHER,
+            ],
+        }),
+    })
+    .unwrap();
+    let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+    let engine = Engine::with_dictionary(dict);
+    let lm = IkouMockLm;
+
+    let r = Reading::untyped("いこう。");
+    // 1. Standalone context-free `"いこう。"` keeps `"行こう。"`.
+    let got_empty: String = engine
+        .plan_with_context_and_lm(&r, 0..r.len(), None, Some(&lm))
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(got_empty, "行こう。");
+
+    // 2. Completed prior sentence `"よし。"` starts a new sentence and keeps `"行こう。"`.
+    let got_after_period: String = engine
+        .plan_with_context_and_lm(&r, 0..r.len(), Some("よし。"), Some(&lm))
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(got_after_period, "行こう。");
+
+    // 3. Unfinished left clause `"2025年"` is NOT clamped and allows `"以降。"`.
+    let got_clause: String = engine
+        .plan_with_context_and_lm(&r, 0..r.len(), Some("2025年"), Some(&lm))
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(got_clause, "以降。");
+
+    // 4. Noun+copula split `"山だ。"` vs `"山田。"` is NOT clamped (`base_first` is not `POS_VERB`/`POS_ADJ`).
+    let r_yamada = Reading::untyped("やまだ。");
+    let got_yamada: String = engine
+        .plan_with_context_and_lm(&r_yamada, 0..r_yamada.len(), None, Some(&lm))
+        .segments
+        .into_iter()
+        .map(|s| s.shown)
+        .collect();
+    assert_eq!(got_yamada, "山田。");
+}
+
+#[test]
+fn co_primary_nanika_unclamped_while_konnichiha_stays_clamped_and_interior_particles_guarded() {
+    use crate::candidate::{SentencePath, Word};
+    use crate::dict::compile::{build, PartEntry, Parts};
+    use crate::dict::ranking::{
+        RankingConfig, RankingParts, POS_NOMINAL, POS_OTHER, POS_PART_CASE_TOPIC,
+    };
+    use crate::dict::{Image, Specials, WordClass};
+
+    let n = 4usize;
+    let connection = vec![100i16; n * n];
+    let boundary = vec![true; n * n];
+    let entries = vec![
+        // Co-primary `何`: `なに` (3720) vs `なん` (3788 -> prior = -0.136 > -0.5)
+        PartEntry {
+            reading: "なに".into(),
+            surface: "何".into(),
+            left: 1,
+            right: 1,
+            cost: 3720,
+        },
+        PartEntry {
+            reading: "なん".into(),
+            surface: "何".into(),
+            left: 1,
+            right: 1,
+            cost: 3788,
+        },
+        // Secondary heteronym `今日`: `きょう` (2900) vs `こんにち` (5300 -> prior = -4.8 < -0.5)
+        PartEntry {
+            reading: "きょう".into(),
+            surface: "今日".into(),
+            left: 1,
+            right: 1,
+            cost: 2900,
+        },
+        PartEntry {
+            reading: "こんにち".into(),
+            surface: "今日".into(),
+            left: 1,
+            right: 1,
+            cost: 5300,
+        },
+    ];
+    let specials = Specials {
+        bos_right: 0,
+        eos_left: 0,
+        unknown_kana: WordClass {
+            left: 1,
+            right: 1,
+            cost: 8000,
+        },
+        unknown_kana_per_char: 2000,
+        unknown_kana_max_chars: 6,
+        number: WordClass {
+            left: 1,
+            right: 1,
+            cost: 3000,
+        },
+        literal: WordClass {
+            left: 1,
+            right: 1,
+            cost: 6000,
+        },
+        symbol: WordClass {
+            left: 1,
+            right: 1,
+            cost: 3000,
+        },
+        path_cost_margin: 7000,
+    };
+    let ranking = Some(RankingParts {
+        config: RankingConfig::default(),
+        pairs: Vec::new(),
+        preferences: Vec::new(),
+        pos_classes: vec![POS_OTHER, POS_NOMINAL, POS_PART_CASE_TOPIC, POS_OTHER],
+    });
+    let compiled = build(Parts {
+        label: "co-primary-and-particle-guard".into(),
+        specials,
+        right_count: n,
+        left_count: n,
+        connection,
+        boundary,
+        entries,
+        ranking,
+    })
+    .unwrap();
+    let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+    let view = dict.view();
+
+    let mk_w = |r: &str, s: &str, pos: u16, cost: i32| Word {
+        reading: r.to_owned(),
+        surface: s.to_owned(),
+        left: pos,
+        right: pos,
+        cost,
+        from_dictionary: true,
+    };
+
+    // 1. `なんか -> 何 + か` (`prior = -0.136 > -0.5`) is NOT clamped.
+    let base_nanka = SentencePath {
+        cost: 3500,
+        words: vec![mk_w("なんか", "なんか", 1, 3500)],
+        segments: vec![0..1],
+    };
+    let cand_nanika = SentencePath {
+        cost: 4100,
+        words: vec![mk_w("なん", "何", 1, 3788), mk_w("か", "か", 2, 200)],
+        segments: vec![0..2],
+    };
+    assert!(!splits_kana_word_into_secondary_heteronym(
+        view,
+        &base_nanka,
+        &cand_nanika
+    ));
+
+    // 2. `こんにちは -> 今日(こんにち) + は` (`prior = -4.8 < -0.5`) stays clamped.
+    let base_kon = SentencePath {
+        cost: 3200,
+        words: vec![mk_w("こんにちは", "こんにちは", 1, 3200)],
+        segments: vec![0..1],
+    };
+    let cand_kon = SentencePath {
+        cost: 5600,
+        words: vec![mk_w("こんにち", "今日", 1, 5300), mk_w("は", "は", 2, 200)],
+        segments: vec![0..2],
+    };
+    assert!(splits_kana_word_into_secondary_heteronym(
+        view, &base_kon, &cand_kon
+    ));
+
+    // 3. Interior attached case/topic particle `は` (`POS_PART_CASE_TOPIC`) -> `派` is flagged,
+    // whereas post-genitive noun `木 + の + は -> 木 + の + 葉` is NOT flagged.
+    let base_kairyu = SentencePath {
+        cost: 6000,
+        words: vec![
+            mk_w("かいりゅう", "海流", 1, 3000),
+            mk_w("は", "は", 2, 200),
+            mk_w("はやい", "速い", 1, 2800),
+        ],
+        segments: vec![0..2, 2..3],
+    };
+    let cand_shi = SentencePath {
+        cost: 8000,
+        words: vec![
+            mk_w("かいりゅう", "海流", 1, 3000),
+            mk_w("は", "派", 1, 2200),
+            mk_w("はやい", "速い", 1, 2800),
+        ],
+        segments: vec![0..1, 1..2, 2..3],
+    };
+    assert!(
+        super::lm_rerank::corrupts_interior_particle_to_content_word(view, &base_kairyu, &cand_shi)
+    );
+
+    let base_kinoha = SentencePath {
+        cost: 6000,
+        words: vec![
+            mk_w("き", "木", 1, 2500),
+            mk_w("の", "の", 3, 200),
+            mk_w("は", "は", 2, 300),
+            mk_w("ちる", "散る", 1, 3000),
+        ],
+        segments: vec![0..2, 2..3, 3..4],
+    };
+    let cand_kinoha = SentencePath {
+        cost: 6500,
+        words: vec![
+            mk_w("き", "木", 1, 2500),
+            mk_w("の", "の", 3, 200),
+            mk_w("は", "葉", 1, 800),
+            mk_w("ちる", "散る", 1, 3000),
+        ],
+        segments: vec![0..2, 2..3, 3..4],
+    };
+    assert!(
+        !super::lm_rerank::corrupts_interior_particle_to_content_word(
+            view,
+            &base_kinoha,
+            &cand_kinoha
+        )
+    );
+}
+
+#[test]
+fn lm_lattice_admits_oov_katakana_up_to_10_chars_and_boundary_crossing_dp_finds_cross_span_path() {
+    use crate::dict::compile::{compile, Source};
+    use crate::dict::Image;
+    use crate::lattice::{Lattice, NodeKind};
+
+    let meta = "\
+label\tlm-katakana-and-boundary-dp-test
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t1\t1\t9000\t2000
+number\t1\t1\t900
+literal\t1\t1\t900
+symbol\t1\t1\t900
+";
+    // `とるぐね` (4 chars) and `ぷろとたいぴんぐ` (8 chars, > `unknown_kana_max_chars = 6`, no `ー`)
+    // have zero exact full-span dictionary entry and must receive `UnknownKatakana` in `build_for_lm`,
+    // whereas `めだる` (in dict as `目垂る`) stays dictionary/hiragana so multi-word Japanese spans
+    // (`にわにわとり` -> `庭+鶏`) are never merged into spurious katakana blobs.
+    let entries = "\
+めだる\t目垂る\t1\t1\t7800
+ぷろと\tプロト\t1\t1\t5000
+たいぴんぐ\tタイピング\t1\t1\t5000
+がっかい\t学会\t1\t1\t2000
+し\t誌\t1\t1\t2000
+がっ\t合\t1\t1\t2500
+かいし\t開始\t1\t1\t2100
+";
+    let connection = "2 2\n* * 150\n";
+    let boundary = "* * 1\n";
+    let compiled = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile katakana + boundary dp test dict");
+    let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+
+    // 1. 4-char OOV foreign reading gets `UnknownKatakana`, while in-dict reading does not.
+    let lat_short = Lattice::build_for_lm(dict.view(), "とるぐね", &[]);
+    let short_nids = lat_short.top_exact_span_nodes(0..4, Some(0), Some(0), 25_000, 16);
+    assert!(
+        short_nids.into_iter().any(|nid| {
+            lat_short.node(nid).is_some_and(|n| {
+                let mut out = String::new();
+                lat_short.write_output(n, &mut out);
+                n.kind == NodeKind::UnknownKatakana && out == "トルグネ"
+            })
+        }),
+        "4-char OOV reading must admit UnknownKatakana in Lattice::build_for_lm"
+    );
+    // 1. 3-char reading with kanji homophone `目垂る` (and no katakana entry `メダル`) gets `UnknownKatakana`.
+    let lat_in_dict = Lattice::build_for_lm(dict.view(), "めだる", &[]);
+    let in_dict_nids = lat_in_dict.top_exact_span_nodes(0..3, Some(0), Some(0), 25_000, 16);
+    assert!(
+        in_dict_nids.into_iter().any(|nid| {
+            lat_in_dict.node(nid).is_some_and(|n| {
+                let mut out = String::new();
+                lat_in_dict.write_output(n, &mut out);
+                n.kind == NodeKind::UnknownKatakana && out == "メダル"
+            })
+        }),
+        "reading lacking exact katakana entry must admit UnknownKatakana in Lattice::build_for_lm"
+    );
+
+    // 2. 8-char `ー`-less OOV loanword (`> unknown_kana_max_chars = 6`) gets single-word `UnknownKatakana`.
+    let lat_long = Lattice::build_for_lm(dict.view(), "ぷろとたいぴんぐ", &[]);
+    let long_nids = lat_long.top_exact_span_nodes(0..8, Some(0), Some(0), 40_000, 16);
+    assert!(
+        long_nids.into_iter().any(|nid| {
+            lat_long.node(nid).is_some_and(|n| {
+                let mut out = String::new();
+                lat_long.write_output(n, &mut out);
+                n.kind == NodeKind::UnknownKatakana && out == "プロトタイピング"
+            })
+        }),
+        "8-char OOV loanword must admit UnknownKatakana in Lattice::build_for_lm"
+    );
+
+    // 3. `best_boundary_crossing_subspans` strictly crosses internal boundary `4` (`がっかい|し` -> `がっ|かいし`).
+    let lat_cross = Lattice::build_for_lm(dict.view(), "がっかいし", &[]);
+    let crossed = lat_cross.best_boundary_crossing_subspans(0..5, &[4], Some(0), Some(0), 5_000, 4);
+    let crossed_surfaces: Vec<String> = crossed
+        .iter()
+        .map(|nids| {
+            let mut out = String::new();
+            for &nid in nids {
+                if let Some(n) = lat_cross.node(nid) {
+                    lat_cross.write_output(n, &mut out);
+                }
+            }
+            out
+        })
+        .collect();
+    assert!(
+        crossed_surfaces.iter().any(|s| s == "合開始"),
+        "boundary-crossing DP across pos 4 must find `合+開始` (`がっ|かいし`): {crossed_surfaces:?}"
+    );
+}
+
+#[test]
+fn heteronym_reading_prior_isolates_common_1char_nominals_from_proper_nanori_entries() {
+    use super::lm_rerank::word_heteronym_log_reading_prior;
+    use crate::candidate::Word;
+    use crate::dict::compile::{build, PartEntry, Parts};
+    use crate::dict::ranking::{
+        RankingConfig, RankingParts, POS_NOMINAL, POS_OTHER, POS_PROPER_NOUN,
+    };
+    use crate::dict::{Image, Specials, WordClass};
+
+    // POS 0: BOS/EOS, POS 1: POS_NOMINAL (`BOS/EOS` conn = 1,200),
+    // POS 2: POS_PROPER_NOUN (`BOS/EOS` conn = 100, simulating Mozc's cheap standalone given-name transitions).
+    let n = 3usize;
+    let mut connection = vec![600i16; n * n];
+    connection[1] = 1_200; // BOS -> nominal
+    connection[n] = 1_200; // nominal -> EOS
+    connection[2] = 100; // BOS -> proper
+    connection[2 * n] = 100; // proper -> EOS
+    let boundary = vec![true; n * n];
+
+    let specials = Specials {
+        bos_right: 0,
+        eos_left: 0,
+        unknown_kana: WordClass {
+            left: 1,
+            right: 1,
+            cost: 8_000,
+        },
+        unknown_kana_per_char: 2_000,
+        unknown_kana_max_chars: 6,
+        number: WordClass {
+            left: 1,
+            right: 1,
+            cost: 5_000,
+        },
+        literal: WordClass {
+            left: 1,
+            right: 1,
+            cost: 5_000,
+        },
+        symbol: WordClass {
+            left: 0,
+            right: 0,
+            cost: 1_000,
+        },
+        path_cost_margin: 7_000,
+    };
+    let entries = vec![
+        // `機[き]` (`POS_NOMINAL`, folded energy = 1200 + 5200 + 1200 = 7600) vs
+        // given-name `機[たくみ]` (`POS_PROPER_NOUN`, folded energy = 100 + 6000 + 100 = 6200).
+        PartEntry {
+            reading: "き".into(),
+            surface: "機".into(),
+            left: 1,
+            right: 1,
+            cost: 5_200,
+        },
+        PartEntry {
+            reading: "たくみ".into(),
+            surface: "機".into(),
+            left: 2,
+            right: 2,
+            cost: 6_000,
+        },
+        // `佐[さ]` (`POS_NOMINAL`, folded energy = 1200 + 3600 + 1200 = 6000) vs
+        // given-name `佐[たすく]` (`POS_PROPER_NOUN`, folded energy = 100 + 6500 + 100 = 6700).
+        PartEntry {
+            reading: "さ".into(),
+            surface: "佐".into(),
+            left: 1,
+            right: 1,
+            cost: 3_600,
+        },
+        PartEntry {
+            reading: "たすく".into(),
+            surface: "佐".into(),
+            left: 2,
+            right: 2,
+            cost: 6_500,
+        },
+    ];
+    let compiled = build(Parts {
+        label: "heteronym-prior-1char-nominal-isolation".into(),
+        specials,
+        right_count: n,
+        left_count: n,
+        connection,
+        boundary,
+        entries,
+        ranking: Some(RankingParts {
+            config: RankingConfig::default(),
+            pairs: Vec::new(),
+            preferences: Vec::new(),
+            pos_classes: vec![POS_OTHER, POS_NOMINAL, POS_PROPER_NOUN],
+        }),
+    })
+    .unwrap();
+    let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+
+    let w_ki = Word {
+        reading: "き".into(),
+        surface: "機".into(),
+        left: 1,
+        right: 1,
+        cost: 5_200,
+        from_dictionary: true,
+    };
+    assert_eq!(
+        word_heteronym_log_reading_prior(dict.view(), &w_ki),
+        0.0,
+        "common 1-kanji nominal `機[き]` must not be penalized by cheaper BOS/EOS proper-noun nanori `機[たくみ]`"
+    );
+
+    let w_tasuku = Word {
+        reading: "たすく".into(),
+        surface: "佐".into(),
+        left: 2,
+        right: 2,
+        cost: 6_500,
+        from_dictionary: true,
+    };
+    assert!(
+        word_heteronym_log_reading_prior(dict.view(), &w_tasuku) < -1.0,
+        "1-kanji proper-noun nanori `佐[たすく]` must still be penalized relative to common nominal `佐[さ]`"
+    );
 }

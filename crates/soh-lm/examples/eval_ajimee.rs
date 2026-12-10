@@ -19,6 +19,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use soh_core::dict::{IndexKind, View};
+use soh_core::text::to_katakana;
 use soh_core::{Dictionary, Engine, Image, Reading, SentenceReranker};
 use soh_lm::SohLm;
 
@@ -262,6 +264,18 @@ impl SentenceReranker for BudgetOverrideLm {
             .score_candidates_with_reading(left_context, reading, surfaces, self.budget_ms)
     }
 
+    fn begin_conversion_scope(&self) {
+        self.inner.begin_conversion_scope();
+    }
+
+    fn end_conversion_scope(&self) {
+        self.inner.end_conversion_scope();
+    }
+
+    fn conversion_deadline_override_ms(&self) -> Option<u32> {
+        Some(self.budget_ms.saturating_mul(3))
+    }
+
     fn label(&self) -> &str {
         self.inner.label()
     }
@@ -274,6 +288,7 @@ fn run() -> Result<(), String> {
     let mut items_path: Option<PathBuf> = None;
     let mut out_json: Option<PathBuf> = None;
     let mut budget_ms: Option<u32> = None;
+    let mut oracle_summary = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -301,6 +316,9 @@ fn run() -> Result<(), String> {
                     raw.parse::<u32>()
                         .map_err(|e| format!("--budget-ms: {e}"))?,
                 );
+            }
+            "--oracle-summary" => {
+                oracle_summary = true;
             }
             other => return Err(format!("unknown arg: {other}")),
         }
@@ -395,6 +413,10 @@ fn run() -> Result<(), String> {
         );
     }
 
+    if oracle_summary {
+        print_aggregate_oracle_summary(&engine, lm.as_ref(), &items, &modes[2], &modes[3]);
+    }
+
     if let Some(out) = out_json {
         let mut s = String::from("{\n  \"modes\": {\n");
         for (mi, m) in modes.iter().enumerate() {
@@ -426,6 +448,542 @@ fn run() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn is_dict_dp_reachable(view: View<'_>, hira: &str, gold: &str, allow_kata_fallback: bool) -> bool {
+    let h_chars: Vec<char> = hira.chars().collect();
+    let g_chars: Vec<char> = gold.chars().collect();
+    let hn = h_chars.len();
+    let gn = g_chars.len();
+    let mut h_byte_at = Vec::with_capacity(hn + 1);
+    let mut acc = 0usize;
+    h_byte_at.push(0);
+    for &ch in &h_chars {
+        acc += ch.len_utf8();
+        h_byte_at.push(acc);
+    }
+    let mut g_byte_at = Vec::with_capacity(gn + 1);
+    acc = 0;
+    g_byte_at.push(0);
+    for &ch in &g_chars {
+        acc += ch.len_utf8();
+        g_byte_at.push(acc);
+    }
+
+    let mut dp = vec![vec![false; gn + 1]; hn + 1];
+    dp[0][0] = true;
+    for i in 0..hn {
+        let row_has_true = dp[i].iter().any(|&v| v);
+        if !row_has_true {
+            continue;
+        }
+        let h_tail = &hira[h_byte_at[i]..];
+        let mut dict_spans: Vec<(usize, &str)> = Vec::new();
+        view.walk_prefixes(IndexKind::Reading, h_tail, &mut |r_chars, key| {
+            view.for_each_entry(IndexKind::Reading, key, &mut |entry| {
+                let surf = view.entry_surface(entry);
+                if !surf.is_empty() {
+                    dict_spans.push((r_chars, surf));
+                }
+            });
+        });
+
+        for j in 0..gn {
+            if !dp[i][j] {
+                continue;
+            }
+            let g_tail = &gold[g_byte_at[j]..];
+            // 1. Dictionary entry match
+            for &(r_chars, surf) in &dict_spans {
+                if i + r_chars <= hn && g_tail.starts_with(surf) {
+                    let s_chars = surf.chars().count();
+                    if j + s_chars <= gn {
+                        dp[i + r_chars][j + s_chars] = true;
+                    }
+                }
+            }
+            // 2. Same character (hiragana / ASCII / digit / punctuation pass-through)
+            if h_chars[i] == g_chars[j] {
+                dp[i + 1][j + 1] = true;
+            }
+            // 3. Loanword katakana match (`to_katakana` up to 16 chars)
+            if allow_kata_fallback {
+                let max_k = (hn - i).min(gn - j).min(16);
+                for klen in 1..=max_k {
+                    let sub_h = &hira[h_byte_at[i]..h_byte_at[i + klen]];
+                    let kata = to_katakana(sub_h);
+                    if g_tail.starts_with(&kata) {
+                        let k_chars = kata.chars().count();
+                        if j + k_chars <= gn {
+                            dp[i + klen][j + k_chars] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dp[hn][gn]
+}
+
+fn seg_list_decomposition(
+    engine: &Engine,
+    reading: &Reading,
+    plan: &soh_core::ConversionPlan,
+    snap_surfaces: &[String],
+    gold: &str,
+) -> Option<Vec<(usize, soh_core::CandidateSource, bool)>> {
+    type SegStep = (usize, usize, soh_core::CandidateSource, bool);
+    let n_seg = plan.segments.len();
+    let g_len = gold.len();
+    let mut prev: Vec<Vec<Option<SegStep>>> = vec![vec![None; g_len + 1]; n_seg + 1];
+    prev[0][0] = Some((0, 0, soh_core::CandidateSource::BaseVocabulary, true));
+    for seg_idx in 0..n_seg {
+        let seg = engine.list(reading, plan, seg_idx)?;
+        for pos in 0..=g_len {
+            if prev[seg_idx][pos].is_none() {
+                continue;
+            }
+            let tail = &gold[pos..];
+            for (rank, cand) in seg.candidates.iter().enumerate() {
+                if !cand.surface.is_empty() && tail.starts_with(&cand.surface) {
+                    let next_pos = pos + cand.surface.len();
+                    let in_snap = snap_surfaces.iter().any(|sc| sc.contains(&cand.surface));
+                    if prev[seg_idx + 1][next_pos].is_none_or(|(_, old_rank, _, _)| rank < old_rank)
+                    {
+                        prev[seg_idx + 1][next_pos] = Some((pos, rank, cand.source, in_snap));
+                    }
+                }
+            }
+        }
+    }
+    prev[n_seg][g_len]?;
+    let mut diffs = Vec::new();
+    let mut cur = g_len;
+    for seg_idx in (0..n_seg).rev() {
+        let (p_pos, rank, src, in_snap) = prev[seg_idx + 1][cur]?;
+        if rank > 0 {
+            diffs.push((rank, src, in_snap));
+        }
+        cur = p_pos;
+    }
+    Some(diffs)
+}
+
+fn is_seg_list_reachable(
+    engine: &Engine,
+    reading: &Reading,
+    plan: &soh_core::ConversionPlan,
+    gold: &str,
+) -> bool {
+    seg_list_decomposition(engine, reading, plan, &[], gold).is_some()
+}
+
+/// Prints strictly aggregate integer counts only (never individual items, IDs,
+/// readings, or surfaces).
+fn print_aggregate_oracle_summary(
+    engine: &Engine,
+    lm: &dyn SentenceReranker,
+    items: &[Item],
+    b3_only_stats: &ModeStats,
+    full_stats: &ModeStats,
+) {
+    let view = engine.dictionary().view();
+    let mut snap_k_sum_46p = 0usize;
+    let mut snap_k_cnt_46p = 0usize;
+    let mut b3_pass_full_fail = [0usize; 2];
+    let mut in_pass1 = [0usize; 2]; // [no_ctx, with_ctx]
+    let mut in_seg_list = [0usize; 2];
+    let mut in_dict_dp = [0usize; 2];
+    let mut miss_total = [0usize; 2];
+    let mut miss_in_pass1 = [0usize; 2];
+    let mut miss_in_seg_only = [0usize; 2];
+    let mut miss_in_dict_reseg = [0usize; 2];
+    let mut miss_true_oov = [0usize; 2];
+    let mut miss_lm_pref_pass1 = 0usize;
+    let mut miss_pass1_clamped = 0usize;
+    let mut miss_pass1_prior = 0usize;
+    let mut miss_pass1_untapered = 0usize;
+    let mut miss_pass1_tapered_cost = 0usize;
+    let mut miss_pass1_overridden = 0usize;
+    let mut miss_lm_pref_seg = 0usize;
+    let mut miss_lm_pref_reseg = 0usize;
+    let mut miss_lm_pref_oov = 0usize;
+    let mut miss_lm_strong_2nat = 0usize;
+    let mut miss_segs_1_2 = 0usize;
+    let mut miss_segs_3_4 = 0usize;
+    let mut miss_segs_5p = 0usize;
+    let mut miss_chars_le20 = 0usize;
+    let mut miss_chars_21_45 = 0usize;
+    let mut miss_chars_46p = 0usize;
+    let mut seg_miss_diff1 = 0usize;
+    let mut seg_miss_diff2 = 0usize;
+    let mut seg_miss_diff3p = 0usize;
+    let mut seg_miss_src_base = 0usize;
+    let mut seg_miss_src_comp = 0usize;
+    let mut seg_miss_src_kata = 0usize;
+    let mut seg_miss_src_eph = 0usize;
+    let mut seg_miss_src_other = 0usize;
+    let mut seg_miss_rank_2_3 = 0usize;
+    let mut seg_miss_rank_4_6 = 0usize;
+    let mut seg_miss_rank_7p = 0usize;
+    let mut seg_miss_all_in_paths = 0usize;
+    let mut seg_miss_in_final_plan = 0usize;
+    let mut seg_lmpref_diff1 = 0usize;
+    let mut seg_lmpref_diff2 = 0usize;
+    let mut seg_lmpref_diff3p = 0usize;
+    let mut seg_lmpref_in_final = 0usize;
+    let mut seg_lmpref_src_base = 0usize;
+    let mut seg_lmpref_src_comp = 0usize;
+    let mut seg_lmpref_rank_2_3 = 0usize;
+    let mut seg_lmpref_rank_4_6 = 0usize;
+    let mut seg_lmpref_rank_7p = 0usize;
+    let mut pass1_gap_le250 = 0usize;
+    let mut pass1_gap_le600 = 0usize;
+    let mut pass1_gap_le1200 = 0usize;
+    let mut pass1_gap_gt1200 = 0usize;
+    let mut pass1_ovr_b3_won = 0usize;
+    let mut reseg_dict_only = 0usize;
+    let mut reseg_needs_kata = 0usize;
+
+    for (idx, item) in items.iter().enumerate() {
+        let bucket = usize::from(!item.context_text.is_empty());
+        let hira = kata_to_hira(&item.input);
+        let reading = Reading::untyped(&hira);
+        let ctx = (!item.context_text.is_empty()).then_some(item.context_text.as_str());
+
+        let snap = engine.inspect_lm_shortlist(&reading, 0..reading.len(), ctx);
+        if hira.chars().count() >= 46 {
+            if let Some(ref s) = snap {
+                snap_k_sum_46p += s.candidates.len();
+                snap_k_cnt_46p += 1;
+            }
+        }
+        if b3_only_stats.per_item_pass[idx] && !full_stats.per_item_pass[idx] {
+            b3_pass_full_fail[bucket] += 1;
+        }
+        let has_pass1 = snap.as_ref().is_some_and(|s| {
+            s.candidates
+                .iter()
+                .any(|c| item.expected_output.iter().any(|r| r == &c.surface))
+        });
+        if has_pass1 {
+            in_pass1[bucket] += 1;
+        }
+
+        let plan = engine.plan_with_context_and_lm(&reading, 0..reading.len(), ctx, Some(lm));
+        let has_seg = item
+            .expected_output
+            .iter()
+            .any(|g| is_seg_list_reachable(engine, &reading, &plan, g));
+        if has_seg {
+            in_seg_list[bucket] += 1;
+        }
+
+        let has_dp_strict = item
+            .expected_output
+            .iter()
+            .any(|g| is_dict_dp_reachable(view, &hira, g, false));
+        let has_dp = has_seg
+            || has_pass1
+            || has_dp_strict
+            || item
+                .expected_output
+                .iter()
+                .any(|g| is_dict_dp_reachable(view, &hira, g, true));
+        if has_dp {
+            in_dict_dp[bucket] += 1;
+        }
+
+        if !full_stats.per_item_pass[idx] {
+            miss_total[bucket] += 1;
+            let n_segs = plan.segments.len();
+            if n_segs <= 2 {
+                miss_segs_1_2 += 1;
+            } else if n_segs <= 4 {
+                miss_segs_3_4 += 1;
+            } else {
+                miss_segs_5p += 1;
+            }
+            let n_chars = hira.chars().count();
+            if n_chars <= 20 {
+                miss_chars_le20 += 1;
+            } else if n_chars <= 45 {
+                miss_chars_21_45 += 1;
+            } else {
+                miss_chars_46p += 1;
+            }
+
+            let hyp = &full_stats.per_item_hyp[idx];
+            let mut lm_prefers = false;
+            let mut best_delta = f32::NEG_INFINITY;
+            for g in &item.expected_output {
+                let pair = [hyp.as_str(), g.as_str()];
+                let sc = match ctx {
+                    Some(c) if !c.is_empty() => lm.score_candidates_with_context(c, &pair, 5000),
+                    _ => lm.score_candidates(&pair, 5000),
+                };
+                if let Some(s) = sc {
+                    if s.len() == 2 && s[1] > s[0] {
+                        lm_prefers = true;
+                        best_delta = best_delta.max(s[1] - s[0]);
+                    }
+                }
+            }
+            if best_delta >= 2.0 {
+                miss_lm_strong_2nat += 1;
+            }
+
+            if has_pass1 {
+                miss_in_pass1[bucket] += 1;
+                if lm_prefers {
+                    miss_lm_pref_pass1 += 1;
+                    if let Some(ref s) = snap {
+                        if let Some(gc) = s
+                            .candidates
+                            .iter()
+                            .find(|c| item.expected_output.iter().any(|r| r == &c.surface))
+                        {
+                            let p0 = &s.candidates[0];
+                            if gc.splits_kana_heteronym {
+                                miss_pass1_clamped += 1;
+                            } else if gc.prior_offset < p0.prior_offset - 0.25 {
+                                miss_pass1_prior += 1;
+                            } else {
+                                let hyp_eff = s
+                                    .candidates
+                                    .iter()
+                                    .find(|c| c.surface == *hyp)
+                                    .map_or(p0.effective_base_cost, |hc| hc.effective_base_cost);
+                                let lm_gain_cost =
+                                    (best_delta.max(0.0) as f64 * s.alpha).round() as i64;
+                                let cost_diff = gc.effective_base_cost.saturating_sub(hyp_eff);
+                                if cost_diff <= lm_gain_cost {
+                                    miss_pass1_overridden += 1;
+                                    if b3_only_stats.per_item_pass[idx] {
+                                        pass1_ovr_b3_won += 1;
+                                    }
+                                } else {
+                                    let resid = cost_diff.saturating_sub(lm_gain_cost);
+                                    if resid <= 250 {
+                                        pass1_gap_le250 += 1;
+                                    } else if resid <= 600 {
+                                        pass1_gap_le600 += 1;
+                                    } else if resid <= 1200 {
+                                        pass1_gap_le1200 += 1;
+                                    } else {
+                                        pass1_gap_gt1200 += 1;
+                                    }
+                                    if gc.effective_base_cost == gc.raw_base_cost {
+                                        miss_pass1_untapered += 1;
+                                    } else {
+                                        miss_pass1_tapered_cost += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if has_seg {
+                miss_in_seg_only[bucket] += 1;
+                let in_final = item
+                    .expected_output
+                    .iter()
+                    .any(|g| plan.has_path_surface(g));
+                if in_final {
+                    seg_miss_in_final_plan += 1;
+                }
+                if lm_prefers {
+                    miss_lm_pref_seg += 1;
+                    if in_final {
+                        seg_lmpref_in_final += 1;
+                    }
+                }
+                let snap_surfs: Vec<String> = snap
+                    .as_ref()
+                    .map(|s| s.candidates.iter().map(|c| c.surface.clone()).collect())
+                    .unwrap_or_default();
+                if let Some(diffs) = item
+                    .expected_output
+                    .iter()
+                    .find_map(|g| seg_list_decomposition(engine, &reading, &plan, &snap_surfs, g))
+                {
+                    match diffs.len() {
+                        0 | 1 => {
+                            seg_miss_diff1 += 1;
+                            if lm_prefers {
+                                seg_lmpref_diff1 += 1;
+                            }
+                        }
+                        2 => {
+                            seg_miss_diff2 += 1;
+                            if lm_prefers {
+                                seg_lmpref_diff2 += 1;
+                            }
+                        }
+                        _ => {
+                            seg_miss_diff3p += 1;
+                            if lm_prefers {
+                                seg_lmpref_diff3p += 1;
+                            }
+                        }
+                    }
+                    if diffs.iter().all(|&(_, _, inp)| inp) {
+                        seg_miss_all_in_paths += 1;
+                    }
+                    for (rank, src, _) in diffs {
+                        match src {
+                            soh_core::CandidateSource::BaseVocabulary => {
+                                seg_miss_src_base += 1;
+                                if lm_prefers {
+                                    seg_lmpref_src_base += 1;
+                                }
+                            }
+                            soh_core::CandidateSource::Composed => {
+                                seg_miss_src_comp += 1;
+                                if lm_prefers {
+                                    seg_lmpref_src_comp += 1;
+                                }
+                            }
+                            soh_core::CandidateSource::KatakanaFallback
+                            | soh_core::CandidateSource::CharacterForm => seg_miss_src_kata += 1,
+                            soh_core::CandidateSource::EphemeralVocabulary => seg_miss_src_eph += 1,
+                            _ => seg_miss_src_other += 1,
+                        }
+                        if rank <= 2 {
+                            seg_miss_rank_2_3 += 1;
+                            if lm_prefers {
+                                seg_lmpref_rank_2_3 += 1;
+                            }
+                        } else if rank <= 5 {
+                            seg_miss_rank_4_6 += 1;
+                            if lm_prefers {
+                                seg_lmpref_rank_4_6 += 1;
+                            }
+                        } else {
+                            seg_miss_rank_7p += 1;
+                            if lm_prefers {
+                                seg_lmpref_rank_7p += 1;
+                            }
+                        }
+                    }
+                }
+            } else if has_dp {
+                miss_in_dict_reseg[bucket] += 1;
+                if lm_prefers {
+                    miss_lm_pref_reseg += 1;
+                }
+                if has_dp_strict {
+                    reseg_dict_only += 1;
+                } else {
+                    reseg_needs_kata += 1;
+                }
+            } else {
+                miss_true_oov[bucket] += 1;
+                if lm_prefers {
+                    miss_lm_pref_oov += 1;
+                }
+            }
+        }
+    }
+
+    println!("=== Aggregate Oracle & Miss Decomposition (0 items printed) ===");
+    println!(
+        "Oracle reachability: pass1_topk={}/{} (no={}, ctx={}) | seg_list={}/{} (no={}, ctx={}) | dict_dp={}/{} (no={}, ctx={})",
+        in_pass1[0] + in_pass1[1],
+        items.len(),
+        in_pass1[0],
+        in_pass1[1],
+        in_seg_list[0] + in_seg_list[1],
+        items.len(),
+        in_seg_list[0],
+        in_seg_list[1],
+        in_dict_dp[0] + in_dict_dp[1],
+        items.len(),
+        in_dict_dp[0],
+        in_dict_dp[1],
+    );
+    println!(
+        "Miss breakdown (total={}: no={}, ctx={}): in_pass1={} (no={}, ctx={}, lm_pref={}) | in_seg_not_pass1={} (no={}, ctx={}, lm_pref={}) | dict_reseg={} (no={}, ctx={}, lm_pref={}) | true_oov={} (no={}, ctx={}, lm_pref={}) | lm_pref>=2.0nats={}",
+        miss_total[0] + miss_total[1],
+        miss_total[0],
+        miss_total[1],
+        miss_in_pass1[0] + miss_in_pass1[1],
+        miss_in_pass1[0],
+        miss_in_pass1[1],
+        miss_lm_pref_pass1,
+        miss_in_seg_only[0] + miss_in_seg_only[1],
+        miss_in_seg_only[0],
+        miss_in_seg_only[1],
+        miss_lm_pref_seg,
+        miss_in_dict_reseg[0] + miss_in_dict_reseg[1],
+        miss_in_dict_reseg[0],
+        miss_in_dict_reseg[1],
+        miss_lm_pref_reseg,
+        miss_true_oov[0] + miss_true_oov[1],
+        miss_true_oov[0],
+        miss_true_oov[1],
+        miss_lm_pref_oov,
+        miss_lm_strong_2nat,
+    );
+    println!(
+        "Miss geometry: segs(1..2={}, 3..4={}, 5+={}) | reading_chars(<=20={}, 21..45={}, 46+={})",
+        miss_segs_1_2,
+        miss_segs_3_4,
+        miss_segs_5p,
+        miss_chars_le20,
+        miss_chars_21_45,
+        miss_chars_46p,
+    );
+    println!(
+        "Pass1 LM-pref blocker buckets (n={}): clamped={}, prior={}, untapered_cost={}, tapered_cost={}, overridden_after_pass1={}",
+        miss_lm_pref_pass1,
+        miss_pass1_clamped,
+        miss_pass1_prior,
+        miss_pass1_untapered,
+        miss_pass1_tapered_cost,
+        miss_pass1_overridden,
+    );
+    println!(
+        "Seg-not-Pass1 anatomy: diff_segs(1={}, 2={}, 3+={}), all_segs_in_plan_paths={}, in_final_paths={} | seg_src(base={}, comp={}, kata={}, eph={}, other={}) | list_rank(2..3={}, 4..6={}, 7+={})",
+        seg_miss_diff1,
+        seg_miss_diff2,
+        seg_miss_diff3p,
+        seg_miss_all_in_paths,
+        seg_miss_in_final_plan,
+        seg_miss_src_base,
+        seg_miss_src_comp,
+        seg_miss_src_kata,
+        seg_miss_src_eph,
+        seg_miss_src_other,
+        seg_miss_rank_2_3,
+        seg_miss_rank_4_6,
+        seg_miss_rank_7p,
+    );
+    println!(
+        "Pass1 LM-pref detail: resid_cost(<=250={}, 251..600={}, 601..1200={}, 1201+={}) | ovr_b3_won={}",
+        pass1_gap_le250, pass1_gap_le600, pass1_gap_le1200, pass1_gap_gt1200, pass1_ovr_b3_won
+    );
+    println!(
+        "Seg-not-Pass1 LM-pref detail (n={}): diff(1={}, 2={}, 3+={}), in_final_paths={} | src(base={}, comp={}) | rank(2..3={}, 4..6={}, 7+={})",
+        miss_lm_pref_seg,
+        seg_lmpref_diff1,
+        seg_lmpref_diff2,
+        seg_lmpref_diff3p,
+        seg_lmpref_in_final,
+        seg_lmpref_src_base,
+        seg_lmpref_src_comp,
+        seg_lmpref_rank_2_3,
+        seg_lmpref_rank_4_6,
+        seg_lmpref_rank_7p,
+    );
+    println!(
+        "Reseg anatomy: dict_only={}, needs_kata_loanword={} | avg_pass1_k_46p={:.1} | b3_pass_full_fail=(no={}, ctx={})",
+        reseg_dict_only,
+        reseg_needs_kata,
+        snap_k_sum_46p as f64 / snap_k_cnt_46p.max(1) as f64,
+        b3_pass_full_fail[0],
+        b3_pass_full_fail[1],
+    );
 }
 
 // Minimal dependency-free JSON parser (same pattern as bench_lm.rs).

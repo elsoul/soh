@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 0.5.0)"
+        description: "Release version without leading v (e.g. 0.6.0)"
         required: true
-        default: "0.5.0"
+        default: "0.6.0"
       publish_windows_only:
         description: "Build, Authenticode-sign, and attach Windows installer to existing GitHub Release v<version>"
         required: false
@@ -68,7 +68,7 @@ jobs:
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build dictionary & fetch verified Soh-LM v2
+      - name: Build dictionary & fetch verified Soh-LM
         run: |
           ./scripts/fetch-dictionary.sh
           ./scripts/build-dictionary.sh
@@ -193,7 +193,7 @@ jobs:
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build dictionary & fetch verified Soh-LM v2
+      - name: Build dictionary & fetch verified Soh-LM
         run: |
           ./scripts/fetch-dictionary.sh
           ./scripts/build-dictionary.sh
@@ -272,7 +272,7 @@ jobs:
             }
           }
 
-      - name: Build dictionary & fetch verified Soh-LM v2
+      - name: Build dictionary & fetch verified Soh-LM
         shell: bash
         run: |
           set -euo pipefail
@@ -282,6 +282,8 @@ jobs:
 
       - name: Run Rust workspace tests & build Windows TSF host
         shell: pwsh
+        env:
+          SOH_LM_DEADLINE_MS: "1500"
         run: |
           $ErrorActionPreference = "Stop"
           cargo test --release --workspace -- --test-threads=1

@@ -457,9 +457,9 @@ impl SentenceReranker for TimedLm {
             self.budget_override
         };
         let t = Instant::now();
-        let res = self
-            .inner
-            .score_candidates_with_reading(left_context, reading, surfaces, eff_budget);
+        let res =
+            self.inner
+                .score_candidates_with_reading(left_context, reading, surfaces, eff_budget);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         if res.is_none() {
             self.timeouts.fetch_add(1, Ordering::Relaxed);
@@ -468,6 +468,14 @@ impl SentenceReranker for TimedLm {
             guard.push(ms);
         }
         res
+    }
+
+    fn begin_conversion_scope(&self) {
+        self.inner.begin_conversion_scope();
+    }
+
+    fn end_conversion_scope(&self) {
+        self.inner.end_conversion_scope();
     }
 
     fn label(&self) -> &str {
@@ -537,6 +545,12 @@ fn eval_tier(
         !(tier_name == "measured" && allow_details),
         "anti-leak invariant: details forbidden for measured"
     );
+    // Warmup page cache & thread-local scratch buffers once before timing.
+    let _ = <SohLm as SentenceReranker>::score_candidates(
+        lm.as_ref(),
+        &["今日は良い天気です", "今日はいい天気です"],
+        1000,
+    );
     let timed = Arc::new(TimedLm::new(Arc::clone(lm), budget_ms));
     let lm_dyn: Arc<dyn SentenceReranker> = timed.clone();
     let mut base_pass = 0usize;
@@ -603,9 +617,12 @@ fn eval_tier(
 
     conv_times_ms.sort_by(|a, b| a.total_cmp(b));
     let n = conv_times_ms.len().max(1);
-    let cp50 = conv_times_ms[n / 2];
-    let cp95 = conv_times_ms[(n * 95) / 100];
-    let cp99 = conv_times_ms[((n * 99) / 100).min(n - 1)];
+    let cp50 = conv_times_ms.get(n / 2).copied().unwrap_or(0.0);
+    let cp95 = conv_times_ms.get((n * 95) / 100).copied().unwrap_or(0.0);
+    let cp99 = conv_times_ms
+        .get(((n * 99) / 100).min(n - 1))
+        .copied()
+        .unwrap_or(0.0);
 
     let mut lm_times = timed.latencies_ms.lock().unwrap().clone();
     lm_times.sort_by(|a, b| a.total_cmp(b));

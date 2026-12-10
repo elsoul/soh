@@ -133,7 +133,7 @@ use soh_core::dict::compile::{PartEntry, Parts};
 use soh_core::dict::ranking::{
     PairPosition, RankingConfig, RankingPair, RankingParts, RankingPreference, MAX_WEIGHT, POS_ADJ,
     POS_ADJ_GARU, POS_AUX, POS_NOMINAL, POS_OTHER, POS_PART_CASE_TOPIC, POS_PART_CONJ,
-    POS_PART_FINAL, POS_SYMBOL, POS_VERB, POS_VERB_HOJO, POS_VERB_HOJO_CONTRACTED,
+    POS_PART_FINAL, POS_PROPER_NOUN, POS_SYMBOL, POS_VERB, POS_VERB_HOJO, POS_VERB_HOJO_CONTRACTED,
     POS_VERB_HOJO_POLITE,
 };
 use soh_core::dict::{Specials, WordClass};
@@ -220,8 +220,20 @@ pub const MANUAL_FILES: [&str; 2] = [
     "src/data/dictionary_manual/places.tsv",
     "src/data/dictionary_manual/words.tsv",
 ];
+/// Symbol readings and surfaces (`symbol.tsv`).
+pub const SYMBOL_DATA: &str = "src/data/symbol/symbol.tsv";
 /// Emoji readings and surfaces (`emoji_data.tsv`).
 pub const EMOJI_DATA: &str = "src/data/emoji/emoji_data.tsv";
+
+/// Cost of a primary (`GENERAL` / `OTHER`) symbol entry from `symbol.tsv`
+/// (e.g. `€`, `£`, `¥`, `$`, `¢`, `℃`, `％`, `＠`). Placed just ahead of
+/// [`SYMBOL_DICT_COST`] and [`EMOJI_COST`] so exact-reading lookup offers
+/// currency, unit, and everyday symbols ahead of emoji without ever displacing
+/// normal Japanese words or multi-word phrases at rank 1.
+pub const SYMBOL_DICT_PRIMARY_COST: i16 = 30_600;
+/// Cost of a standard (`SYMBOL` / `PARENTHESIS`) symbol entry from `symbol.tsv`
+/// (e.g. `→`, `※`, `〒`, `±`, `×`, `÷`, `∞`, `★`, `○`, `♪`, `©`, `™`, `®`).
+pub const SYMBOL_DICT_COST: i16 = 30_800;
 
 /// Cost of a non-ZWJ emoji entry from `emoji_data.tsv`.
 ///
@@ -308,7 +320,7 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
         None => String::from("ranking: none\n"),
     };
     format!(
-        "soh from-mozc rules 11\n\
+        "soh from-mozc rules 14\n\
          boundary.def folded into the connection costs of the sentence edges\n\
          unknown kana: {UNKNOWN_FEATURE}, cost {UNKNOWN_KANA_COST} + {UNKNOWN_KANA_COST_PER_CHAR} per character, \
          at most {UNKNOWN_KANA_MAX_CHARS} characters in one word\n\
@@ -319,6 +331,7 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
          no boundary between {NUMBER_FEATURE} and {COUNTER_FEATURE_PREFIX}\n\
          U+FF5E in a reading is written as U+301C\n\
          fullwidth romaji punctuation mirrored from ASCII: ?->？, !->！\n\
+         symbol_tsv: {SYMBOL_FEATURE}, cost {SYMBOL_DICT_PRIMARY_COST}/{SYMBOL_DICT_COST}, hiragana and U+30FC readings only\n\
          emoji: {SYMBOL_FEATURE}, cost {EMOJI_COST} (ZWJ {EMOJI_ZWJ_COST}), hiragana and U+30FC readings only\n\
          suffix 待ち (名詞,接尾,一般): cost offset {MACHI_SUFFIX_COST_OFFSET}\n\
          suffix 編 (名詞,接尾,一般): cost offset +{HEN_SUFFIX_COST_OFFSET}\n\
@@ -327,6 +340,7 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
          idiom 気のせい (きのせい, 名詞,一般,気 -> 名詞,非自立,一般,せい): cost offset {KINOSEI_IDIOM_COST_OFFSET}\n\
          dependent heteronym 外 (ほか, 名詞,非自立,副詞可能,外): cost offset +{HOKA_GAI_DEPENDENT_COST_OFFSET}\n\
          adnominal-to-noun-prefix connection cap: 連体詞 -> productive 接頭詞,名詞接続 capped by は/が offset over 名詞,一般\n\
+         sudachi: collision-safe non-redundant OOV & kana-only brand nouns (Tier-1 7800..12000 length-scaled, Tier-2 +250)\n\
          {ranking_line}"
     )
 }
@@ -360,6 +374,10 @@ pub struct Inputs {
     /// Optional Soh-maintained supplementary word lists (same `reading\tsurface\tpos`
     /// schema as `manual`, resolved via `user_pos.def`).
     pub extra_words: Option<ManualWords>,
+    /// Optional pre-streamed Apache-2.0 `SudachiDict` candidate batches.
+    pub sudachi: Option<SudachiInputs>,
+    /// `None` leaves `symbol.tsv` out.
+    pub symbols: Option<String>,
     /// `None` leaves `emoji_data.tsv` out.
     pub emoji: Option<String>,
     /// `None` leaves `section::RANKING` empty.
@@ -371,6 +389,12 @@ pub struct ManualWords {
     pub user_pos: String,
     /// One text per file of [`MANUAL_FILES`].
     pub files: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SudachiInputs {
+    pub user_pos: String,
+    pub batches: Vec<Vec<crate::sudachi::SudachiCandidate>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,6 +411,8 @@ pub enum InputFile {
     Manual(usize),
     /// The supplementary `--extra-words` text at this position.
     ExtraWords(usize),
+    Sudachi,
+    Symbols,
     Emoji,
     RankingPairs,
     RankingPreferences,
@@ -454,6 +480,9 @@ pub struct Report {
     pub manual_already_present: usize,
     pub extra_words_added: usize,
     pub extra_words_already_present: usize,
+    pub sudachi_added: usize,
+    pub symbols_added: usize,
+    pub symbol_readings_skipped: usize,
     pub emoji_added: usize,
     pub emoji_readings_skipped: usize,
     pub ranking_pair_rows: usize,
@@ -1226,6 +1255,123 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
         }
     }
 
+    if let Some(sudachi) = &inputs.sudachi {
+        use crate::sudachi::{is_pure_kana, select_collision_safe_entries, ExistingReadingSummary};
+        let names = parse_user_pos(&sudachi.user_pos, &id_of);
+        let mut existing_readings: HashMap<String, ExistingReadingSummary> =
+            HashMap::with_capacity(entries.len() / 2);
+        let mut existing_surfaces: HashSet<String> = HashSet::with_capacity(entries.len() / 2);
+        let mut common_mozc_pairs: HashSet<(String, String)> =
+            HashSet::with_capacity(entries.len() / 2);
+        for e in &entries {
+            let pure = is_pure_kana(&e.surface);
+            existing_readings
+                .entry(e.reading.clone())
+                .and_modify(|sum| {
+                    sum.all_pure_kana &= pure;
+                    if e.cost < sum.min_cost {
+                        sum.min_cost = e.cost;
+                    }
+                })
+                .or_insert(ExistingReadingSummary {
+                    all_pure_kana: pure,
+                    min_cost: e.cost,
+                });
+            existing_surfaces.insert(e.surface.clone());
+            if e.cost <= 9_500 {
+                common_mozc_pairs.insert((e.reading.clone(), e.surface.clone()));
+            }
+        }
+        let selected = select_collision_safe_entries(
+            &sudachi.batches,
+            &existing_readings,
+            &existing_surfaces,
+            &common_mozc_pairs,
+        );
+        for (reading, surface, spos, cost) in selected {
+            if filters
+                .iter()
+                .any(|(r, s)| r.matches_all(&reading) && s.matches_all(&surface))
+            {
+                report.filtered_out += 1;
+                continue;
+            }
+            let pos_name = spos.user_pos_name();
+            let Some(&id) = names.get(pos_name).or_else(|| id_of.get(pos_name)) else {
+                return fail(InputFile::Sudachi, 0, UnknownPartOfSpeech);
+            };
+            entries.push(PartEntry {
+                reading: typed_reading(&reading, &mut report),
+                surface,
+                left: id,
+                right: id,
+                cost,
+            });
+            report.sudachi_added += 1;
+        }
+    }
+
+    if let Some(symbols) = &inputs.symbols {
+        let mut seen_symbol_pairs: HashSet<(String, String)> = entries
+            .iter()
+            .map(|e| (e.reading.clone(), e.surface.clone()))
+            .collect();
+        for (index, raw) in symbols.lines().enumerate() {
+            let content = raw.trim_end_matches('\r');
+            if content.trim().is_empty() || content.starts_with('#') || content.starts_with("POS\t")
+            {
+                continue;
+            }
+            let mut fields = content.split('\t');
+            let (Some(_pos), Some(surface), Some(readings)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                return fail(InputFile::Symbols, index + 1, FieldCount);
+            };
+            let _desc = fields.next();
+            let _add_desc = fields.next();
+            let category = fields.next().unwrap_or("").trim();
+            let surface = surface.trim();
+            if surface.is_empty() {
+                continue;
+            }
+            let is_primary = category
+                .split_whitespace()
+                .any(|c| matches!(c, "GENERAL" | "OTHER"));
+            let cost = if is_primary {
+                SYMBOL_DICT_PRIMARY_COST
+            } else {
+                SYMBOL_DICT_COST
+            };
+            for token in readings.split_whitespace() {
+                let rewritten = token.contains(FULLWIDTH_TILDE);
+                let reading = if rewritten {
+                    token.replace(FULLWIDTH_TILDE, WAVE_DASH)
+                } else {
+                    token.to_owned()
+                };
+                if !is_emoji_reading(&reading) {
+                    report.symbol_readings_skipped += 1;
+                    continue;
+                }
+                if !seen_symbol_pairs.insert((reading.clone(), surface.to_owned())) {
+                    continue;
+                }
+                if rewritten {
+                    report.readings_rewritten += 1;
+                }
+                entries.push(PartEntry {
+                    reading,
+                    surface: surface.to_owned(),
+                    left: symbol_id,
+                    right: symbol_id,
+                    cost,
+                });
+                report.symbols_added += 1;
+            }
+        }
+    }
+
     if let Some(emoji) = &inputs.emoji {
         for (index, raw) in emoji.lines().enumerate() {
             let content = raw.trim_end_matches('\r');
@@ -1320,7 +1466,7 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
 }
 
 /// Maps one `id.def` feature string (`p1,p2,p3,p4,ctype,cform,base`) to its
-/// compact System A morphosyntactic & nominal class (`0..=12`).
+/// compact System A morphosyntactic & nominal/proper-noun class (`0..=13`).
 fn classify_pos_feature(feature: &str) -> u8 {
     let mut cols = feature.split(',');
     let p1 = cols.next().unwrap_or("");
@@ -1331,6 +1477,7 @@ fn classify_pos_feature(feature: &str) -> u8 {
     let cform = cols.next().unwrap_or("");
     let base = cols.next().unwrap_or("");
     match p1 {
+        "名詞" if p2 == "固有名詞" => POS_PROPER_NOUN,
         "名詞"
             if matches!(
                 p2,
@@ -1587,6 +1734,8 @@ mod tests {
                 files: vec![MANUAL.to_owned()],
             }),
             extra_words: None,
+            sudachi: None,
+            symbols: None,
             emoji: None,
             ranking: None,
         }
@@ -1848,6 +1997,12 @@ mod tests {
             InputFile::Manual(0),
             4,
             UnknownPartOfSpeech,
+        );
+        check(
+            &|i| i.symbols = Some("POS\tCHAR\tReading\n記号\t€\n".to_owned()),
+            InputFile::Symbols,
+            2,
+            FieldCount,
         );
         check(
             &|i| i.emoji = Some("# header\n\n1F525\t🔥\n".to_owned()),
@@ -2132,7 +2287,7 @@ mod tests {
         assert_eq!(shown, vec!["猫が", "犬を", "観る"]);
 
         let rules = own_rules_with_ranking(Some(RankingConfig::default()));
-        assert!(rules.contains("soh from-mozc rules 11"));
+        assert!(rules.contains("soh from-mozc rules 14"));
         assert!(rules.contains("rerank_n=30, pair_bonus=800, pref_bonus=50, window=3"));
         assert!(rules.contains("morphosyntax=true"));
     }
@@ -2142,11 +2297,23 @@ mod tests {
         assert_eq!(classify_pos_feature("BOS/EOS,*,*,*,*,*,*"), POS_OTHER);
         assert_eq!(classify_pos_feature("名詞,一般,*,*,*,*,*"), POS_NOMINAL);
         assert_eq!(classify_pos_feature("名詞,サ変接続,*,*,*,*,*"), POS_NOMINAL);
-        assert_eq!(classify_pos_feature("名詞,形容動詞語幹,*,*,*,*,*"), POS_NOMINAL);
-        assert_eq!(classify_pos_feature("名詞,非自立,副詞可能,*,*,*,外"), POS_NOMINAL);
+        assert_eq!(
+            classify_pos_feature("名詞,形容動詞語幹,*,*,*,*,*"),
+            POS_NOMINAL
+        );
+        assert_eq!(
+            classify_pos_feature("名詞,非自立,副詞可能,*,*,*,外"),
+            POS_NOMINAL
+        );
         assert_eq!(classify_pos_feature("名詞,接尾,一般,*,*,*,*"), POS_OTHER);
-        assert_eq!(classify_pos_feature("名詞,固有名詞,一般,*,*,*,*"), POS_OTHER);
-        assert_eq!(classify_pos_feature("名詞,数,アラビア数字,*,*,*,*"), POS_OTHER);
+        assert_eq!(
+            classify_pos_feature("名詞,固有名詞,一般,*,*,*,*"),
+            POS_PROPER_NOUN
+        );
+        assert_eq!(
+            classify_pos_feature("名詞,数,アラビア数字,*,*,*,*"),
+            POS_OTHER
+        );
         assert_eq!(classify_pos_feature("接頭詞,名詞接続,*,*,*,*,*"), POS_OTHER);
         assert_eq!(
             classify_pos_feature("動詞,自立,*,*,五段・カ行イ音便,基本形,*"),
@@ -2347,6 +2514,8 @@ mod tests {
             boundary: String::new(),
             manual: None,
             extra_words: None,
+            sudachi: None,
+            symbols: None,
             emoji: None,
             ranking: None,
         };
@@ -2410,6 +2579,8 @@ mod tests {
             boundary: String::new(),
             manual: None,
             extra_words: None,
+            sudachi: None,
+            symbols: None,
             emoji: None,
             ranking: None,
         };
@@ -2475,6 +2646,8 @@ mod tests {
             boundary: String::new(),
             manual: None,
             extra_words: None,
+            sudachi: None,
+            symbols: None,
             emoji: None,
             ranking: None,
         };

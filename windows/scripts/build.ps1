@@ -7,7 +7,7 @@
 param(
     [switch]$SkipCore,
     [switch]$SkipTests,
-    [string]$Version = "0.5.0",
+    [string]$Version = "0.6.0",
     [string]$DictPath = "",
     [string]$LmPath = ""
 )
@@ -60,9 +60,10 @@ $IncRoot = Join-Path $Root "include"
 $WinDir = Join-Path $Root "windows"
 $CommonFlags = @("/nologo", "/utf-8", "/std:c++17", "/MT", "/O2", "/EHsc", "/W4", "/WX", "/DUNICODE", "/D_UNICODE", "/DWIN32_LEAN_AND_MEAN", "/DNOMINMAX", "/DSOH_VERSION=$Version", "/I$IncRoot", "/I$WinDir")
 # Rust std's single-CGU staticlib references WinSock symbols in unused std::net
-# code; MSVC /OPT:REF strips them completely, and the dumpbin /imports audit
-# below enforces zero ws2_32.dll imports in the final soh-server.exe binary.
-$RustSysLibs = @("ws2_32.lib", "bcrypt.lib", "userenv.lib", "ntdll.lib", "advapi32.lib", "kernel32.lib")
+# code (stripped by MSVC /OPT:REF; dumpbin /imports below enforces zero ws2_32.dll
+# imports) and Win32 futex primitives (WaitOnAddress / WakeByAddress*) in
+# synchronization.lib for std::sync::{Mutex, Condvar} (LmPool).
+$RustSysLibs = @("ws2_32.lib", "bcrypt.lib", "synchronization.lib", "userenv.lib", "ntdll.lib", "advapi32.lib", "kernel32.lib")
 
 # 1. Compile Win32 resources (.rc -> .res) with official Soh icon.
 Write-Host "== Compiling Win32 resources (soh_server.res, soh_tsf.res)"

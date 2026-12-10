@@ -64,33 +64,84 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     }
 }
 
+/// Incremental SHA-256 hasher for streaming large dictionary CSVs without
+/// loading multi-hundred-megabyte files into memory at once.
+pub struct Hasher {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_bytes: u64,
+}
+
+impl Default for Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Hasher {
+    pub fn new() -> Self {
+        Self {
+            state: INITIAL_STATE,
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_bytes: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            if data.len() < need {
+                self.buf[self.buf_len..self.buf_len + data.len()].copy_from_slice(data);
+                self.buf_len += data.len();
+                return;
+            }
+            self.buf[self.buf_len..64].copy_from_slice(&data[..need]);
+            let block = self.buf;
+            compress(&mut self.state, &block);
+            self.buf_len = 0;
+            data = &data[need..];
+        }
+        let (blocks, rest) = data.as_chunks::<64>();
+        for block in blocks {
+            compress(&mut self.state, block);
+        }
+        if !rest.is_empty() {
+            self.buf[..rest.len()].copy_from_slice(rest);
+            self.buf_len = rest.len();
+        }
+    }
+
+    pub fn finish_hex(mut self) -> (String, u64) {
+        let mut tail = [0u8; 128];
+        tail[..self.buf_len].copy_from_slice(&self.buf[..self.buf_len]);
+        tail[self.buf_len] = 0x80;
+        let padded = if self.buf_len < 56 { 64 } else { 128 };
+        let bits = self.total_bytes.wrapping_mul(8);
+        tail[padded - 8..padded].copy_from_slice(&bits.to_be_bytes());
+        for block in tail[..padded].as_chunks::<64>().0 {
+            compress(&mut self.state, block);
+        }
+        let mut hex = String::with_capacity(64);
+        for word in self.state {
+            hex.push_str(&format!("{word:08x}"));
+        }
+        (hex, self.total_bytes)
+    }
+}
+
 /// The SHA-256 digest of `data`, as 64 lowercase hexadecimal digits.
 pub fn hex_digest(data: &[u8]) -> String {
-    let mut state = INITIAL_STATE;
-    let (blocks, rest) = data.as_chunks::<64>();
-    for block in blocks {
-        compress(&mut state, block);
-    }
-    // Padding: 0x80, zeroes, and the length in bits as 64 big-endian bits.
-    let mut tail = [0u8; 128];
-    tail[..rest.len()].copy_from_slice(rest);
-    tail[rest.len()] = 0x80;
-    let padded = if rest.len() < 56 { 64 } else { 128 };
-    let bits = (data.len() as u64).wrapping_mul(8);
-    tail[padded - 8..padded].copy_from_slice(&bits.to_be_bytes());
-    for block in tail[..padded].as_chunks::<64>().0 {
-        compress(&mut state, block);
-    }
-    let mut hex = String::with_capacity(64);
-    for word in state {
-        hex.push_str(&format!("{word:08x}"));
-    }
-    hex
+    let mut h = Hasher::new();
+    h.update(data);
+    h.finish_hex().0
 }
 
 #[cfg(test)]
 mod tests {
-    use super::hex_digest;
+    use super::{hex_digest, Hasher};
 
     #[test]
     fn the_standard_test_vectors() {
@@ -121,6 +172,28 @@ mod tests {
         for len in 0..200 {
             let data = vec![0x5au8; len];
             assert!(seen.insert(hex_digest(&data)), "length {len}");
+        }
+    }
+
+    #[test]
+    fn streaming_updates_match_single_shot_across_chunk_boundaries() {
+        let payload: Vec<u8> = (0usize..300)
+            .map(|i| (i.wrapping_mul(37).wrapping_add(11) & 0xff) as u8)
+            .collect();
+        for len in [
+            0usize, 1, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129, 299,
+        ] {
+            let slice = &payload[..len];
+            let expected = hex_digest(slice);
+            for chunk_size in [1usize, 2, 3, 7, 13, 31, 63, 64, 65, 127] {
+                let mut h = Hasher::new();
+                for chunk in slice.chunks(chunk_size) {
+                    h.update(chunk);
+                }
+                let (got_hex, got_bytes) = h.finish_hex();
+                assert_eq!(got_hex, expected, "len={len} chunk={chunk_size}");
+                assert_eq!(got_bytes, len as u64);
+            }
         }
     }
 }

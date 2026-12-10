@@ -2,26 +2,27 @@
 # Builds or stages the local small Japanese LM used by Soh's contextual reranker:
 #   target/lm/system.sohlm                           verified Q8_0 model (102.4 MB, .sohlm v2)
 #   target/lm/notices/llm-jp-3-Apache-2.0-LICENSE    upstream Apache-2.0 base license notice
-#   target/lm/notices/soh-lm-v2-NOTICE.txt           Soh-LM v2 Apache-2.0 provenance notice
+#   target/lm/notices/soh-lm-v{2,4}-NOTICE.txt       Soh-LM Apache-2.0 provenance notice
 #   target/lm/info.txt                               verified model metadata from bench_lm
 #
-# By default, installs the primary public model (`Soh-LM v2`, 102.4 MB Q8_0,
-# 100% Apache-2.0) pinned in `scripts/lm/manifest.tsv` directly from its SHA-256
-# verified prebuilt `.sohlm` release asset (no Python/NumPy required).
+# By default, installs `Soh-LM v4` (102.4 MB Q8_0, 100% Apache-2.0, pinned in
+# `scripts/lm/manifest-soh-lm-v4.tsv`) whenever staged locally or published on
+# GitHub Releases, falling back cleanly to the published `Soh-LM v2` asset
+# (`scripts/lm/manifest.tsv`) when `--fetch` runs prior to `soh-lm-v4` release
+# tag publication.
 #
-# Pass `--from-fp32` to download the full FP32 safetensors checkpoint (~384 MB
-# for v2 / ~150 MB for v1), compile `system.sohlm` locally via
+# Pass `--from-fp32` to download/use the full FP32 safetensors checkpoint (~384 MB
+# for v2/v4 / ~150 MB for v1), compile `system.sohlm` locally via
 # `scripts/lm/compile_sohlm.py`, and verify exact bit-for-bit SHA-256 parity
-# against the published `.sohlm` image.
+# against the pinned `.sohlm` image.
 #
-# Pass `--v1` to install the compact 39.2 MB `Soh-LM v1` model pinned in
-# `scripts/lm/manifest-soh-lm-v1.tsv`.
-#
-# Pass `--baseline-rinna` to build the original `v0.1.0-rinna`
-# `rinna/japanese-gpt2-xsmall` baseline pinned in `scripts/lm/manifest-rinna-v0.1.0.tsv`.
+# Pass `--v4` or `--v2` to select the 102.4 MB Llama tier explicitly, `--v1` to
+# install the compact 39.2 MB `Soh-LM v1` model (`scripts/lm/manifest-soh-lm-v1.tsv`),
+# or `--baseline-rinna` to build the original `v0.1.0-rinna` baseline.
 #
 # Usage:
-#   scripts/build-lm.sh [--fetch] [--prebuilt | --from-fp32] [--v1 | --baseline-rinna]
+#   scripts/build-lm.sh [--fetch] [--prebuilt | --from-fp32]
+#                       [--v4 | --v2 | --v1 | --baseline-rinna]
 #                       [--verify-pytorch | --skip-pytorch-verify]
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 cd "$SOH_ROOT"
@@ -29,7 +30,7 @@ cd "$SOH_ROOT"
 OUT="$SOH_ROOT/target/lm"
 fetch=0
 mode="prebuilt"
-model_variant="v2"
+model_variant="auto"
 verify_pytorch=auto
 
 for arg in "$@"; do
@@ -37,14 +38,38 @@ for arg in "$@"; do
     --fetch) fetch=1 ;;
     --prebuilt) mode="prebuilt" ;;
     --from-fp32) mode="from-fp32" ;;
+    --v4) model_variant="v4" ;;
+    --v2) model_variant="v2" ;;
     --v1) model_variant="v1" ;;
     --baseline-rinna) model_variant="rinna"; mode="from-fp32" ;;
     --verify-pytorch) verify_pytorch=1 ;;
     --skip-pytorch-verify) verify_pytorch=0 ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     *) echo "error: unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
+
+if [ "$model_variant" = "auto" ]; then
+  v4_src="${SOH_LM_SOURCE_DIR:-$SOH_ROOT/downloads/models/soh-lm-v4}"
+  v4_manifest="$SOH_ROOT/scripts/lm/manifest-soh-lm-v4.tsv"
+  if [ "$mode" = "prebuilt" ] && [ -f "$v4_src/soh-lm-v4.sohlm" ]; then
+    model_variant="v4"
+  elif [ "$mode" = "from-fp32" ] && [ -f "$v4_src/model.safetensors" ]; then
+    model_variant="v4"
+  elif [ "$fetch" = 1 ] && [ -f "$v4_manifest" ]; then
+    v4_base="$(awk -F'\t' '$1=="@source" {print $2}' "$v4_manifest")"
+    v4_rev="$(awk -F'\t' '$1=="@source" {print $3}' "$v4_manifest")"
+    v4_asset="$(awk -F'\t' '$1=="@prebuilt" {print $2}' "$v4_manifest")"
+    if curl -fsSLI --retry 1 "$v4_base/$v4_rev/$v4_asset" >/dev/null 2>&1; then
+      model_variant="v4"
+    else
+      echo "note: $v4_rev release asset not yet published at $v4_base/$v4_rev; falling back to verified Soh-LM v2"
+      model_variant="v2"
+    fi
+  else
+    model_variant="v2"
+  fi
+fi
 
 case "$model_variant" in
   rinna)
@@ -58,6 +83,10 @@ case "$model_variant" in
   v2)
     MANIFEST="$SOH_ROOT/scripts/lm/manifest.tsv"
     SOURCE="${SOH_LM_SOURCE_DIR:-$SOH_ROOT/downloads/models/soh-lm-v2}"
+    ;;
+  v4)
+    MANIFEST="$SOH_ROOT/scripts/lm/manifest-soh-lm-v4.tsv"
+    SOURCE="${SOH_LM_SOURCE_DIR:-$SOH_ROOT/downloads/models/soh-lm-v4}"
     ;;
 esac
 

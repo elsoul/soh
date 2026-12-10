@@ -604,7 +604,17 @@ impl Reading {
             is_kana_neighbor(c)
                 || matches!(
                     c,
-                    '。' | '、' | '！' | '？' | '（' | '）' | '「' | '」' | '・' | '\u{301C}' | '：' | '；'
+                    '。' | '、'
+                        | '！'
+                        | '？'
+                        | '（'
+                        | '）'
+                        | '「'
+                        | '」'
+                        | '・'
+                        | '\u{301C}'
+                        | '：'
+                        | '；'
                 )
         };
         let pure_vowel_of = |atom: &Atom| -> Option<char> {

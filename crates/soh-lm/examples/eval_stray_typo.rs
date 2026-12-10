@@ -13,8 +13,57 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use soh_core::composer::Composer;
-use soh_core::{Dictionary, Engine, Image, Reading};
+use soh_core::{Dictionary, Engine, Image, Reading, SentenceReranker};
 use soh_lm::SohLm;
+
+struct BudgetOverrideLm {
+    inner: SohLm,
+    budget_ms: u32,
+}
+
+impl SentenceReranker for BudgetOverrideLm {
+    fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+        self.inner
+            .score_candidates_relative(surfaces, self.budget_ms)
+    }
+
+    fn score_candidates_with_context(
+        &self,
+        left_context: &str,
+        surfaces: &[&str],
+        _budget_ms: u32,
+    ) -> Option<Vec<f32>> {
+        self.inner
+            .score_candidates_with_context(left_context, surfaces, self.budget_ms)
+    }
+
+    fn score_candidates_with_reading(
+        &self,
+        left_context: Option<&str>,
+        reading: &str,
+        surfaces: &[&str],
+        _budget_ms: u32,
+    ) -> Option<Vec<f32>> {
+        self.inner
+            .score_candidates_with_reading(left_context, reading, surfaces, self.budget_ms)
+    }
+
+    fn begin_conversion_scope(&self) {
+        self.inner.begin_conversion_scope();
+    }
+
+    fn end_conversion_scope(&self) {
+        self.inner.end_conversion_scope();
+    }
+
+    fn conversion_deadline_override_ms(&self) -> Option<u32> {
+        Some(self.budget_ms.saturating_mul(3))
+    }
+
+    fn label(&self) -> &str {
+        self.inner.label()
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
@@ -1028,6 +1077,7 @@ fn main() {
     let mut dict_path = PathBuf::from("target/dict/system.sohdict");
     let mut lm_path = PathBuf::from("target/lm/system.sohlm");
     let mut out_json: Option<PathBuf> = None;
+    let mut budget_ms: Option<u32> = None;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -1035,6 +1085,14 @@ fn main() {
             "--dict" => dict_path = PathBuf::from(args.next().expect("--dict value")),
             "--lm" => lm_path = PathBuf::from(args.next().expect("--lm value")),
             "--out-json" => out_json = Some(PathBuf::from(args.next().expect("--out-json value"))),
+            "--budget-ms" => {
+                budget_ms = Some(
+                    args.next()
+                        .expect("--budget-ms value")
+                        .parse::<u32>()
+                        .expect("valid u32 --budget-ms"),
+                );
+            }
             other => {
                 eprintln!("unknown argument: {other}");
                 std::process::exit(2);
@@ -1047,13 +1105,21 @@ fn main() {
     ))
     .expect("open system.sohdict");
     let engine = Engine::with_dictionary(dict);
-    let lm = SohLm::open(&lm_path).expect("open system.sohlm");
+    let raw_lm = SohLm::open(&lm_path).expect("open system.sohlm");
+    let lm_box: Box<dyn SentenceReranker> = match budget_ms {
+        Some(ms) => Box::new(BudgetOverrideLm {
+            inner: raw_lm,
+            budget_ms: ms,
+        }),
+        None => Box::new(raw_lm),
+    };
+    let lm: &dyn SentenceReranker = &*lm_box;
 
     let all = cases();
     // Warm up allocator / caches.
     {
         let warm = Reading::untyped("たとえばこのように");
-        let _ = engine.plan_with_lm(&warm, 0..warm.len(), Some(&lm));
+        let _ = engine.plan_with_lm(&warm, 0..warm.len(), Some(lm));
     }
 
     let mut intra_ok = 0usize;
@@ -1086,7 +1152,7 @@ fn main() {
             c.reading()
         };
         let t0 = Instant::now();
-        let plan = engine.plan_with_lm(&reading, 0..reading.len(), Some(&lm));
+        let plan = engine.plan_with_lm(&reading, 0..reading.len(), Some(lm));
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         latencies_ms.push(ms);
         let got: String = plan.segments.iter().map(|s| s.shown.as_str()).collect();

@@ -19,9 +19,11 @@ mod model;
 mod pool;
 mod tokenizer;
 
+use std::cell::RefCell;
 use std::io::Read;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use soh_core::SentenceReranker;
@@ -47,6 +49,17 @@ use format::{inspect_header_prefix, parse_file, ModelWeights};
 pub const MAX_READING_TRUNK_CHARS: usize = 32;
 use tokenizer::Tokenizer;
 
+static NEXT_LM_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CONV_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// Per-thread active conversion scopes `(lm_instance_id, scope_id, nesting_depth)`.
+    /// Keeping scope ownership thread-local with globally unique `u64` scope IDs
+    /// prevents two concurrent sessions sharing an `Arc<SohLm>` from ever reading
+    /// or retaining each other's intra-conversion KV/LSE cache.
+    static ACTIVE_CONV_SCOPES: RefCell<Vec<(u64, u64, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Immutable, thread-safe local small Japanese GPT-2 / Llama language model
 /// reranker (`.sohlm` v1 / v2).
 ///
@@ -54,11 +67,13 @@ use tokenizer::Tokenizer;
 /// a single byte buffer (`bytes`) so resident memory matches the `.sohlm` file
 /// size closely.
 pub struct SohLm {
+    instance_id: u64,
     bytes: Vec<u8>,
     header: Header,
     label: String,
     tokenizer: Tokenizer,
     weights: ModelWeights,
+    deadline_override_ms: Option<u32>,
     /// Reusable per-conversion numerical scratch buffers (never holds user text)
     /// so repeated `Space` conversions avoid per-call multi-MiB `mmap`/`munmap`
     /// page faults and cross-core TLB shootdowns. Lazily populated on first use.
@@ -115,7 +130,27 @@ impl SohLm {
             .read_to_end(&mut bytes)
             .map_err(|_| LmError::Io)?;
 
-        SohLm::from_bytes(bytes)
+        let lm = SohLm::from_bytes(bytes)?;
+        lm.warmup_runtime_buffers();
+        Ok(lm)
+    }
+
+    /// Pre-allocates and pre-faults `PrefixKvCache` (~66–82 MiB), activation
+    /// scratch buffers, and `LmPool` worker thread tile buffers (+ interactive
+    /// thread priority) during [`SohLm::open`] (which runs off the typing path
+    /// on background loader threads in macOS, Linux, and Windows hosts), then
+    /// immediately exits the conversion scope so all touched slots are zeroized.
+    ///
+    /// Prevents a user's very first conversion from paying ~50 ms of OS
+    /// `VirtualAlloc`/`mmap` zero-page faults inside the 80 ms interactive budget.
+    fn warmup_runtime_buffers(&self) {
+        if self.header.n_embd < 256 {
+            return;
+        }
+        const WARMUP_SURFACES: [&str; 8] = ["。", "、", "あ", "い", "う", "え", "お", "か"];
+        <Self as soh_core::SentenceReranker>::begin_conversion_scope(self);
+        let _ = self.score_candidates(&WARMUP_SURFACES, 5_000);
+        <Self as soh_core::SentenceReranker>::end_conversion_scope(self);
     }
 
     /// Validates and constructs a [`SohLm`] from an in-memory `.sohlm` image.
@@ -127,12 +162,20 @@ impl SohLm {
         let tokenizer = Tokenizer::build(&header, &parsed.pieces, parsed.charsmap)?;
         let weights = parsed.weights;
         let pool_threads = pool::recommended_threads(header.n_embd as usize);
+        let deadline_override_ms = std::env::var("SOH_LM_DEADLINE_MS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u32>().ok())
+            .filter(|&ms| ms > 0)
+            .map(|ms| ms.clamp(100, 15_000));
+        let instance_id = NEXT_LM_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
         Ok(SohLm {
+            instance_id,
             bytes,
             header,
             label,
             tokenizer,
             weights,
+            deadline_override_ms,
             scratch: Mutex::new(model::ScratchBuffers::with_threads(pool_threads)),
         })
     }
@@ -324,14 +367,37 @@ impl SohLm {
         self.score_sequences_with_deadline(&sequences, 0, deadline)
     }
 
+    #[inline]
+    fn current_thread_scope_id(&self) -> u64 {
+        ACTIVE_CONV_SCOPES.with(|cell| {
+            cell.borrow()
+                .iter()
+                .find(|&&(id, _, _)| id == self.instance_id)
+                .map_or(0, |&(_, sid, _)| sid)
+        })
+    }
+
     fn score_sequences_with_deadline(
         &self,
         sequences: &[Vec<u32>],
         score_from_pos: usize,
         deadline: Option<Instant>,
     ) -> Option<Vec<f32>> {
-        if let Ok(mut guard) = self.scratch.try_lock() {
-            model::score_sequences(
+        let caller_scope_id = self.current_thread_scope_id();
+        let allow_kv_cache = caller_scope_id != 0;
+        let maybe_guard = match self.scratch.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut guard) = maybe_guard {
+            if !allow_kv_cache {
+                guard.clear_kv_cache();
+            } else if guard.kv_cache.owner_scope_id() != caller_scope_id {
+                guard.clear_kv_cache();
+                guard.kv_cache.set_owner_scope_id(caller_scope_id);
+            }
+            model::score_sequences_cached(
                 &self.bytes,
                 &self.header,
                 &self.weights,
@@ -339,6 +405,7 @@ impl SohLm {
                 score_from_pos,
                 deadline,
                 &mut guard,
+                allow_kv_cache,
             )
         } else {
             let mut local = model::ScratchBuffers::default();
@@ -503,6 +570,50 @@ impl SentenceReranker for SohLm {
         budget_ms: u32,
     ) -> Option<Vec<f32>> {
         SohLm::score_candidates_with_reading(self, left_context, reading, surfaces, budget_ms)
+    }
+
+    fn begin_conversion_scope(&self) {
+        let lm_id = self.instance_id;
+        ACTIVE_CONV_SCOPES.with(|cell| {
+            let mut scopes = cell.borrow_mut();
+            if let Some(entry) = scopes.iter_mut().find(|(id, _, _)| *id == lm_id) {
+                entry.2 = entry.2.saturating_add(1);
+            } else {
+                let mut sid = NEXT_CONV_SCOPE_ID.fetch_add(1, Ordering::Relaxed);
+                if sid == 0 {
+                    sid = NEXT_CONV_SCOPE_ID.fetch_add(1, Ordering::Relaxed);
+                }
+                scopes.push((lm_id, sid, 1));
+            }
+        });
+    }
+
+    fn end_conversion_scope(&self) {
+        let lm_id = self.instance_id;
+        let exiting_sid = ACTIVE_CONV_SCOPES.with(|cell| {
+            let mut scopes = cell.borrow_mut();
+            if let Some(pos) = scopes.iter().position(|&(id, _, _)| id == lm_id) {
+                if scopes[pos].2 > 1 {
+                    scopes[pos].2 -= 1;
+                    None
+                } else {
+                    let (_, sid, _) = scopes.swap_remove(pos);
+                    Some(sid)
+                }
+            } else {
+                Some(0)
+            }
+        });
+        if let Some(sid) = exiting_sid {
+            let mut guard = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+            if sid == 0 || guard.kv_cache.owner_scope_id() == sid {
+                guard.clear_kv_cache();
+            }
+        }
+    }
+
+    fn conversion_deadline_override_ms(&self) -> Option<u32> {
+        self.deadline_override_ms
     }
 
     fn label(&self) -> &str {
@@ -711,6 +822,15 @@ mod tests {
                 self.0
                     .score_candidates_with_context(left_context, surfaces, 5_000)
             }
+            fn begin_conversion_scope(&self) {
+                SentenceReranker::begin_conversion_scope(self.0.as_ref());
+            }
+            fn end_conversion_scope(&self) {
+                SentenceReranker::end_conversion_scope(self.0.as_ref());
+            }
+            fn conversion_deadline_override_ms(&self) -> Option<u32> {
+                Some(5_000)
+            }
             fn label(&self) -> &str {
                 self.0.label()
             }
@@ -842,6 +962,15 @@ mod tests {
             ) -> Option<Vec<f32>> {
                 self.0
                     .score_candidates_with_context(left_context, surfaces, 5_000)
+            }
+            fn begin_conversion_scope(&self) {
+                SentenceReranker::begin_conversion_scope(self.0.as_ref());
+            }
+            fn end_conversion_scope(&self) {
+                SentenceReranker::end_conversion_scope(self.0.as_ref());
+            }
+            fn conversion_deadline_override_ms(&self) -> Option<u32> {
+                Some(5_000)
             }
             fn label(&self) -> &str {
                 self.0.label()
@@ -1101,6 +1230,15 @@ mod tests {
                 self.0
                     .score_candidates_with_context(left_context, surfaces, 5_000)
             }
+            fn begin_conversion_scope(&self) {
+                SentenceReranker::begin_conversion_scope(self.0.as_ref());
+            }
+            fn end_conversion_scope(&self) {
+                SentenceReranker::end_conversion_scope(self.0.as_ref());
+            }
+            fn conversion_deadline_override_ms(&self) -> Option<u32> {
+                Some(5_000)
+            }
             fn label(&self) -> &str {
                 self.0.label()
             }
@@ -1163,6 +1301,15 @@ mod tests {
             ) -> Option<Vec<f32>> {
                 self.0
                     .score_candidates_with_context(left_context, surfaces, 5_000)
+            }
+            fn begin_conversion_scope(&self) {
+                SentenceReranker::begin_conversion_scope(self.0.as_ref());
+            }
+            fn end_conversion_scope(&self) {
+                SentenceReranker::end_conversion_scope(self.0.as_ref());
+            }
+            fn conversion_deadline_override_ms(&self) -> Option<u32> {
+                Some(5_000)
             }
             fn label(&self) -> &str {
                 self.0.label()
@@ -1445,9 +1592,9 @@ mod tests {
         let dict = soh_core::Dictionary::from_image(soh_core::Image::new(dict_bytes))
             .expect("open system.sohdict");
         let engine = soh_core::Engine::with_dictionary(dict);
-        let lm = SohLm::open(&lm_path).expect("open system.sohlm");
-        struct GenerousLm(SohLm);
-        impl soh_core::SentenceReranker for GenerousLm {
+        let raw_lm = SohLm::open(&lm_path).expect("open system.sohlm");
+        struct GenerousReadingLm(SohLm);
+        impl soh_core::SentenceReranker for GenerousReadingLm {
             fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
                 self.0.score_candidates(surfaces, 5_000)
             }
@@ -1460,11 +1607,35 @@ mod tests {
                 self.0
                     .score_candidates_with_context(left_context, surfaces, 5_000)
             }
+            fn score_candidates_with_reading(
+                &self,
+                left_context: Option<&str>,
+                reading: &str,
+                surfaces: &[&str],
+                _budget_ms: u32,
+            ) -> Option<Vec<f32>> {
+                soh_core::SentenceReranker::score_candidates_with_reading(
+                    &self.0,
+                    left_context,
+                    reading,
+                    surfaces,
+                    5_000,
+                )
+            }
+            fn begin_conversion_scope(&self) {
+                soh_core::SentenceReranker::begin_conversion_scope(&self.0);
+            }
+            fn end_conversion_scope(&self) {
+                soh_core::SentenceReranker::end_conversion_scope(&self.0);
+            }
+            fn conversion_deadline_override_ms(&self) -> Option<u32> {
+                Some(5_000)
+            }
             fn label(&self) -> &str {
                 self.0.label()
             }
         }
-        let glm = GenerousLm(lm);
+        let glm = GenerousReadingLm(raw_lm);
 
         let convert = |keys: &str| -> (String, soh_core::ConversionPlan, soh_core::Reading) {
             let mut c = soh_core::composer::Composer::new();
@@ -1555,6 +1726,15 @@ mod tests {
             ) -> Option<Vec<f32>> {
                 self.0
                     .score_candidates_with_context(left_context, surfaces, 5_000)
+            }
+            fn begin_conversion_scope(&self) {
+                SentenceReranker::begin_conversion_scope(self.0.as_ref());
+            }
+            fn end_conversion_scope(&self) {
+                SentenceReranker::end_conversion_scope(self.0.as_ref());
+            }
+            fn conversion_deadline_override_ms(&self) -> Option<u32> {
+                Some(5_000)
             }
             fn label(&self) -> &str {
                 self.0.label()
@@ -1648,6 +1828,15 @@ mod tests {
             ) -> Option<Vec<f32>> {
                 self.0
                     .score_candidates_with_context(left_context, surfaces, 5_000)
+            }
+            fn begin_conversion_scope(&self) {
+                SentenceReranker::begin_conversion_scope(self.0.as_ref());
+            }
+            fn end_conversion_scope(&self) {
+                SentenceReranker::end_conversion_scope(self.0.as_ref());
+            }
+            fn conversion_deadline_override_ms(&self) -> Option<u32> {
+                Some(5_000)
             }
             fn label(&self) -> &str {
                 self.0.label()
@@ -1926,6 +2115,15 @@ mod tests {
                 self.0
                     .score_candidates_with_context(left_context, surfaces, 5_000)
             }
+            fn begin_conversion_scope(&self) {
+                soh_core::SentenceReranker::begin_conversion_scope(&self.0);
+            }
+            fn end_conversion_scope(&self) {
+                soh_core::SentenceReranker::end_conversion_scope(&self.0);
+            }
+            fn conversion_deadline_override_ms(&self) -> Option<u32> {
+                Some(5_000)
+            }
             fn label(&self) -> &str {
                 self.0.label()
             }
@@ -2152,7 +2350,14 @@ mod tests {
         for b in 0u16..256 {
             pieces.push((format!("<0x{b:02X}>"), PIECE_TYPE_BYTE, -127.5));
         }
-        for (txt, sc) in [("▁", -1.0), ("あ", -1.5), ("い", -1.5), ("漢", -1.2), ("字", -1.2), ("漢字", -1.8)] {
+        for (txt, sc) in [
+            ("▁", -1.0),
+            ("あ", -1.5),
+            ("い", -1.5),
+            ("漢", -1.2),
+            ("字", -1.2),
+            ("漢字", -1.8),
+        ] {
             pieces.push((txt.to_owned(), PIECE_TYPE_NORMAL, sc));
         }
         let v = pieces.len();
@@ -2259,6 +2464,617 @@ mod tests {
                     "pair ({i},{j}): d_full={d_full} d_cond={d_cond}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn conversion_scoped_prefix_kv_cache_matches_uncached_deltas_and_zeroizes_on_exit() {
+        for quant in [QUANT_Q8_0, QUANT_Q6_0] {
+            let bytes =
+                tiny_synthetic_llama_sohlm("test-kv-cache+123456789abc", quant, 1, true, 1.19);
+            let lm = SohLm::from_bytes(bytes).expect("open synthetic llama");
+
+            let ctx = "あい漢字あい";
+            let pass1 = ["漢字あい漢", "漢字ああい", "あい漢字漢"];
+            // Include both shared-prefix edits and a word-0 divergent probe ("あ漢字あい").
+            let pass2 = ["漢字あい漢", "漢字あい字", "あ漢字あい"];
+            // Stage-7 veto pair: both candidates already visited in Pass 1 / Pass 2!
+            let veto_pair = ["漢字あい漢", "漢字あい字"];
+
+            // 1. Standalone uncached reference scores (outside any conversion scope).
+            let ref_p1 = lm
+                .score_candidates_with_context(ctx, &pass1, 5_000)
+                .expect("uncached pass 1");
+            let ref_p2 = lm
+                .score_candidates_with_context(ctx, &pass2, 5_000)
+                .expect("uncached pass 2");
+            let ref_veto = lm
+                .score_candidates_with_context(ctx, &veto_pair, 5_000)
+                .expect("uncached veto");
+            {
+                let guard = lm.scratch.lock().unwrap();
+                assert_eq!(guard.kv_cache.cached_token_count(), 0);
+                assert!(!guard.kv_cache.has_nonzero_kv());
+            }
+
+            // 2. Direct low-level stats check: full-trie KV + LSE reuse across Pass 1 -> Pass 2 -> Veto.
+            let seqs1 = fit_left_context_sequences(
+                &lm.tokenizer,
+                ctx,
+                &pass1,
+                lm.header.n_positions as usize,
+            )
+            .unwrap();
+            let seqs2 = fit_left_context_sequences(
+                &lm.tokenizer,
+                ctx,
+                &pass2,
+                lm.header.n_positions as usize,
+            )
+            .unwrap();
+            let seqs_veto = fit_left_context_sequences(
+                &lm.tokenizer,
+                ctx,
+                &veto_pair,
+                lm.header.n_positions as usize,
+            )
+            .unwrap();
+            let lcp1 = longest_common_prefix_len(&seqs1);
+            let lcp2 = longest_common_prefix_len(&seqs2);
+            let lcp_v = longest_common_prefix_len(&seqs_veto);
+            let mut local_scratch = model::ScratchBuffers::default();
+            let (_s1, st1) = model::score_sequences_with_stats_cached(
+                &lm.bytes,
+                &lm.header,
+                &lm.weights,
+                &seqs1,
+                lcp1.saturating_sub(1),
+                None,
+                &mut local_scratch,
+                true,
+            )
+            .unwrap();
+            assert_eq!(st1.cached_prefix_nodes, 0);
+            assert_eq!(st1.cached_lse_nodes, 0);
+            assert_eq!(local_scratch.kv_cache.cached_token_count(), st1.total_nodes);
+
+            let (s2_cached, st2) = model::score_sequences_with_stats_cached(
+                &lm.bytes,
+                &lm.header,
+                &lm.weights,
+                &seqs2,
+                lcp2.saturating_sub(1),
+                None,
+                &mut local_scratch,
+                true,
+            )
+            .unwrap();
+            assert!(
+                st2.cached_prefix_nodes > lcp2.saturating_sub(1),
+                "full-trie KV cache must reuse nodes beyond batch LCP"
+            );
+            assert!(
+                st2.cached_lse_nodes > 0,
+                "LSE cache must reuse already-swept lm_head parent nodes"
+            );
+            for i in 0..pass2.len() {
+                for j in 0..pass2.len() {
+                    let d_ref = ref_p2[i] - ref_p2[j];
+                    let d_got = s2_cached[i] - s2_cached[j];
+                    assert!(
+                        (d_ref - d_got).abs() < 1e-4,
+                        "synthetic quant={quant} pair ({i},{j}): d_ref={d_ref} d_got={d_got}"
+                    );
+                }
+            }
+
+            // Stage-7 veto pair hits 100% of KV nodes (0 Llama layers) and 100% of LSE nodes (0 lm_head sweeps).
+            let (sv_cached, st_v) = model::score_sequences_with_stats_cached(
+                &lm.bytes,
+                &lm.header,
+                &lm.weights,
+                &seqs_veto,
+                lcp_v.saturating_sub(1),
+                None,
+                &mut local_scratch,
+                true,
+            )
+            .unwrap();
+            assert_eq!(st_v.cached_prefix_nodes, st_v.total_nodes);
+            assert_eq!(st_v.cached_lse_nodes, st_v.lm_head_nodes);
+            assert!(
+                ((ref_veto[0] - ref_veto[1]) - (sv_cached[0] - sv_cached[1])).abs() < 1e-4,
+                "veto delta mismatch for quant={quant}"
+            );
+
+            // 2b. `no_ctx` word-0 (`k = 0`) divergence check (`lcp == 1`, just `[BOS]`).
+            local_scratch.clear_kv_cache();
+            let noctx_p1: Vec<Vec<u32>> =
+                pass1.iter().map(|s| lm.tokenizer.encode(s, true)).collect();
+            let noctx_p2: Vec<Vec<u32>> =
+                pass2.iter().map(|s| lm.tokenizer.encode(s, true)).collect();
+            let ref_noctx_p2 = lm
+                .score_candidates_relative(&pass2, 5_000)
+                .expect("uncached noctx p2");
+            let lcp_np1 = longest_common_prefix_len(&noctx_p1);
+            let lcp_np2 = longest_common_prefix_len(&noctx_p2);
+            assert!(
+                lcp_np2 <= 2,
+                "word-0 edit collapses no_ctx batch LCP to [BOS] (plus optional dummy prefix), got {lcp_np2}"
+            );
+            let _ = model::score_sequences_with_stats_cached(
+                &lm.bytes,
+                &lm.header,
+                &lm.weights,
+                &noctx_p1,
+                lcp_np1.saturating_sub(1),
+                None,
+                &mut local_scratch,
+                true,
+            )
+            .unwrap();
+            let (s_np2, st_np2) = model::score_sequences_with_stats_cached(
+                &lm.bytes,
+                &lm.header,
+                &lm.weights,
+                &noctx_p2,
+                lcp_np2.saturating_sub(1),
+                None,
+                &mut local_scratch,
+                true,
+            )
+            .unwrap();
+            assert!(
+                st_np2.cached_prefix_nodes >= noctx_p2[0].len().saturating_sub(1),
+                "no_ctx word-0 edit must still reuse 100% of pass1_best's trie nodes"
+            );
+            for i in 0..pass2.len() {
+                for j in 0..pass2.len() {
+                    let d_ref = ref_noctx_p2[i] - ref_noctx_p2[j];
+                    let d_got = s_np2[i] - s_np2[j];
+                    assert!(
+                        (d_ref - d_got).abs() < 1e-4,
+                        "no_ctx quant={quant} pair ({i},{j}): d_ref={d_ref} d_got={d_got}"
+                    );
+                }
+            }
+
+            // Mid-pass expired deadline aborts cleanly without poisoning existing cached nodes.
+            let expired = Instant::now().checked_sub(Duration::from_millis(1));
+            assert!(model::score_sequences_with_stats_cached(
+                &lm.bytes,
+                &lm.header,
+                &lm.weights,
+                &seqs2,
+                lcp2.saturating_sub(1),
+                expired,
+                &mut local_scratch,
+                true,
+            )
+            .is_none());
+
+            // 3. End-to-end SentenceReranker scope lifecycle + zeroization check.
+            SentenceReranker::begin_conversion_scope(&lm);
+            let scoped_p1 = lm
+                .score_candidates_with_context(ctx, &pass1, 5_000)
+                .expect("scoped pass 1");
+            {
+                let guard = lm.scratch.lock().unwrap();
+                assert!(guard.kv_cache.cached_token_count() > 0);
+                assert!(guard.kv_cache.has_nonzero_kv());
+            }
+            let scoped_p2 = lm
+                .score_candidates_with_context(ctx, &pass2, 5_000)
+                .expect("scoped pass 2");
+            let scoped_veto = lm
+                .score_candidates_with_context(ctx, &veto_pair, 5_000)
+                .expect("scoped veto");
+            SentenceReranker::end_conversion_scope(&lm);
+            {
+                let guard = lm.scratch.lock().unwrap();
+                assert_eq!(
+                    guard.kv_cache.cached_token_count(),
+                    0,
+                    "token IDs must be cleared immediately on scope exit"
+                );
+                assert!(
+                    !guard.kv_cache.has_nonzero_kv(),
+                    "KV/hidden/LSE buffers must be zeroized immediately on scope exit"
+                );
+            }
+            for i in 0..pass1.len() {
+                for j in 0..pass1.len() {
+                    assert!(((ref_p1[i] - ref_p1[j]) - (scoped_p1[i] - scoped_p1[j])).abs() < 1e-4);
+                }
+            }
+            for i in 0..pass2.len() {
+                for j in 0..pass2.len() {
+                    assert!(((ref_p2[i] - ref_p2[j]) - (scoped_p2[i] - scoped_p2[j])).abs() < 1e-4);
+                }
+            }
+            assert!(((ref_veto[0] - ref_veto[1]) - (scoped_veto[0] - scoped_veto[1])).abs() < 1e-4);
+        }
+
+        // 4. Real 102.4 MB `Soh-LM v2` multi-pass (including word-0 divergence + veto) parity & zeroization check.
+        let real_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/lm/system.sohlm");
+        if real_path.is_file() {
+            let real_lm = SohLm::open(&real_path).expect("open system.sohlm");
+            if real_lm.info().arch_kind == ARCH_LLAMA {
+                {
+                    let guard = real_lm.scratch.lock().unwrap();
+                    assert!(
+                        guard.kv_cache.is_preallocated(),
+                        "SohLm::open must pre-allocate and pre-fault PrefixKvCache off the typing path"
+                    );
+                    assert_eq!(guard.kv_cache.cached_token_count(), 0);
+                    assert!(
+                        !guard.kv_cache.has_nonzero_kv(),
+                        "SohLm::open warmup must leave zero residual KV/token state"
+                    );
+                }
+                let r_ctx = "今回のリリースに向けて社内で設計書と仕様書を確認したうえで、";
+                let r_p1 = [
+                    "機関の記録を更新する方針とした。",
+                    "期間の記録を更新する方針とした。",
+                    "機関の記録を行進する方針とした。",
+                ];
+                let r_p2 = [
+                    "期間の記録を更新する方針とした。",
+                    "貴館の記録を更新する方針とした。",
+                    "期間の記録を更新する方針にした。",
+                ];
+                let r_veto = [
+                    "期間の記録を更新する方針とした。",
+                    "機関の記録を更新する方針とした。",
+                ];
+                let uncached_p2 = real_lm
+                    .score_candidates_with_context(r_ctx, &r_p2, 5_000)
+                    .expect("real uncached p2");
+                let uncached_noctx_p2 = real_lm
+                    .score_candidates_relative(&r_p2, 5_000)
+                    .expect("real uncached noctx p2");
+                let uncached_veto = real_lm
+                    .score_candidates_with_context(r_ctx, &r_veto, 5_000)
+                    .expect("real uncached veto");
+
+                SentenceReranker::begin_conversion_scope(&real_lm);
+                let _ = real_lm
+                    .score_candidates_with_context(r_ctx, &r_p1, 5_000)
+                    .expect("real scoped p1");
+                let cached_p2 = real_lm
+                    .score_candidates_with_context(r_ctx, &r_p2, 5_000)
+                    .expect("real scoped p2");
+                let cached_veto = real_lm
+                    .score_candidates_with_context(r_ctx, &r_veto, 5_000)
+                    .expect("real scoped veto");
+                SentenceReranker::end_conversion_scope(&real_lm);
+                {
+                    let guard = real_lm.scratch.lock().unwrap();
+                    assert_eq!(guard.kv_cache.cached_token_count(), 0);
+                    assert!(!guard.kv_cache.has_nonzero_kv());
+                }
+
+                SentenceReranker::begin_conversion_scope(&real_lm);
+                let _ = real_lm
+                    .score_candidates_relative(&r_p1, 5_000)
+                    .expect("real scoped noctx p1");
+                let cached_noctx_p2 = real_lm
+                    .score_candidates_relative(&r_p2, 5_000)
+                    .expect("real scoped noctx p2");
+                SentenceReranker::end_conversion_scope(&real_lm);
+                {
+                    let guard = real_lm.scratch.lock().unwrap();
+                    assert_eq!(guard.kv_cache.cached_token_count(), 0);
+                    assert!(!guard.kv_cache.has_nonzero_kv());
+                }
+
+                for i in 0..r_p2.len() {
+                    for j in 0..r_p2.len() {
+                        let d_u = uncached_p2[i] - uncached_p2[j];
+                        let d_c = cached_p2[i] - cached_p2[j];
+                        assert!(
+                            (d_u - d_c).abs() < 1e-3,
+                            "real Soh-LM v2 ctx pair ({i},{j}): d_u={d_u} d_c={d_c}"
+                        );
+                        let dn_u = uncached_noctx_p2[i] - uncached_noctx_p2[j];
+                        let dn_c = cached_noctx_p2[i] - cached_noctx_p2[j];
+                        assert!(
+                            (dn_u - dn_c).abs() < 1e-3,
+                            "real Soh-LM v2 noctx word-0 pair ({i},{j}): dn_u={dn_u} dn_c={dn_c}"
+                        );
+                    }
+                }
+                assert!(
+                    ((uncached_veto[0] - uncached_veto[1]) - (cached_veto[0] - cached_veto[1]))
+                        .abs()
+                        < 1e-3
+                );
+
+                // End-to-end Engine::plan_with_context_and_lm RAII zeroization & val500 homophone check.
+                let dict_path =
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dict/system.sohdict");
+                if dict_path.is_file() {
+                    let dict_bytes = std::fs::read(&dict_path).expect("read system.sohdict");
+                    let dict = soh_core::Dictionary::from_image(soh_core::Image::new(dict_bytes))
+                        .expect("open system.sohdict");
+                    let engine = soh_core::Engine::with_dictionary(dict);
+                    for (reading_str, want) in [
+                        (
+                            "ひじょうにせんえいながぞうがえられます。",
+                            "非常に鮮鋭な画像が得られます。",
+                        ),
+                        ("せんえいかするたいりつ", "先鋭化する対立"),
+                        ("ごうほうおよびほうきゅう", "号俸及び俸給"),
+                        ("ごうほうてきなてつづき", "合法的な手続き"),
+                    ] {
+                        let r = soh_core::Reading::untyped(reading_str);
+                        let plan =
+                            engine.plan_with_context_and_lm(&r, 0..r.len(), None, Some(&real_lm));
+                        let got: String = plan.segments.iter().map(|s| s.shown.as_str()).collect();
+                        assert_eq!(got, want, "reading={reading_str}");
+                        let guard = real_lm.scratch.lock().unwrap();
+                        assert_eq!(
+                            guard.kv_cache.cached_token_count(),
+                            0,
+                            "Engine::plan_with RAII guard must clear cached tokens on exit"
+                        );
+                        assert!(
+                            !guard.kv_cache.has_nonzero_kv(),
+                            "Engine::plan_with RAII guard must zeroize KV/LSE buffers on exit"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn concurrent_scopes_and_poisoned_scratch_isolate_and_zeroize_kv_cache() {
+        use std::sync::{Arc, Barrier};
+
+        let bytes =
+            tiny_synthetic_llama_sohlm("test-concurrent-kv+12345678", QUANT_Q8_0, 1, true, 1.19);
+        let lm = Arc::new(SohLm::from_bytes(bytes).expect("open synthetic llama"));
+
+        let ctx_a = "あい漢字あい";
+        let cands_a = ["漢字あい漢", "漢字あい字", "あ漢字あい"];
+        let ctx_b = "字漢字あいあ";
+        let cands_b = ["あい漢字漢", "漢字ああい", "字あい漢字"];
+        let ref_a = lm
+            .score_candidates_with_context(ctx_a, &cands_a, 5_000)
+            .unwrap();
+        let ref_b = lm
+            .score_candidates_with_context(ctx_b, &cands_b, 5_000)
+            .unwrap();
+
+        // 1. Two threads sharing one `Arc<SohLm>` with interleaved scope lifecycles.
+        let barrier = Arc::new(Barrier::new(2));
+        let lm_a = Arc::clone(&lm);
+        let bar_a = Arc::clone(&barrier);
+        let t_a = std::thread::spawn(move || {
+            SentenceReranker::begin_conversion_scope(lm_a.as_ref());
+            let _ = lm_a
+                .score_candidates_with_context(ctx_a, &cands_a, 5_000)
+                .unwrap();
+            bar_a.wait();
+            let s2 = lm_a
+                .score_candidates_with_context(ctx_a, &cands_a, 5_000)
+                .unwrap();
+            SentenceReranker::end_conversion_scope(lm_a.as_ref());
+            bar_a.wait();
+            s2
+        });
+
+        let lm_b = Arc::clone(&lm);
+        let bar_b = Arc::clone(&barrier);
+        let t_b = std::thread::spawn(move || {
+            SentenceReranker::begin_conversion_scope(lm_b.as_ref());
+            bar_b.wait();
+            let s1 = lm_b
+                .score_candidates_with_context(ctx_b, &cands_b, 5_000)
+                .unwrap();
+            bar_b.wait();
+            let s2 = lm_b
+                .score_candidates_with_context(ctx_b, &cands_b, 5_000)
+                .unwrap();
+            SentenceReranker::end_conversion_scope(lm_b.as_ref());
+            (s1, s2)
+        });
+
+        let got_a = t_a.join().unwrap();
+        let (got_b1, got_b2) = t_b.join().unwrap();
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!(((ref_a[i] - ref_a[j]) - (got_a[i] - got_a[j])).abs() < 1e-4);
+                assert!(((ref_b[i] - ref_b[j]) - (got_b1[i] - got_b1[j])).abs() < 1e-4);
+                assert!(((ref_b[i] - ref_b[j]) - (got_b2[i] - got_b2[j])).abs() < 1e-4);
+            }
+        }
+        {
+            let guard = lm.scratch.lock().unwrap();
+            assert_eq!(guard.kv_cache.cached_token_count(), 0);
+            assert!(!guard.kv_cache.has_nonzero_kv());
+        }
+
+        // 2. Poisoned `scratch` mutex must still be recovered and zeroized on `end_conversion_scope`.
+        struct ScopeDrop<'a>(&'a SohLm);
+        impl Drop for ScopeDrop<'_> {
+            fn drop(&mut self) {
+                SentenceReranker::end_conversion_scope(self.0);
+            }
+        }
+        let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            SentenceReranker::begin_conversion_scope(lm.as_ref());
+            let _guard_drop = ScopeDrop(lm.as_ref());
+            let _ = lm
+                .score_candidates_with_context(ctx_a, &cands_a, 5_000)
+                .unwrap();
+            let _lock_while_panicking = lm.scratch.lock().unwrap();
+            panic!("synthetic panic while holding scratch mutex");
+        }));
+        assert!(unwind_res.is_err());
+        assert!(lm.scratch.is_poisoned());
+        let recovered = lm.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            recovered.kv_cache.cached_token_count(),
+            0,
+            "poisoned scratch mutex must still clear cached tokens during unwind"
+        );
+        assert!(
+            !recovered.kv_cache.has_nonzero_kv(),
+            "poisoned scratch mutex must still zeroize KV/LSE buffers during unwind"
+        );
+    }
+
+    #[test]
+    fn real_soh_lm_v2_v060_setsu_nai_euro_symbols_and_work_context_compounds() {
+        let dict_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dict/system.sohdict");
+        let lm_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/lm/system.sohlm");
+        if !dict_path.is_file() || !lm_path.is_file() {
+            return;
+        }
+        let dict_bytes = std::fs::read(&dict_path).expect("read system.sohdict");
+        let dict = soh_core::Dictionary::from_image(soh_core::Image::new(dict_bytes))
+            .expect("open system.sohdict");
+        let engine = soh_core::Engine::with_dictionary(dict);
+        let raw_lm = SohLm::open(&lm_path).expect("open system.sohlm");
+        struct GenerousReadingLm(SohLm);
+        impl soh_core::SentenceReranker for GenerousReadingLm {
+            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+                self.0.score_candidates(surfaces, 5_000)
+            }
+            fn score_candidates_with_context(
+                &self,
+                left_context: &str,
+                surfaces: &[&str],
+                _budget_ms: u32,
+            ) -> Option<Vec<f32>> {
+                self.0
+                    .score_candidates_with_context(left_context, surfaces, 5_000)
+            }
+            fn score_candidates_with_reading(
+                &self,
+                left_context: Option<&str>,
+                reading: &str,
+                surfaces: &[&str],
+                _budget_ms: u32,
+            ) -> Option<Vec<f32>> {
+                soh_core::SentenceReranker::score_candidates_with_reading(
+                    &self.0,
+                    left_context,
+                    reading,
+                    surfaces,
+                    5_000,
+                )
+            }
+            fn begin_conversion_scope(&self) {
+                soh_core::SentenceReranker::begin_conversion_scope(&self.0);
+            }
+            fn end_conversion_scope(&self) {
+                soh_core::SentenceReranker::end_conversion_scope(&self.0);
+            }
+            fn conversion_deadline_override_ms(&self) -> Option<u32> {
+                Some(5_000)
+            }
+            fn label(&self) -> &str {
+                self.0.label()
+            }
+        }
+        let lm = GenerousReadingLm(raw_lm);
+
+        let convert = |ctx: Option<&str>, reading_str: &str| -> String {
+            let reading = soh_core::Reading::untyped(reading_str);
+            let plan = engine.plan_with_context_and_lm(&reading, 0..reading.len(), ctx, Some(&lm));
+            plan.segments.iter().map(|s| s.shown.as_str()).collect()
+        };
+
+        // 1. Bound suffix `〜説` + predicate `ないの？` disambiguated from single-word
+        // adjective `切ない`, while preserving genuine `胸が切ないの？`.
+        assert_eq!(
+            convert(
+                None,
+                "このじゃまがはいらなければ、もう90こえてるせつないの？"
+            ),
+            "この邪魔が入らなければ、もう90超えてる説ないの？"
+        );
+        assert_eq!(
+            convert(
+                Some("この邪魔が入らなければ、"),
+                "もう90こえてるせつないの？"
+            ),
+            "もう90超えてる説ないの？"
+        );
+        assert_eq!(convert(None, "むねがせつないの？"), "胸が切ないの？");
+
+        // 2. Multi-morpheme `WorkContext` compound (`ワードフリック`) and `ワード文書` default.
+        assert_eq!(
+            convert(
+                Some("スマートフォンではワードフリック入力が便利だ。"),
+                "わーどふりっくをつかう"
+            ),
+            "ワードフリックを使う"
+        );
+        assert_eq!(convert(None, "わーどぶんしょをひらく"), "ワード文書を開く");
+
+        // 3. Deverbal noun / suffix `〜被り` (`タスク被り`) vs 1-kanji nanori heteronym
+        // `たすく -> 佐` + archaic `かぶり -> 頭` (`佐頭`), while keeping verb `を被り`.
+        assert_eq!(convert(None, "たすくかぶり"), "タスク被り");
+        assert_eq!(
+            convert(None, "たすくかぶりになってた"),
+            "タスク被りになってた"
+        );
+        assert_eq!(convert(None, "これはたすくかぶり"), "これはタスク被り");
+        assert_eq!(convert(None, "きゃらかぶりをさける"), "キャラ被りを避ける");
+        assert_eq!(convert(None, "かくにんぬけをふせぐ"), "確認抜けを防ぐ");
+        assert_eq!(
+            convert(None, "ぼうしをかぶり、でかけた"),
+            "帽子を被り、出かけた"
+        );
+
+        // 4. Euro (`€`) and everyday symbols convertible via `ゆーろ`, `ゆーろきごう`,
+        // `やじるし`, `こめじるし`, `ぷらまい` without hijacking normal 1-best prose,
+        // and with `€` strictly ahead of emoji `💶` on `ゆーろ`.
+        assert_eq!(
+            convert(None, "ゆーろきごうがへんかんできない"),
+            "ユーロ記号が変換できない"
+        );
+        {
+            let r_euro = soh_core::Reading::untyped("ゆーろ");
+            let seg_euro = engine.convert_as_one(&r_euro, 0..r_euro.len());
+            let euro_pos = seg_euro
+                .candidates
+                .iter()
+                .position(|c| c.surface == "€")
+                .expect("€ in ゆーろ candidates");
+            let bill_pos = seg_euro
+                .candidates
+                .iter()
+                .position(|c| c.surface == "💶")
+                .expect("💶 in ゆーろ candidates");
+            assert!(euro_pos < bill_pos);
+        }
+        for (reading_str, top1, sym) in [
+            ("ゆーろ", "ユーロ", "€"),
+            ("ゆーろきごう", "ユーロ記号", "€"),
+            ("やじるし", "矢印", "→"),
+            ("こめじるし", "米印", "※"),
+            ("ぷらまい", "プラマイ", "±"),
+        ] {
+            let r = soh_core::Reading::untyped(reading_str);
+            let plan = engine.plan_with_lm(&r, 0..r.len(), Some(&lm));
+            let shown: String = plan.segments.iter().map(|s| s.shown.as_str()).collect();
+            assert_eq!(shown, top1, "1-best prose preserved for {reading_str}");
+            let seg = engine.convert_as_one(&r, 0..r.len());
+            assert!(
+                seg.candidates.iter().any(|c| c.surface == sym),
+                "expected symbol {sym} in candidates for {reading_str}: {:?}",
+                seg.candidates
+                    .iter()
+                    .take(8)
+                    .map(|c| &c.surface)
+                    .collect::<Vec<_>>()
+            );
         }
     }
 }

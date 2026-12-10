@@ -4,7 +4,7 @@
 # Debian/Ubuntu binary package (`target/packages/soh-ibus_<version>_<arch>.deb`).
 #
 # Run `linux/scripts/build.sh` and `linux/scripts/check.sh` on Ubuntu first, then:
-#   linux/scripts/package-deb.sh [--version 0.5.0] [--arch amd64]
+#   linux/scripts/package-deb.sh [--version 0.6.0] [--arch amd64]
 #
 # Use `--stage-only` to stage and validate the package tree, control metadata,
 # icons, and legal files without invoking `dpkg-deb` (works on non-Linux hosts
@@ -15,8 +15,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE_SRC="$ROOT/target/linux"
 PKG_DIR="$ROOT/target/packages"
 WORK="$STAGE_SRC/deb-work"
-VERSION="0.5.0"
-RELEASE_DATE="${SOH_RELEASE_DATE:-2026-12-08}"
+VERSION="0.6.0"
+RELEASE_DATE="${SOH_RELEASE_DATE:-2026-12-10}"
 ARCH=""
 STAGE_ONLY=0
 ALLOW_MISSING_BIN=0
@@ -105,17 +105,22 @@ if [ "$ALLOW_MINIMAL" = 0 ]; then
 fi
 
 if [ -f "$DICT_SRC" ]; then
-  [ -f "$DICT_NOTICES/mozc-LICENSE" ] ||
-    die "system.sohdict ($DICT_SRC) must be accompanied by mozc-LICENSE in $DICT_NOTICES"
-  [ -f "$DICT_NOTICES/mozc-src_data_dictionary_oss_README.txt" ] ||
-    die "system.sohdict ($DICT_SRC) must be accompanied by mozc-src_data_dictionary_oss_README.txt in $DICT_NOTICES"
+  for req_notice in \
+    mozc-LICENSE \
+    mozc-src_data_dictionary_oss_README.txt \
+    sudachi-LICENSE-2.0.txt \
+    sudachi-LEGAL; do
+    [ -f "$DICT_NOTICES/$req_notice" ] ||
+      die "system.sohdict ($DICT_SRC) must be accompanied by $req_notice in $DICT_NOTICES"
+  done
 fi
 if [ -f "$LM_SRC" ]; then
-  if { [ -f "$LM_NOTICES/llm-jp-3-Apache-2.0-LICENSE" ] && [ -f "$LM_NOTICES/soh-lm-v2-NOTICE.txt" ]; } ||
+  if { [ -f "$LM_NOTICES/llm-jp-3-Apache-2.0-LICENSE" ] &&
+       { [ -f "$LM_NOTICES/soh-lm-v4-NOTICE.txt" ] || [ -f "$LM_NOTICES/soh-lm-v2-NOTICE.txt" ]; }; } ||
      [ -f "$LM_NOTICES/rinna-LICENSE" ]; then
     :
   else
-    die "system.sohlm ($LM_SRC) must be accompanied by recognized LM license notices in $LM_NOTICES (llm-jp-3-Apache-2.0-LICENSE + soh-lm-v2-NOTICE.txt or rinna-LICENSE)"
+    die "system.sohlm ($LM_SRC) must be accompanied by recognized LM license notices in $LM_NOTICES (llm-jp-3-Apache-2.0-LICENSE + soh-lm-v{2,4}-NOTICE.txt or rinna-LICENSE)"
   fi
 fi
 
@@ -205,17 +210,21 @@ License: Apache-2.0
  "/usr/share/doc/soh-ibus/LICENSE".
 
 Files: usr/share/soh/system.sohdict
-License: BSD-3-Clause and others
- Compiled from Mozc OSS dictionary data. See /usr/share/soh/notices/mozc-LICENSE
- and /usr/share/doc/soh-ibus/THIRD_PARTY_NOTICES.md.
+License: BSD-3-Clause and Apache-2.0 and others
+ Compiled from Mozc OSS dictionary data (BSD-3-Clause / IPAdic / Okinawa PD /
+ Unicode CLDR) and SudachiDict 20261015 supplementary vocabulary (Apache-2.0 /
+ UniDic BSD-3-Clause). See /usr/share/soh/notices/mozc-LICENSE,
+ /usr/share/soh/notices/sudachi-LICENSE-2.0.txt,
+ /usr/share/soh/notices/sudachi-LEGAL, and
+ /usr/share/doc/soh-ibus/THIRD_PARTY_NOTICES.md.
 
 Files: usr/share/soh/system.sohlm
-License: Apache-2.0 (Soh-LM v2) or Apache-2.0 and MIT (Soh-LM v1 / baseline rinna)
+License: Apache-2.0 (Soh-LM v4 / Soh-LM v2) or Apache-2.0 and MIT (Soh-LM v1 / baseline rinna)
  Compiled Q8_0 local LM weights:
-  - Default (v0.2.0+): Soh-LM v2 (102.4 MB Q8_0 .sohlm v2, 100% Apache-2.0
-    distilled weights initialized from llm-jp/llm-jp-3-150m Apache-2.0).
+  - Default (v0.2.0+): Soh-LM v4 or Soh-LM v2 (102.4 MB Q8_0 .sohlm v2, 100%
+    Apache-2.0 distilled weights initialized from llm-jp/llm-jp-3-150m Apache-2.0).
     See /usr/share/soh/notices/llm-jp-3-Apache-2.0-LICENSE and
-    /usr/share/soh/notices/soh-lm-v2-NOTICE.txt.
+    /usr/share/soh/notices/soh-lm-v4-NOTICE.txt (or soh-lm-v2-NOTICE.txt).
   - Optional (--v1 / --baseline-rinna): Soh-LM v1 (39.2 MB Apache-2.0 +
     rinna/japanese-gpt2-xsmall MIT) or baseline rinna MIT.
     See /usr/share/soh/notices/rinna-LICENSE and
@@ -259,7 +268,7 @@ Description: Japanese input that reads intent (on-device Rust IME + 102 MB LM)
     OR run "soh-setup --yes" as your normal user to add and activate Soh automatically.
  .
  Publisher: ELSOUL LABO B.V. (https://soh.elsoul.nl)
- License: Apache-2.0 (code & Soh-LM v2 weights); BSD-3-Clause (Mozc dictionary data).
+ License: Apache-2.0 (code, Soh-LM v2 weights & SudachiDict); BSD-3-Clause (Mozc & UniDic dictionary data).
 EOF
 chmod 0644 "$PKG_ROOT/DEBIAN/control"
 

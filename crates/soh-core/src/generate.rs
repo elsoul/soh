@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use crate::candidate::{
     Candidate, CandidateGenerator, CandidateSource, ScriptForm, SegmentRequest, Word,
 };
+use crate::context::{is_pure_katakana_loanword, is_shredded_katakana_chimera_surface};
 use crate::dict::{Dictionary, IndexKind};
 use crate::lattice::{Lattice, Node, NodeKind};
 use crate::text::{kanji_digits, kanji_number, to_full_width};
@@ -26,8 +27,8 @@ pub const MAX_READING_CHARS: usize = 256;
 /// Limit 32: distinct surfaces taken from paths through the lattice for one segment, not counting the split paths below. Provisional, not measured.
 pub const MAX_PATH_CANDIDATES: usize = 32;
 
-/// Limit 12: non-split multi-word (`Composed`) paths kept when the best conversion is itself multi-word. Bounds tail combinations on multi-word segments while keeping genuine alternatives. Provisional, not measured.
-pub const MAX_COMPOSED_PATH_CANDIDATES: usize = 12;
+/// Limit 24: non-split multi-word (`Composed`) paths kept when the best conversion is itself multi-word. Bounds tail combinations on multi-word segments while keeping genuine homophone+particle alternatives (e.g. `調の`, `プレスリリース調の`). Provisional, not measured.
+pub const MAX_COMPOSED_PATH_CANDIDATES: usize = 24;
 
 /// Limit 4: non-split multi-word (`Composed`) paths kept when a single-word `BaseVocabulary` entry is already the best conversion. Exact single-word entries are always listed separately up to [`MAX_EXACT_ENTRY_CANDIDATES`]. Provisional, not measured.
 pub const MAX_COMPOSED_WITH_BASE_BEST: usize = 4;
@@ -188,6 +189,7 @@ impl CandidateGenerator for LatticeGenerator {
         struct PathBudgets {
             best_cost: i64,
             usual_boundaries: u32,
+            best_pure_katakana: bool,
             composed_cap: usize,
             composed_margin: Option<i64>,
             split_cap: usize,
@@ -283,6 +285,7 @@ impl CandidateGenerator for LatticeGenerator {
                     PathBudgets {
                         best_cost: cost,
                         usual_boundaries: boundaries,
+                        best_pure_katakana: best_single_word && is_pure_katakana_loanword(&surface),
                         composed_cap,
                         composed_margin,
                         split_cap,
@@ -291,6 +294,15 @@ impl CandidateGenerator for LatticeGenerator {
                 });
                 let split = boundaries > b.usual_boundaries;
                 if !is_first {
+                    if b.best_pure_katakana
+                        && source == CandidateSource::Composed
+                        && is_shredded_katakana_chimera_surface(&surface)
+                    {
+                        if !surface.is_empty() {
+                            seen.insert(surface);
+                        }
+                        return true;
+                    }
                     let delta = cost.saturating_sub(b.best_cost);
                     if split {
                         if kept_split >= b.split_cap || b.split_margin.is_some_and(|m| delta > m) {
@@ -727,10 +739,10 @@ mod tests {
             ("いる", "居", 3, 2000), // 売っ+て+居 = 3000 (+2000 <= 3800, b=1) -> kept
             ("いる", "入る", 3, 4800), // 売っ+て+入る = 5800 (+4800 > 3800, b=1) -> pruned
         ];
-        // Add 15 extra close-cost stems for `うっ` to verify MAX_COMPOSED_PATH_CANDIDATES cap.
+        // Add 25 extra close-cost stems for `うっ` to verify MAX_COMPOSED_PATH_CANDIDATES cap.
         let extra_stems = [
             "あ", "い", "う", "え", "お", "か", "き", "く", "け", "こ", "さ", "し", "す", "せ",
-            "そ",
+            "そ", "た", "ち", "つ", "て", "と", "な", "に", "ぬ", "ね", "の",
         ];
         for (idx, stem) in extra_stems.iter().enumerate() {
             entries.push(("うっ", stem, 1, 2100 + idx as i16 * 10));
@@ -817,5 +829,58 @@ mod tests {
         );
         assert!(u.contains(&"売って居"), "close split kept: {u:?}");
         assert!(!u.contains(&"売って入る"), "high-cost split pruned: {u:?}");
+    }
+
+    #[test]
+    fn pure_katakana_loanword_suppresses_shredded_hiragana_katakana_chimeras() {
+        use crate::context::{
+            is_eligible_personal_oov_surface, is_shredded_katakana_chimera_surface,
+        };
+        use crate::dict::compile::{compile, Source};
+        use crate::Image;
+
+        let meta = "label generate-chimera-test\nbos_right_id 0\neos_left_id 0\n\
+            unknown_kana 3 3 3000 1000\nnumber 3 3 500\nliteral 3 3 500\nsymbol 3 3 500\n";
+        let compiled = compile(&Source {
+            meta,
+            entries: &["れびゅわー\tレビュワー\t1\t1\t5200\n\
+                 れ\tれ\t2\t2\t0\n\
+                 びゅわー\tビュワー\t1\t1\t5400\n\
+                 れびゅ\tレビュ\t1\t1\t6000\n\
+                 わー\tわー\t1\t1\t4000\n"],
+            connection: "4 4\n* * 300\n",
+            boundary: "* * 0\n",
+        })
+        .unwrap();
+        let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+        let mut out = Vec::new();
+        LatticeGenerator.generate(
+            &dict,
+            &SegmentRequest::new("れびゅわー", "rebyuwa-"),
+            &mut out,
+        );
+        let s = surfaces(&out);
+        assert!(s.contains(&"レビュワー"), "{s:?}");
+        assert!(
+            !s.contains(&"れビュワー"),
+            "chimera `れビュワー` must be suppressed: {s:?}"
+        );
+        assert!(
+            !s.contains(&"レビュわー"),
+            "chimera `レビュわー` must be suppressed: {s:?}"
+        );
+
+        assert!(is_shredded_katakana_chimera_surface("れビュワー"));
+        assert!(is_shredded_katakana_chimera_surface("れビュワーが"));
+        assert!(is_shredded_katakana_chimera_surface("レビュわー"));
+        assert!(is_shredded_katakana_chimera_surface("インタビューわー"));
+        assert!(!is_eligible_personal_oov_surface("れビュワー"));
+        assert!(!is_eligible_personal_oov_surface("れビュワーが"));
+        assert!(!is_shredded_katakana_chimera_surface("これビュワー"));
+        assert!(!is_shredded_katakana_chimera_surface("レビュワー"));
+        assert!(!is_shredded_katakana_chimera_surface("レビュワーが"));
+        assert!(!is_shredded_katakana_chimera_surface("コピーする"));
+        assert!(!is_shredded_katakana_chimera_surface("おパーティー"));
+        assert!(!is_shredded_katakana_chimera_surface("どストレート"));
     }
 }

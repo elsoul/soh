@@ -449,7 +449,7 @@ fn ranking_options_compile_verify_info_determinism_and_errors() {
     );
     assert!(output.status.success(), "{}", stderr(&output));
     let report = stdout(&output);
-    assert!(report.contains("soh from-mozc rules 11"), "{report}");
+    assert!(report.contains("soh from-mozc rules 14"), "{report}");
     assert!(report.contains("ranking-pairs"), "{report}");
     assert!(report.contains("ranking-preferences"), "{report}");
     assert!(report.contains("ranking pairs read: 1"), "{report}");
@@ -705,6 +705,83 @@ fn machi_suffix_cost_offset_prefers_wait_after_sahen_without_harming_standalone_
     assert_eq!(shown(&engine, "まち"), "街");
 }
 
+#[test]
+fn sudachi_csv_imports_collision_safe_tier1_and_tier2_and_hashes_into_label() {
+    let directory = scratch("sudachi-csv");
+    let source = directory.join("mozc");
+    write_source(&source);
+
+    let oss = source.join("src/data/dictionary_oss");
+    let dict0 = format!(
+        "{DICTIONARY_0}\
+        えすでぃーじーず\t5\t5\t5000\tエスディージーズ\n"
+    );
+    std::fs::write(oss.join("dictionary00.txt"), dict0).unwrap();
+
+    let base_out = directory.join("base.sohdict");
+    let base_run = from_mozc(&source, &base_out, "sudachi@test", &[]);
+    assert!(base_run.status.success(), "{}", stderr(&base_run));
+    let base_label = label_of(&stdout(&base_run));
+
+    // Synthetic 19-column Sudachi CSV testing:
+    // 1. Tier-1 OOV reading (`えーあいすいろん -> AI推論`) -> admitted.
+    // 2. Tier-2 kana-only Mozc reading (`えすでぃーじーず -> SDGs`) -> admitted behind kana.
+    // 3. Homophone collision (`ねこ -> 根子`, `ねこ -> 猫` exists) -> rejected.
+    // 4. Existing surface collision (`みけねこ -> 猫`, `猫` surface exists) -> rejected.
+    // 5. Redundant 2-part Mozc concatenation (`ねこいぬ -> 猫犬`) -> rejected.
+    let sudachi_csv = directory.join("core_lex.csv");
+    let csv_text = "\
+ai推論,4786,4786,6200,AI推論,名詞,普通名詞,一般,*,*,*,エーアイスイロン,AI推論,*,A,*,*,*,*\n\
+sdgs,4786,4786,5800,SDGs,名詞,普通名詞,一般,*,*,*,エスディージーズ,SDGs,*,A,*,*,*,*\n\
+根子,4786,4786,5200,根子,名詞,普通名詞,一般,*,*,*,ネコ,根子,*,A,*,*,*,*\n\
+猫,4786,4786,5200,猫,名詞,普通名詞,一般,*,*,*,ミケネコ,猫,*,A,*,*,*,*\n\
+猫犬,4786,4786,5200,猫犬,名詞,普通名詞,一般,*,*,*,ネコイヌ,猫犬,*,A,*,*,*,*\n";
+    std::fs::write(&sudachi_csv, csv_text).unwrap();
+
+    let sudachi_out = directory.join("with-sudachi.sohdict");
+    let sudachi_run = from_mozc(
+        &source,
+        &sudachi_out,
+        "sudachi@test",
+        &["--sudachi-csv", sudachi_csv.to_str().unwrap()],
+    );
+    assert!(sudachi_run.status.success(), "{}", stderr(&sudachi_run));
+    let report = stdout(&sudachi_run);
+    assert!(report.contains("sudachi-core_lex.csv"), "{report}");
+    assert!(report.contains("added from sudachi: 2"), "{report}");
+    assert!(
+        !report.contains("AI推論") && !report.contains("根子"),
+        "{report}"
+    );
+    assert_ne!(label_of(&report), base_label);
+
+    let dict = Dictionary::from_image(Image::new(std::fs::read(&sudachi_out).unwrap())).unwrap();
+    assert_eq!(dict.verify(), Ok(()));
+    let engine = Engine::with_dictionary(dict);
+
+    // Tier-1 OOV reading converts directly to `AI推論`.
+    assert_eq!(shown(&engine, "えーあいすいろん"), "AI推論");
+
+    // Tier-2 kana-only reading keeps `エスディージーズ` at rank 1 without context
+    // while offering `SDGs` as a single-word candidate.
+    let sdgs_reading = Reading::untyped("えすでぃーじーず");
+    let sdgs_one = engine.convert_as_one(&sdgs_reading, 0..sdgs_reading.len());
+    assert_eq!(sdgs_one.candidates[0].surface, "エスディージーズ");
+    assert!(sdgs_one.candidates.iter().any(|c| c.surface == "SDGs"));
+
+    // Rejected collisions stay absent.
+    let neko_reading = Reading::untyped("ねこ");
+    let neko_one = engine.convert_as_one(&neko_reading, 0..neko_reading.len());
+    assert!(!neko_one.candidates.iter().any(|c| c.surface == "根子"));
+
+    let mike_reading = Reading::untyped("みけねこ");
+    let mike_one = engine.convert_as_one(&mike_reading, 0..mike_reading.len());
+    assert!(!mike_one.candidates.iter().any(|c| c.surface == "猫"));
+
+    // `ねこいぬ` splits cleanly into `猫｜犬` rather than fusing as a single Sudachi word `猫犬`.
+    assert_eq!(shown(&engine, "ねこいぬ"), "猫｜犬");
+}
+
 /// Where the fetch script of the comparison tooling puts the upstream tree.
 fn fetched_data() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../downloads/dict/mozc");
@@ -821,4 +898,63 @@ fn the_fetched_data_converts_and_the_result_is_usable() {
         engine.reading_of("今日は医者に行く").as_deref(),
         Some("きょうはいしゃにいく")
     );
+}
+
+#[test]
+fn symbol_tsv_imports_euro_and_symbols_ahead_of_emoji_without_prose_takeover() {
+    let directory = scratch("from-mozc-symbols");
+    let source = directory.join("mozc");
+    write_source(&source);
+    std::fs::write(
+        source.join("src/data/dictionary_oss/dictionary01.txt"),
+        "ゆーろ\t5\t5\t3500\tユーロ\nきごう\t5\t5\t3200\t記号\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("src/data/emoji/emoji_data.tsv"),
+        "1F4B6\t💶\tゆーろ\n",
+    )
+    .unwrap();
+    let sym_dir = source.join("src/data/symbol");
+    std::fs::create_dir_all(&sym_dir).unwrap();
+    std::fs::write(
+        sym_dir.join("symbol.tsv"),
+        "POS\tCHAR\tReading (space separated)\tdescription\tadditional\tcategory\n\
+         記号\t€\tゆーろ つうか $euro\t通貨記号\tユーロ\tOTHER\n\
+         記号\t→\tやじるし みぎ\t右矢印\t\tSYMBOL\n",
+    )
+    .unwrap();
+
+    let file = directory.join("sym.sohdict");
+    let out = from_mozc(&source, &file, "sym@test", &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report = stdout(&out);
+    assert!(report.contains("src/data/symbol/symbol.tsv"), "{report}");
+    assert!(report.contains("added from symbol.tsv: 4"), "{report}");
+    assert!(
+        report.contains("symbol readings skipped by filter: 1"),
+        "{report}"
+    );
+
+    let dictionary = Dictionary::from_image(Image::new(std::fs::read(&file).unwrap())).unwrap();
+    let engine = Engine::with_dictionary(dictionary);
+
+    // `ゆーろ` keeps `ユーロ` at rank 1 and offers `€` ahead of emoji `💶`.
+    let r_euro = Reading::untyped("ゆーろ");
+    let c_euro: Vec<String> = engine
+        .convert_as_one(&r_euro, 0..r_euro.len())
+        .candidates
+        .into_iter()
+        .map(|c| c.surface)
+        .collect();
+    assert_eq!(c_euro[0], "ユーロ");
+    let euro_pos = c_euro.iter().position(|s| s == "€").expect("€ in list");
+    let bill_pos = c_euro.iter().position(|s| s == "💶").expect("💶 in list");
+    assert!(euro_pos < bill_pos, "{c_euro:?}");
+
+    // `--without-symbols` omits `symbol.tsv` and produces a distinct dictionary label.
+    let file_no_sym = directory.join("nosym.sohdict");
+    let out_no = from_mozc(&source, &file_no_sym, "sym@test", &["--without-symbols"]);
+    assert!(out_no.status.success(), "{}", stderr(&out_no));
+    assert!(stdout(&out_no).contains("added from symbol.tsv: 0"));
 }

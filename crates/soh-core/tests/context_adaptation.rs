@@ -1089,8 +1089,8 @@ fn recent_committed_fallback_conditions_lm_without_leaking_to_b2_and_clears_safe
     assert_eq!(lm.take_seen(), vec![None]);
     s.cancel();
 
-    // Bounded to MAX_LM_LEFT_CONTEXT_CHARS (48) Unicode scalar values.
-    for _ in 0..20 {
+    // Bounded to MAX_LM_LEFT_CONTEXT_CHARS Unicode scalar values.
+    for _ in 0..64 {
         type_str(&mut s, "kyouha");
         assert_eq!(s.handle_key(KeyEvent::plain(Key::Enter)).commit, "きょうは");
     }
@@ -1099,7 +1099,10 @@ fn recent_committed_fallback_conditions_lm_without_leaking_to_b2_and_clears_safe
     let _ = s.handle_key(KeyEvent::plain(Key::Space));
     let seen = lm.take_seen();
     let ctx_str = seen[0].as_deref().expect("bounded fallback context");
-    assert_eq!(ctx_str.chars().count(), 48);
+    assert_eq!(
+        ctx_str.chars().count(),
+        soh_core::limits::MAX_LM_LEFT_CONTEXT_CHARS
+    );
     s.cancel();
 }
 

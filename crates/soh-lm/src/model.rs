@@ -31,12 +31,241 @@ const SQRT_2_OVER_PI: f32 = 0.797_884_6; // sqrt(2 / pi)
 
 /// Minimum `lm_u_count * vocab_size` elements before parallelizing `lm_head`
 /// across worker threads (avoids wake overhead on tiny synthetic vocabularies).
-const PARALLEL_LM_HEAD_MIN_ELEMS: usize = 65_536;
+const PARALLEL_LM_HEAD_MIN_ELEMS: usize = 32_768;
 
 /// Maximum cached capacity per dynamic activation scratch vector (~6 MiB
 /// combined) so repeated calls avoid `mmap`/`munmap` page faults without letting
 /// an unusual long input permanently bloat resident memory.
 const MAX_CACHED_ACT_FLOATS: usize = 512 * 1024;
+
+/// Maximum prefix-tree nodes cached across LM passes within a single
+/// conversion scope (`Pass 1 -> Pass 2 -> Pass 3 -> Stage 5/7 vetoes -> stray recovery`).
+/// Zeroized and cleared unconditionally when the conversion scope ends.
+const MAX_CONV_CACHE_NODES: usize = 1536;
+
+/// Ephemeral intra-conversion Llama prefix-trie `(K_l, V_l, x_final, x_norm, lse)` cache.
+///
+/// Active strictly while an outer [`soh_core::SentenceReranker::begin_conversion_scope`]
+/// RAII guard is live; zeroized (`fill(0)` / `fill(0.0)` / `fill(false)`) and
+/// cleared immediately on scope exit so zero user token IDs, hidden states,
+/// KV vectors, or log-partition scalars persist across conversions.
+pub(crate) struct PrefixKvCache {
+    owner_scope_id: u64,
+    tokens: Vec<u32>,
+    first_child: Vec<u32>,
+    next_sibling: Vec<u32>,
+    root_first: u32,
+    count: usize,
+    dirty: usize,
+    n_layer: usize,
+    c: usize,
+    kv_dim: usize,
+    /// Flat `[n_layer, MAX_CONV_CACHE_NODES, kv_dim]` post-RoPE keys.
+    k: Vec<f32>,
+    /// Flat `[n_layer, MAX_CONV_CACHE_NODES, kv_dim]` values.
+    v: Vec<f32>,
+    /// Flat `[MAX_CONV_CACHE_NODES, c]` post-layer-N hidden states (pre-Final-RMSNorm).
+    x_final: Vec<f32>,
+    /// Flat `[MAX_CONV_CACHE_NODES, c]` post-Final-RMSNorm states (for `has_lse` nodes).
+    x_norm: Vec<f32>,
+    /// Cached `log(sum_v exp(logit_v))` per node (`valid iff has_lse[cid]`).
+    lse: Vec<f64>,
+    has_lse: Vec<bool>,
+}
+
+impl Default for PrefixKvCache {
+    fn default() -> Self {
+        Self {
+            owner_scope_id: 0,
+            tokens: Vec::new(),
+            first_child: Vec::new(),
+            next_sibling: Vec::new(),
+            root_first: u32::MAX,
+            count: 0,
+            dirty: 0,
+            n_layer: 0,
+            c: 0,
+            kv_dim: 0,
+            k: Vec::new(),
+            v: Vec::new(),
+            x_final: Vec::new(),
+            x_norm: Vec::new(),
+            lse: Vec::new(),
+            has_lse: Vec::new(),
+        }
+    }
+}
+
+impl PrefixKvCache {
+    fn prepare(&mut self, n_layer: usize, c: usize, kv_dim: usize) {
+        let kv_total = n_layer * MAX_CONV_CACHE_NODES * kv_dim;
+        let x_total = MAX_CONV_CACHE_NODES * c;
+        if self.n_layer != n_layer
+            || self.c != c
+            || self.kv_dim != kv_dim
+            || self.k.len() != kv_total
+            || self.x_final.len() != x_total
+        {
+            self.tokens.clear();
+            self.first_child.clear();
+            self.next_sibling.clear();
+            self.root_first = u32::MAX;
+            self.count = 0;
+            self.dirty = 0;
+            self.n_layer = n_layer;
+            self.c = c;
+            self.kv_dim = kv_dim;
+            self.k.clear();
+            self.k.resize(kv_total, 0.0);
+            self.v.clear();
+            self.v.resize(kv_total, 0.0);
+            self.x_final.clear();
+            self.x_final.resize(x_total, 0.0);
+            self.x_norm.clear();
+            self.x_norm.resize(x_total, 0.0);
+            self.lse.clear();
+            self.lse.resize(MAX_CONV_CACHE_NODES, 0.0);
+            self.has_lse.clear();
+            self.has_lse.resize(MAX_CONV_CACHE_NODES, false);
+        }
+    }
+
+    #[inline]
+    fn find_child(&self, parent_cid: u32, tok: u32) -> Option<u32> {
+        if self.count == 0 {
+            return None;
+        }
+        let mut cur = if parent_cid == u32::MAX {
+            self.root_first
+        } else {
+            let p = parent_cid as usize;
+            if p >= self.count {
+                return None;
+            }
+            self.first_child[p]
+        };
+        while cur != u32::MAX {
+            let idx = cur as usize;
+            if self.tokens[idx] == tok {
+                return Some(cur);
+            }
+            cur = self.next_sibling[idx];
+        }
+        None
+    }
+
+    #[inline]
+    fn mark_dirty(&mut self, end_slot: usize) {
+        if end_slot > self.dirty {
+            self.dirty = end_slot.min(MAX_CONV_CACHE_NODES);
+        }
+    }
+
+    #[inline]
+    fn insert_committed_node(&mut self, parent_cid: u32, tok: u32) -> usize {
+        let cid = self.count;
+        debug_assert!(cid < MAX_CONV_CACHE_NODES);
+        debug_assert_eq!(self.tokens.len(), cid);
+        let cid_u32 = cid as u32;
+        self.tokens.push(tok);
+        self.first_child.push(u32::MAX);
+        if parent_cid == u32::MAX {
+            self.next_sibling.push(self.root_first);
+            self.root_first = cid_u32;
+        } else {
+            let p = parent_cid as usize;
+            debug_assert!(p < cid);
+            self.next_sibling.push(self.first_child[p]);
+            self.first_child[p] = cid_u32;
+        }
+        self.has_lse[cid] = false;
+        self.lse[cid] = 0.0;
+        self.count = cid + 1;
+        self.mark_dirty(self.count);
+        cid
+    }
+
+    #[inline]
+    pub(crate) fn owner_scope_id(&self) -> u64 {
+        self.owner_scope_id
+    }
+
+    #[inline]
+    pub(crate) fn set_owner_scope_id(&mut self, scope_id: u64) {
+        self.owner_scope_id = scope_id;
+    }
+
+    fn layer_stride(&self) -> usize {
+        MAX_CONV_CACHE_NODES * self.kv_dim
+    }
+
+    pub(crate) fn clear_and_zeroize(&mut self) {
+        self.owner_scope_id = 0;
+        let used = self.dirty.max(self.count).min(MAX_CONV_CACHE_NODES);
+        self.tokens.fill(0);
+        self.tokens.clear();
+        self.first_child.fill(0);
+        self.first_child.clear();
+        self.next_sibling.fill(0);
+        self.next_sibling.clear();
+        self.root_first = u32::MAX;
+        if used > 0 {
+            let stride = self.layer_stride();
+            let kv_used = used * self.kv_dim;
+            for l in 0..self.n_layer {
+                let base = l * stride;
+                if base + kv_used <= self.k.len() {
+                    self.k[base..base + kv_used].fill(0.0);
+                }
+                if base + kv_used <= self.v.len() {
+                    self.v[base..base + kv_used].fill(0.0);
+                }
+            }
+            let x_used = used * self.c;
+            if x_used <= self.x_final.len() {
+                self.x_final[..x_used].fill(0.0);
+            }
+            if x_used <= self.x_norm.len() {
+                self.x_norm[..x_used].fill(0.0);
+            }
+            if used <= self.lse.len() {
+                self.lse[..used].fill(0.0);
+            }
+            if used <= self.has_lse.len() {
+                self.has_lse[..used].fill(false);
+            }
+        }
+        self.count = 0;
+        self.dirty = 0;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_token_count(&self) -> usize {
+        self.count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_preallocated(&self) -> bool {
+        !self.k.is_empty() && !self.v.is_empty() && !self.x_final.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_nonzero_kv(&self) -> bool {
+        self.owner_scope_id != 0
+            || self.count != 0
+            || self.dirty != 0
+            || self.root_first != u32::MAX
+            || !self.tokens.is_empty()
+            || !self.first_child.is_empty()
+            || !self.next_sibling.is_empty()
+            || self.k.iter().any(|&x| x != 0.0)
+            || self.v.iter().any(|&x| x != 0.0)
+            || self.x_final.iter().any(|&x| x != 0.0)
+            || self.x_norm.iter().any(|&x| x != 0.0)
+            || self.lse.iter().any(|&x| x != 0.0)
+            || self.has_lse.iter().any(|&b| b)
+    }
+}
 
 /// Reusable numerical scratch buffers and optional persistent worker pool for
 /// [`score_sequences`]. Never stores user text; holds only transient
@@ -52,6 +281,7 @@ pub(crate) struct ScratchBuffers {
     attn_scores: Vec<f32>,
     rope_cos: Vec<f32>,
     rope_sin: Vec<f32>,
+    pub(crate) kv_cache: PrefixKvCache,
     worker_scratch: WorkerScratch,
     pool: LmPool,
 }
@@ -75,9 +305,14 @@ impl ScratchBuffers {
             attn_scores: Vec::new(),
             rope_cos: Vec::new(),
             rope_sin: Vec::new(),
+            kv_cache: PrefixKvCache::default(),
             worker_scratch: WorkerScratch::default(),
             pool: LmPool::new(total_threads),
         }
+    }
+
+    pub(crate) fn clear_kv_cache(&mut self) {
+        self.kv_cache.clear_and_zeroize();
     }
 
     fn shrink_if_oversized(&mut self) {
@@ -99,12 +334,14 @@ impl ScratchBuffers {
 }
 
 /// Per-call prefix-tree and `lm_head` node counts (used to verify shared-prefix
-/// `lm_head` skip in tests; contains zero user text).
+/// `lm_head` skip and intra-conversion KV-cache reuse in tests; contains zero user text).
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ScoreStats {
     pub total_nodes: usize,
     pub lm_head_nodes: usize,
+    pub cached_prefix_nodes: usize,
+    pub cached_lse_nodes: usize,
 }
 
 /// Evaluates batched sequence log-likelihoods (`add_eos = false`), summing
@@ -127,7 +364,7 @@ pub(crate) fn score_sequences(
     deadline: Option<Instant>,
     scratch: &mut ScratchBuffers,
 ) -> Option<Vec<f32>> {
-    score_sequences_with_stats(
+    score_sequences_cached(
         buf,
         header,
         weights,
@@ -135,10 +372,35 @@ pub(crate) fn score_sequences(
         score_from_pos,
         deadline,
         scratch,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn score_sequences_cached(
+    buf: &[u8],
+    header: &Header,
+    weights: &ModelWeights,
+    sequences: &[Vec<u32>],
+    score_from_pos: usize,
+    deadline: Option<Instant>,
+    scratch: &mut ScratchBuffers,
+    allow_kv_cache: bool,
+) -> Option<Vec<f32>> {
+    score_sequences_with_stats_cached(
+        buf,
+        header,
+        weights,
+        sequences,
+        score_from_pos,
+        deadline,
+        scratch,
+        allow_kv_cache,
     )
     .map(|(scores, _stats)| scores)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn score_sequences_with_stats(
     buf: &[u8],
     header: &Header,
@@ -147,6 +409,29 @@ pub(crate) fn score_sequences_with_stats(
     score_from_pos: usize,
     deadline: Option<Instant>,
     scratch: &mut ScratchBuffers,
+) -> Option<(Vec<f32>, ScoreStats)> {
+    score_sequences_with_stats_cached(
+        buf,
+        header,
+        weights,
+        sequences,
+        score_from_pos,
+        deadline,
+        scratch,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn score_sequences_with_stats_cached(
+    buf: &[u8],
+    header: &Header,
+    weights: &ModelWeights,
+    sequences: &[Vec<u32>],
+    score_from_pos: usize,
+    deadline: Option<Instant>,
+    scratch: &mut ScratchBuffers,
+    allow_kv_cache: bool,
 ) -> Option<(Vec<f32>, ScoreStats)> {
     if sequences.is_empty() {
         return Some((Vec::new(), ScoreStats::default()));
@@ -176,6 +461,7 @@ pub(crate) fn score_sequences_with_stats(
         .max(1);
     let mut node_token: Vec<u32> = Vec::with_capacity(est_nodes);
     let mut node_pos: Vec<usize> = Vec::with_capacity(est_nodes);
+    let mut node_parent: Vec<u32> = Vec::with_capacity(est_nodes);
     let mut first_child: Vec<u32> = Vec::with_capacity(est_nodes);
     let mut next_sibling: Vec<u32> = Vec::with_capacity(est_nodes);
     let mut root_first: u32 = u32::MAX;
@@ -222,12 +508,14 @@ pub(crate) fn score_sequences_with_stats(
                     node_pos.push(t);
                     first_child.push(u32::MAX);
                     if t == 0 {
+                        node_parent.push(u32::MAX);
                         next_sibling.push(root_first);
                         root_first = idx_u32;
                         let start = anc_flat.len();
                         anc_flat.push(idx);
                         anc_ranges.push((start, anc_flat.len()));
                     } else {
+                        node_parent.push(prev_node as u32);
                         next_sibling.push(first_child[prev_node]);
                         first_child[prev_node] = idx_u32;
                         let (p_start, p_end) = anc_ranges[prev_node];
@@ -253,9 +541,98 @@ pub(crate) fn score_sequences_with_stats(
             ScoreStats {
                 total_nodes: u_count,
                 lm_head_nodes: 0,
+                cached_prefix_nodes: 0,
+                cached_lse_nodes: 0,
             },
         ));
     }
+
+    // Match local prefix-tree nodes against the intra-conversion Llama trie
+    // cache (`0..hit_count`) and stably partition hits before misses so every
+    // cached branch across Pass 1 -> Pass 2 -> Stage 5/7 vetoes is reused even
+    // when candidates diverge at word 0.
+    let mut hit_cids: Vec<usize> = Vec::new();
+    if allow_kv_cache {
+        if let ModelWeights::Llama(w) = weights {
+            let kv_dim = usize::from(header.n_kv_head) * head_dim;
+            scratch.kv_cache.prepare(w.layers.len(), c, kv_dim);
+            if scratch.kv_cache.count > 0 {
+                let mut local_hit_cid = vec![u32::MAX; u_count];
+                for u in 0..u_count {
+                    let p = node_parent[u];
+                    if p == u32::MAX {
+                        if let Some(cid) = scratch.kv_cache.find_child(u32::MAX, node_token[u]) {
+                            local_hit_cid[u] = cid;
+                        }
+                    } else {
+                        let p_cid = local_hit_cid[p as usize];
+                        if p_cid != u32::MAX {
+                            if let Some(cid) = scratch.kv_cache.find_child(p_cid, node_token[u]) {
+                                local_hit_cid[u] = cid;
+                            }
+                        }
+                    }
+                }
+
+                let mut new_to_old = Vec::with_capacity(u_count);
+                let mut old_to_new = vec![0usize; u_count];
+                for (old_u, &cid) in local_hit_cid.iter().enumerate() {
+                    if cid != u32::MAX {
+                        let new_u = new_to_old.len();
+                        old_to_new[old_u] = new_u;
+                        new_to_old.push(old_u);
+                        hit_cids.push(cid as usize);
+                    }
+                }
+                let hit_count = hit_cids.len();
+                if hit_count > 0 {
+                    let mut needs_reorder = false;
+                    for (old_u, &cid) in local_hit_cid.iter().enumerate() {
+                        if cid == u32::MAX {
+                            if old_u < hit_count {
+                                needs_reorder = true;
+                            }
+                            let new_u = new_to_old.len();
+                            old_to_new[old_u] = new_u;
+                            new_to_old.push(old_u);
+                        }
+                    }
+                    if needs_reorder {
+                        let mut re_tok = Vec::with_capacity(u_count);
+                        let mut re_pos = Vec::with_capacity(u_count);
+                        let mut re_par = Vec::with_capacity(u_count);
+                        let mut re_anc_flat = Vec::with_capacity(anc_flat.len());
+                        let mut re_anc_ranges = Vec::with_capacity(u_count);
+                        for &old_u in &new_to_old {
+                            re_tok.push(node_token[old_u]);
+                            re_pos.push(node_pos[old_u]);
+                            let p = node_parent[old_u];
+                            re_par.push(if p == u32::MAX {
+                                u32::MAX
+                            } else {
+                                old_to_new[p as usize] as u32
+                            });
+                            let (s, e) = anc_ranges[old_u];
+                            let start = re_anc_flat.len();
+                            for &old_anc in &anc_flat[s..e] {
+                                re_anc_flat.push(old_to_new[old_anc]);
+                            }
+                            re_anc_ranges.push((start, re_anc_flat.len()));
+                        }
+                        for &mut (_b, ref mut u, _tid) in &mut targets {
+                            *u = old_to_new[*u];
+                        }
+                        node_token = re_tok;
+                        node_pos = re_pos;
+                        node_parent = re_par;
+                        anc_flat = re_anc_flat;
+                        anc_ranges = re_anc_ranges;
+                    }
+                }
+            }
+        }
+    }
+    let cached_prefix_nodes = hit_cids.len();
 
     // Compact the subset of prefix-tree nodes that actually predict a scored
     // target (`t >= score_from_pos`) into dense indices `0..lm_u_count` so
@@ -276,8 +653,11 @@ pub(crate) fn score_sequences_with_stats(
     }
     let lm_u_count = lm_nodes.len();
 
-    // 1–3. Architecture-specific embedding, transformer layers, and final norm
-    // (written densely into `scratch.norm_buf[..lm_u_count * c]`).
+    // 1–3. Architecture-specific embedding, transformer layers, and final norm.
+    let mut local_cid: Vec<u32> = Vec::new();
+    let mut lm_u_to_unswept: Vec<usize> = Vec::new();
+    let mut unswept_count = lm_u_count;
+    let mut cached_lse_nodes = 0usize;
     let lm_head_weight: &QuantMatrixRef = match weights {
         ModelWeights::Gpt2(w) => {
             if !forward_gpt2(
@@ -301,169 +681,271 @@ pub(crate) fn score_sequences_with_stats(
             &w.wte
         }
         ModelWeights::Llama(w) => {
-            if !forward_llama(
+            local_cid = forward_llama(
                 buf,
                 header,
                 w,
                 &node_token,
                 &node_pos,
+                &node_parent,
                 &anc_flat,
                 &anc_ranges,
-                &lm_nodes,
+                &hit_cids,
                 max_active_len,
                 c,
                 n_head,
                 usize::from(header.n_kv_head),
                 head_dim,
                 i_dim,
+                allow_kv_cache,
                 deadline,
                 scratch,
-            ) {
-                return None;
+            )?;
+
+            if allow_kv_cache {
+                lm_u_to_unswept.reserve_exact(lm_u_count);
+                let mut unswept_local_nodes = Vec::with_capacity(lm_u_count);
+                for &u in &lm_nodes {
+                    let cid = local_cid[u];
+                    if cid != u32::MAX && scratch.kv_cache.has_lse[cid as usize] {
+                        lm_u_to_unswept.push(usize::MAX);
+                        cached_lse_nodes += 1;
+                    } else {
+                        let r = unswept_local_nodes.len();
+                        lm_u_to_unswept.push(r);
+                        unswept_local_nodes.push(u);
+                    }
+                }
+                unswept_count = unswept_local_nodes.len();
+                if scratch.norm_buf.len() < unswept_count * c {
+                    scratch.norm_buf.resize(unswept_count * c, 0.0);
+                }
+                if unswept_count > 0 {
+                    rms_norm_indexed(
+                        &scratch.x[..u_count * c],
+                        &unswept_local_nodes,
+                        c,
+                        &w.norm_weight,
+                        header.rms_norm_eps,
+                        &mut scratch.norm_buf[..unswept_count * c],
+                    );
+                }
+            } else {
+                if scratch.norm_buf.len() < lm_u_count * c {
+                    scratch.norm_buf.resize(lm_u_count * c, 0.0);
+                }
+                rms_norm_indexed(
+                    &scratch.x[..u_count * c],
+                    &lm_nodes,
+                    c,
+                    &w.norm_weight,
+                    header.rms_norm_eps,
+                    &mut scratch.norm_buf[..lm_u_count * c],
+                );
             }
             w.lm_head.as_ref().unwrap_or(&w.embed_tokens)
         }
     };
 
-    let lm_norm = &scratch.norm_buf[..lm_u_count * c];
-
     // 4. Tiled `lm_head` (Q8_0 or Q6_0) with online log-sum-exp over only the
-    // `lm_u_count` scored nodes. Parallelizes across vocabulary shards in a
-    // single pool dispatch when multiple threads are available.
-    let tile_n = tile_rows_for_lm_head(c).min(vocab_size);
-    let mut row_max = vec![f32::NEG_INFINITY; lm_u_count];
-    let mut row_sum_exp = vec![0.0f32; lm_u_count];
+    // `unswept_count` uncached scored nodes, plus direct single-row dot products
+    // for targets whose parent node already has `(x_norm, lse)` cached.
     let mut target_logits = vec![0.0f32; targets.len()];
-
-    let threads = scratch.pool.total_threads();
-    if threads <= 1
-        || vocab_size < 64
-        || lm_u_count.saturating_mul(vocab_size) < PARALLEL_LM_HEAD_MIN_ELEMS
-    {
-        let mut target_hits = Vec::new();
-        if !sweep_lm_head_shard(
-            buf,
-            lm_head_weight,
-            lm_norm,
-            lm_u_count,
-            c,
-            0,
-            vocab_size,
-            tile_n,
-            &targets,
-            deadline,
-            None,
-            &mut scratch.worker_scratch,
-            &mut row_max,
-            &mut row_sum_exp,
-            &mut target_hits,
-        ) {
-            return None;
+    let mut filtered_targets: Vec<(usize, usize, u32)> = Vec::new();
+    let mut filtered_slot_map: Vec<usize> = Vec::new();
+    if cached_lse_nodes > 0 {
+        if scratch.worker_scratch.w_tile.len() < c {
+            scratch.worker_scratch.w_tile.resize(c, 0.0);
         }
-        for (slot_idx, val) in target_hits {
-            target_logits[slot_idx] = val;
-        }
-    } else {
-        struct ShardOut {
-            row_max: Vec<f32>,
-            row_sum_exp: Vec<f32>,
-            target_hits: Vec<(usize, f32)>,
-            ok: bool,
-        }
-
-        let blocks = vocab_size.div_ceil(4);
-        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
-        for tid in 0..threads {
-            let b0 = (tid * blocks) / threads;
-            let b1 = ((tid + 1) * blocks) / threads;
-            let v0 = (b0 * 4).min(vocab_size);
-            let v1 = (b1 * 4).min(vocab_size);
-            if v0 < v1 {
-                ranges.push((v0, v1));
+        let q6_tmp = &mut scratch.worker_scratch.w_tile[..c];
+        for (slot_idx, &(b, lm_u, tid)) in targets.iter().enumerate() {
+            let r = lm_u_to_unswept[lm_u];
+            if r == usize::MAX {
+                let cid = local_cid[lm_nodes[lm_u]] as usize;
+                let x_norm_row = &scratch.kv_cache.x_norm[cid * c..(cid + 1) * c];
+                target_logits[slot_idx] =
+                    dot_quant_row(buf, lm_head_weight, tid as usize, x_norm_row, q6_tmp);
+            } else {
+                filtered_slot_map.push(slot_idx);
+                filtered_targets.push((b, r, tid));
             }
         }
+    }
 
-        let task_count = ranges.len();
-        let shard_slots: Vec<Mutex<Option<ShardOut>>> =
-            (0..task_count).map(|_| Mutex::new(None)).collect();
-        let aborted = AtomicBool::new(false);
-
-        scratch
-            .pool
-            .execute(task_count, &mut scratch.worker_scratch, |tid, ws| {
-                let (v0, v1) = ranges[tid];
-                let mut local_max = vec![f32::NEG_INFINITY; lm_u_count];
-                let mut local_sum = vec![0.0f32; lm_u_count];
-                let mut local_hits = Vec::new();
-                let ok = sweep_lm_head_shard(
-                    buf,
-                    lm_head_weight,
-                    lm_norm,
-                    lm_u_count,
-                    c,
-                    v0,
-                    v1,
-                    tile_n,
-                    &targets,
-                    deadline,
-                    Some(&aborted),
-                    ws,
-                    &mut local_max,
-                    &mut local_sum,
-                    &mut local_hits,
-                );
-                if !ok {
-                    aborted.store(true, Ordering::Relaxed);
-                }
-                if let Ok(mut slot) = shard_slots[tid].lock() {
-                    *slot = Some(ShardOut {
-                        row_max: local_max,
-                        row_sum_exp: local_sum,
-                        target_hits: local_hits,
-                        ok,
-                    });
-                }
-            });
-
-        if aborted.load(Ordering::Relaxed) {
-            return None;
-        }
-        for slot in &shard_slots {
-            let Ok(mut guard) = slot.lock() else {
-                return None;
-            };
-            let shard = guard.take()?;
-            if !shard.ok {
+    let mut row_max = vec![f32::NEG_INFINITY; unswept_count];
+    let mut row_sum_exp = vec![0.0f32; unswept_count];
+    if unswept_count > 0 {
+        let lm_norm = &scratch.norm_buf[..unswept_count * c];
+        let active_targets: &[(usize, usize, u32)] = if cached_lse_nodes > 0 {
+            &filtered_targets
+        } else {
+            &targets
+        };
+        let tile_n = tile_rows_for_lm_head(c).min(vocab_size);
+        let threads = scratch.pool.total_threads();
+        if threads <= 1
+            || vocab_size < 64
+            || unswept_count.saturating_mul(vocab_size) < PARALLEL_LM_HEAD_MIN_ELEMS
+        {
+            let mut target_hits = Vec::new();
+            if !sweep_lm_head_shard(
+                buf,
+                lm_head_weight,
+                lm_norm,
+                unswept_count,
+                c,
+                0,
+                vocab_size,
+                tile_n,
+                active_targets,
+                deadline,
+                None,
+                &mut scratch.worker_scratch,
+                &mut row_max,
+                &mut row_sum_exp,
+                &mut target_hits,
+            ) {
                 return None;
             }
-            for (slot_idx, val) in shard.target_hits {
+            for (hit_idx, val) in target_hits {
+                let slot_idx = if cached_lse_nodes > 0 {
+                    filtered_slot_map[hit_idx]
+                } else {
+                    hit_idx
+                };
                 target_logits[slot_idx] = val;
             }
-            for lm_u in 0..lm_u_count {
-                let m_s = shard.row_max[lm_u];
-                let s_s = shard.row_sum_exp[lm_u];
-                if !m_s.is_finite() {
-                    continue;
+        } else {
+            struct ShardOut {
+                row_max: Vec<f32>,
+                row_sum_exp: Vec<f32>,
+                target_hits: Vec<(usize, f32)>,
+                ok: bool,
+            }
+
+            let blocks = vocab_size.div_ceil(4);
+            let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
+            for tid in 0..threads {
+                let b0 = (tid * blocks) / threads;
+                let b1 = ((tid + 1) * blocks) / threads;
+                let v0 = (b0 * 4).min(vocab_size);
+                let v1 = (b1 * 4).min(vocab_size);
+                if v0 < v1 {
+                    ranges.push((v0, v1));
                 }
-                let old_max = row_max[lm_u];
-                let new_max = old_max.max(m_s);
-                let carry = if old_max.is_finite() {
-                    row_sum_exp[lm_u] * fast_exp_neg(old_max - new_max)
-                } else {
-                    0.0f32
+            }
+
+            let task_count = ranges.len();
+            let shard_slots: Vec<Mutex<Option<ShardOut>>> =
+                (0..task_count).map(|_| Mutex::new(None)).collect();
+            let aborted = AtomicBool::new(false);
+
+            scratch
+                .pool
+                .execute(task_count, &mut scratch.worker_scratch, |tid, ws| {
+                    let (v0, v1) = ranges[tid];
+                    let mut local_max = vec![f32::NEG_INFINITY; unswept_count];
+                    let mut local_sum = vec![0.0f32; unswept_count];
+                    let mut local_hits = Vec::new();
+                    let ok = sweep_lm_head_shard(
+                        buf,
+                        lm_head_weight,
+                        lm_norm,
+                        unswept_count,
+                        c,
+                        v0,
+                        v1,
+                        tile_n,
+                        active_targets,
+                        deadline,
+                        Some(&aborted),
+                        ws,
+                        &mut local_max,
+                        &mut local_sum,
+                        &mut local_hits,
+                    );
+                    if !ok {
+                        aborted.store(true, Ordering::Relaxed);
+                    }
+                    if let Ok(mut slot) = shard_slots[tid].lock() {
+                        *slot = Some(ShardOut {
+                            row_max: local_max,
+                            row_sum_exp: local_sum,
+                            target_hits: local_hits,
+                            ok,
+                        });
+                    }
+                });
+
+            if aborted.load(Ordering::Relaxed) {
+                return None;
+            }
+            for slot in &shard_slots {
+                let Ok(mut guard) = slot.lock() else {
+                    return None;
                 };
-                row_max[lm_u] = new_max;
-                row_sum_exp[lm_u] = carry + s_s * fast_exp_neg(m_s - new_max);
+                let shard = guard.take()?;
+                if !shard.ok {
+                    return None;
+                }
+                for (hit_idx, val) in shard.target_hits {
+                    let slot_idx = if cached_lse_nodes > 0 {
+                        filtered_slot_map[hit_idx]
+                    } else {
+                        hit_idx
+                    };
+                    target_logits[slot_idx] = val;
+                }
+                for r in 0..unswept_count {
+                    let m_s = shard.row_max[r];
+                    let s_s = shard.row_sum_exp[r];
+                    if !m_s.is_finite() {
+                        continue;
+                    }
+                    let old_max = row_max[r];
+                    let new_max = old_max.max(m_s);
+                    let carry = if old_max.is_finite() {
+                        row_sum_exp[r] * fast_exp_neg(old_max - new_max)
+                    } else {
+                        0.0f32
+                    };
+                    row_max[r] = new_max;
+                    row_sum_exp[r] = carry + s_s * fast_exp_neg(m_s - new_max);
+                }
             }
         }
+    }
+
+    let mut unswept_lse = vec![0.0f64; unswept_count];
+    for r in 0..unswept_count {
+        unswept_lse[r] = f64::from(row_max[r]) + f64::from(row_sum_exp[r]).ln();
+    }
+
+    let mut lse = vec![0.0f64; lm_u_count];
+    if allow_kv_cache && !lm_u_to_unswept.is_empty() {
+        for (lm_u, &u) in lm_nodes.iter().enumerate() {
+            let r = lm_u_to_unswept[lm_u];
+            let cid = local_cid[u];
+            if r == usize::MAX {
+                lse[lm_u] = scratch.kv_cache.lse[cid as usize];
+            } else {
+                let val = unswept_lse[r];
+                lse[lm_u] = val;
+                if cid != u32::MAX && val.is_finite() {
+                    let c_idx = cid as usize;
+                    scratch.kv_cache.x_norm[c_idx * c..(c_idx + 1) * c]
+                        .copy_from_slice(&scratch.norm_buf[r * c..(r + 1) * c]);
+                    scratch.kv_cache.lse[c_idx] = val;
+                    scratch.kv_cache.has_lse[c_idx] = true;
+                    scratch.kv_cache.mark_dirty(c_idx + 1);
+                }
+            }
+        }
+    } else {
+        lse.copy_from_slice(&unswept_lse);
     }
 
     scratch.shrink_if_oversized();
-
-    let mut lse = vec![0.0f64; lm_u_count];
-    for lm_u in 0..lm_u_count {
-        lse[lm_u] = f64::from(row_max[lm_u]) + f64::from(row_sum_exp[lm_u]).ln();
-    }
 
     let mut sums = vec![0.0f64; sequences.len()];
     for (slot_idx, &(b, lm_u, _tid)) in targets.iter().enumerate() {
@@ -478,6 +960,8 @@ pub(crate) fn score_sequences_with_stats(
             ScoreStats {
                 total_nodes: u_count,
                 lm_head_nodes: lm_u_count,
+                cached_prefix_nodes,
+                cached_lse_nodes,
             },
         ))
     } else {
@@ -506,15 +990,17 @@ fn sweep_lm_head_shard(
     row_sum_exp: &mut [f32],
     target_hits: &mut Vec<(usize, f32)>,
 ) -> bool {
-    let w_tile = &mut ws.w_tile;
-    let y_tile = &mut ws.y_tile;
     let span = vocab_end - vocab_start;
     let max_tn = tile_n.min(span);
-    if w_tile.len() < max_tn * c {
-        w_tile.resize(max_tn * c, 0.0);
+    let q8_neon_direct = cfg!(all(target_arch = "aarch64", target_endian = "little"))
+        && (cfg!(all(not(target_os = "macos"), not(feature = "cblas"))) || lm_u_count <= 3)
+        && matches!(lm_head_weight, QuantMatrixRef::Q8(_));
+
+    if !q8_neon_direct && ws.w_tile.len() < max_tn * c {
+        ws.w_tile.resize(max_tn * c, 0.0);
     }
-    if y_tile.len() < lm_u_count * max_tn {
-        y_tile.resize(lm_u_count * max_tn, 0.0);
+    if ws.y_tile.len() < lm_u_count * max_tn {
+        ws.y_tile.resize(lm_u_count * max_tn, 0.0);
     }
 
     let mut tile_start = vocab_start;
@@ -540,10 +1026,11 @@ fn sweep_lm_head_shard(
                     c,
                     lm_norm,
                     raw,
-                    w_tile,
-                    &mut y_tile[..lm_u_count * tn],
+                    &mut ws.w_tile,
+                    &mut ws.y_tile[..lm_u_count * tn],
                 );
 
+                let y_tile = &mut ws.y_tile;
                 let scales = &w.scales[tile_start..tile_end];
                 // Capture scaled target logits before `lm_head_tile_lse_row`
                 // overwrites `y_tile` in-place with shifted exponentials.
@@ -568,15 +1055,16 @@ fn sweep_lm_head_shard(
             }
             QuantMatrixRef::Q6(w) => {
                 let raw = w.row_bytes(buf, tile_start, tile_end);
-                unpack_q6_0_to_f32(raw, &mut w_tile[..tn * c], tn, c);
+                unpack_q6_0_to_f32(raw, &mut ws.w_tile[..tn * c], tn, c);
                 sgemm_nt(
                     lm_u_count,
                     tn,
                     c,
                     lm_norm,
-                    &w_tile[..tn * c],
-                    &mut y_tile[..lm_u_count * tn],
+                    &ws.w_tile[..tn * c],
+                    &mut ws.y_tile[..lm_u_count * tn],
                 );
+                let y_tile = &mut ws.y_tile;
 
                 // Q6_0 unpacking already applied per-block scales.
                 for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
@@ -601,6 +1089,44 @@ fn sweep_lm_head_shard(
         tile_start = tile_end;
     }
     true
+}
+
+#[inline]
+fn dot_quant_row(
+    buf: &[u8],
+    mat: &QuantMatrixRef,
+    row_id: usize,
+    x_norm_row: &[f32],
+    q6_tmp: &mut [f32],
+) -> f32 {
+    match mat {
+        QuantMatrixRef::Q8(w) => {
+            let scale = w.scales[row_id];
+            let raw = w.row_bytes(buf, row_id, row_id + 1);
+            let (xc, xr) = x_norm_row.as_chunks::<4>();
+            let (rc, rr) = raw.as_chunks::<4>();
+            let mut s0 = 0.0f32;
+            let mut s1 = 0.0f32;
+            let mut s2 = 0.0f32;
+            let mut s3 = 0.0f32;
+            for (x, r) in xc.iter().zip(rc.iter()) {
+                s0 += x[0] * f32::from(r[0] as i8);
+                s1 += x[1] * f32::from(r[1] as i8);
+                s2 += x[2] * f32::from(r[2] as i8);
+                s3 += x[3] * f32::from(r[3] as i8);
+            }
+            let mut total = (s0 + s1) + (s2 + s3);
+            for (&x, &r) in xr.iter().zip(rr.iter()) {
+                total += x * f32::from(r as i8);
+            }
+            total * scale
+        }
+        QuantMatrixRef::Q6(w) => {
+            let raw = w.row_bytes(buf, row_id, row_id + 1);
+            unpack_q6_0_to_f32(raw, &mut q6_tmp[..w.cols], 1, w.cols);
+            dot_f32_unrolled(x_norm_row, &q6_tmp[..w.cols])
+        }
+    }
 }
 
 #[inline]
@@ -796,27 +1322,54 @@ fn forward_llama(
     weights: &LlamaWeights,
     node_token: &[u32],
     node_pos: &[usize],
+    node_parent: &[u32],
     anc_flat: &[usize],
     anc_ranges: &[(usize, usize)],
-    lm_nodes: &[usize],
+    hit_cids: &[usize],
     max_active_len: usize,
     c: usize,
     n_head: usize,
     n_kv_head: usize,
     head_dim: usize,
     i_dim: usize,
+    allow_kv_cache: bool,
     deadline: Option<Instant>,
     scratch: &mut ScratchBuffers,
-) -> bool {
+) -> Option<Vec<u32>> {
     let u_count = node_token.len();
-    let lm_u_count = lm_nodes.len();
+    let hit_count = if allow_kv_cache { hit_cids.len() } else { 0 };
+    let delta = u_count - hit_count;
     let kv_dim = n_kv_head * head_dim;
     let half = head_dim / 2;
     let eps = header.rms_norm_eps;
+    let n_layer = weights.layers.len();
 
-    // 1. Token embeddings for unique prefix-tree nodes.
+    if allow_kv_cache {
+        scratch.kv_cache.prepare(n_layer, c, kv_dim);
+    }
+    let prev_cache_count = if allow_kv_cache {
+        scratch.kv_cache.count
+    } else {
+        0
+    };
+    let store_delta = if allow_kv_cache {
+        delta.min(MAX_CONV_CACHE_NODES.saturating_sub(prev_cache_count))
+    } else {
+        0
+    };
+
+    // 1. Restore cached layer-N `x_final` for trie-cache hits `0..hit_count`,
+    //    and compute token embeddings for uncached miss nodes `hit_count..u_count`.
     scratch.x.resize(u_count * c, 0.0);
-    for (u, &tok) in node_token.iter().enumerate() {
+    for (u, &cid) in hit_cids.iter().enumerate().take(hit_count) {
+        scratch.x[u * c..(u + 1) * c]
+            .copy_from_slice(&scratch.kv_cache.x_final[cid * c..(cid + 1) * c]);
+    }
+    if delta == 0 {
+        let local_cid: Vec<u32> = hit_cids.iter().map(|&cid| cid as u32).collect();
+        return Some(local_cid);
+    }
+    for (u, &tok) in node_token.iter().enumerate().skip(hit_count) {
         let tok_id = tok as usize;
         let dst = &mut scratch.x[u * c..(u + 1) * c];
         embed_row(buf, &weights.embed_tokens, tok_id, dst);
@@ -834,42 +1387,65 @@ fn forward_llama(
     );
 
     // Reuse scratch buffers across conversions.
-    scratch.norm_buf.resize(u_count * c, 0.0);
-    scratch.qkv.resize(u_count * (c + 2 * kv_dim), 0.0);
-    scratch.attn_out.resize(u_count * c, 0.0);
-    scratch.mlp_mid.resize(u_count * i_dim, 0.0);
-    scratch.mlp_up.resize(u_count * i_dim, 0.0);
-    scratch.proj_out.resize(u_count * c, 0.0);
+    scratch.norm_buf.resize(delta * c, 0.0);
+    scratch.qkv.resize(delta * c + 2 * u_count * kv_dim, 0.0);
+    scratch.attn_out.resize(delta * c, 0.0);
+    scratch.mlp_mid.resize(delta * i_dim, 0.0);
+    scratch.mlp_up.resize(delta * i_dim, 0.0);
+    scratch.proj_out.resize(delta * c, 0.0);
     scratch.attn_scores.resize(max_active_len, 0.0);
 
     let x = &mut scratch.x[..u_count * c];
-    let norm_buf = &mut scratch.norm_buf[..u_count * c];
-    let (q, kv_rest) = scratch.qkv[..u_count * (c + 2 * kv_dim)].split_at_mut(u_count * c);
+    let norm_buf = &mut scratch.norm_buf[..delta * c];
+    let (q, kv_rest) = scratch.qkv[..delta * c + 2 * u_count * kv_dim].split_at_mut(delta * c);
     let (k, v) = kv_rest.split_at_mut(u_count * kv_dim);
-    let attn_out = &mut scratch.attn_out[..u_count * c];
-    let mlp_mid = &mut scratch.mlp_mid[..u_count * i_dim];
-    let mlp_up = &mut scratch.mlp_up[..u_count * i_dim];
-    let proj_out = &mut scratch.proj_out[..u_count * c];
+    let attn_out = &mut scratch.attn_out[..delta * c];
+    let mlp_mid = &mut scratch.mlp_mid[..delta * i_dim];
+    let mlp_up = &mut scratch.mlp_up[..delta * i_dim];
+    let proj_out = &mut scratch.proj_out[..delta * c];
     let attn_scores = &mut scratch.attn_scores[..max_active_len];
     let rope_cos = &scratch.rope_cos[..max_active_len * half];
     let rope_sin = &scratch.rope_sin[..max_active_len * half];
+    let kv_cache = &mut scratch.kv_cache;
     let worker_scratch = &mut scratch.worker_scratch;
     let pool = &mut scratch.pool;
 
-    // 2. Llama transformer layers over unique prefix-tree nodes.
-    for layer in &weights.layers {
+    // 2. Llama transformer layers over uncached miss nodes `hit_count..u_count`,
+    //    attending across both trie-cached keys/values `0..hit_count` and fresh nodes.
+    let layer_stride = if allow_kv_cache {
+        kv_cache.layer_stride()
+    } else {
+        0
+    };
+    for (layer_idx, layer) in weights.layers.iter().enumerate() {
         if let Some(dl) = deadline {
             if Instant::now() >= dl {
-                return false;
+                return None;
             }
         }
 
-        rms_norm(x, u_count, c, &layer.input_layernorm_weight, eps, norm_buf);
+        rms_norm(
+            &x[hit_count * c..u_count * c],
+            delta,
+            c,
+            &layer.input_layernorm_weight,
+            eps,
+            norm_buf,
+        );
+
+        if hit_count > 0 {
+            let l_base = layer_idx * layer_stride;
+            for (u, &cid) in hit_cids.iter().enumerate().take(hit_count) {
+                let src = l_base + cid * kv_dim;
+                k[u * kv_dim..(u + 1) * kv_dim].copy_from_slice(&kv_cache.k[src..src + kv_dim]);
+                v[u * kv_dim..(u + 1) * kv_dim].copy_from_slice(&kv_cache.v[src..src + kv_dim]);
+            }
+        }
 
         if !linear_quant_group(
             buf,
             norm_buf,
-            u_count,
+            delta,
             &mut [
                 LinearTarget {
                     weight: &layer.q_proj,
@@ -879,30 +1455,53 @@ fn forward_llama(
                 LinearTarget {
                     weight: &layer.k_proj,
                     bias: None,
-                    out: k,
+                    out: &mut k[hit_count * kv_dim..u_count * kv_dim],
                 },
                 LinearTarget {
                     weight: &layer.v_proj,
                     bias: None,
-                    out: v,
+                    out: &mut v[hit_count * kv_dim..u_count * kv_dim],
                 },
             ],
             pool,
             worker_scratch,
             deadline,
         ) {
-            return false;
+            return None;
         }
 
-        apply_rope_split_half(q, node_pos, n_head, head_dim, rope_cos, rope_sin);
-        apply_rope_split_half(k, node_pos, n_kv_head, head_dim, rope_cos, rope_sin);
+        apply_rope_split_half(
+            q,
+            &node_pos[hit_count..u_count],
+            n_head,
+            head_dim,
+            rope_cos,
+            rope_sin,
+        );
+        apply_rope_split_half(
+            &mut k[hit_count * kv_dim..u_count * kv_dim],
+            &node_pos[hit_count..u_count],
+            n_kv_head,
+            head_dim,
+            rope_cos,
+            rope_sin,
+        );
+
+        if store_delta > 0 {
+            let dst_off = layer_idx * layer_stride + prev_cache_count * kv_dim;
+            let src_off = hit_count * kv_dim;
+            let len = store_delta * kv_dim;
+            kv_cache.k[dst_off..dst_off + len].copy_from_slice(&k[src_off..src_off + len]);
+            kv_cache.v[dst_off..dst_off + len].copy_from_slice(&v[src_off..src_off + len]);
+            kv_cache.mark_dirty(prev_cache_count + store_delta);
+        }
 
         causal_attention_tree_gqa(
             q,
             k,
             v,
             anc_flat,
-            anc_ranges,
+            &anc_ranges[hit_count..u_count],
             n_head,
             n_kv_head,
             head_dim,
@@ -913,7 +1512,7 @@ fn forward_llama(
         if !linear_quant_group(
             buf,
             attn_out,
-            u_count,
+            delta,
             &mut [LinearTarget {
                 weight: &layer.o_proj,
                 bias: None,
@@ -923,13 +1522,13 @@ fn forward_llama(
             worker_scratch,
             deadline,
         ) {
-            return false;
+            return None;
         }
-        add_inplace(x, proj_out);
+        add_inplace(&mut x[hit_count * c..u_count * c], proj_out);
 
         rms_norm(
-            x,
-            u_count,
+            &x[hit_count * c..u_count * c],
+            delta,
             c,
             &layer.post_attention_layernorm_weight,
             eps,
@@ -938,7 +1537,7 @@ fn forward_llama(
         if !linear_quant_group(
             buf,
             norm_buf,
-            u_count,
+            delta,
             &mut [
                 LinearTarget {
                     weight: &layer.gate_proj,
@@ -955,14 +1554,14 @@ fn forward_llama(
             worker_scratch,
             deadline,
         ) {
-            return false;
+            return None;
         }
         swiglu_inplace(mlp_mid, mlp_up);
 
         if !linear_quant_group(
             buf,
             mlp_mid,
-            u_count,
+            delta,
             &mut [LinearTarget {
                 weight: &layer.down_proj,
                 bias: None,
@@ -972,15 +1571,33 @@ fn forward_llama(
             worker_scratch,
             deadline,
         ) {
-            return false;
+            return None;
         }
-        add_inplace(x, proj_out);
+        add_inplace(&mut x[hit_count * c..u_count * c], proj_out);
     }
 
-    // 3. Final RMSNorm on only the `lm_u_count` scored prefix-tree nodes.
-    let lm_norm = &mut norm_buf[..lm_u_count * c];
-    rms_norm_indexed(x, lm_nodes, c, &weights.norm_weight, eps, lm_norm);
-    true
+    let mut local_cid = vec![u32::MAX; u_count];
+    if allow_kv_cache {
+        for (u, &cid) in hit_cids.iter().enumerate().take(hit_count) {
+            local_cid[u] = cid as u32;
+        }
+        if store_delta > 0 {
+            kv_cache.x_final[prev_cache_count * c..(prev_cache_count + store_delta) * c]
+                .copy_from_slice(&x[hit_count * c..(hit_count + store_delta) * c]);
+            for i in 0..store_delta {
+                let u = hit_count + i;
+                let parent_u = node_parent[u];
+                let parent_cid = if parent_u == u32::MAX {
+                    u32::MAX
+                } else {
+                    local_cid[parent_u as usize]
+                };
+                let cid = kv_cache.insert_committed_node(parent_cid, node_token[u]);
+                local_cid[u] = cid as u32;
+            }
+        }
+    }
+    Some(local_cid)
 }
 
 fn decode_wpe_prefix(buf: &[u8], weights: &Gpt2Weights, rows: usize, cols: usize) -> Vec<f32> {

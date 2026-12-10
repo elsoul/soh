@@ -367,32 +367,68 @@ pub trait SentenceReranker: Send + Sync {
         }
     }
 
+    /// Marks the beginning of a single discrete conversion call (`Engine::plan_with`).
+    ///
+    /// Stateful on-device accelerators (such as `SohLm`'s ephemeral intra-conversion
+    /// prefix KV cache) may reuse shared prefix activations across Pass-1 shortlist
+    /// scoring, Pass-2 beam refinement, and Stage-5/7 sanity vetoes while the scope
+    /// is active, and MUST zeroize and drop all cached prefix state when the matching
+    /// [`SentenceReranker::end_conversion_scope`] runs.
+    fn begin_conversion_scope(&self) {}
+
+    /// Marks the end of a single discrete conversion call (`Engine::plan_with`),
+    /// paired via RAII `Drop` with [`SentenceReranker::begin_conversion_scope`].
+    fn end_conversion_scope(&self) {}
+
+    /// Optional override for the engine's outer conversion wall-clock deadline
+    /// (in milliseconds), used by deterministic offline evaluation harnesses and
+    /// parallel unit tests so OS thread contention cannot nondeterministically
+    /// skip multi-pass refinement or Stage 5/7 sanity vetoes. Production
+    /// rerankers return `None`.
+    fn conversion_deadline_override_ms(&self) -> Option<u32> {
+        None
+    }
+
     /// Short ASCII label identifying the model (safe to log; never user text).
     fn label(&self) -> &str;
 }
 
 /// Non-emoji `BaseVocabulary` candidates within this effective-cost margin of
-/// the best non-emoji dictionary candidate stay ahead of exact-match emoji.
-/// Provisional.
+/// the best non-emoji dictionary candidate stay ahead of exact-match symbols
+/// and emoji. Provisional.
 pub(crate) const BASE_BEFORE_EMOJI_MARGIN: i64 = 3_500;
 
 /// Non-emoji `Composed` candidates within this effective-cost margin of the
-/// best non-emoji dictionary candidate stay ahead of exact-match emoji.
-/// Provisional.
+/// best non-emoji dictionary candidate stay ahead of exact-match symbols and
+/// emoji. Provisional.
 pub(crate) const COMPOSED_BEFORE_EMOJI_MARGIN: i64 = 2_500;
 
+/// Raw lattice cost floor identifying exact-reading `symbol.tsv` entries
+/// (`SYMBOL_DICT_PRIMARY_COST = 30_600`, `SYMBOL_DICT_COST = 30_800`), strictly
+/// above the maximum single-word cost (`18_271` + BOS/EOS `<= 23_500`) in the
+/// lexical dictionary.
+const SYMBOL_DICT_RAW_COST_FLOOR: i64 = 30_000;
+
+fn is_exact_symbol_candidate(c: &Candidate) -> bool {
+    c.source == CandidateSource::BaseVocabulary
+        && c.cost >= SYMBOL_DICT_RAW_COST_FLOOR
+        && c.cost < UNRANKED_COST
+        && !is_emoji_surface(&c.surface)
+}
+
 /// Returns the index of the best (lowest effective cost, breaking ties by
-/// generation order) non-emoji dictionary candidate with
-/// `inner_boundaries <= usual_boundaries`, falling back to any non-emoji
+/// generation order) non-emoji/non-symbol dictionary candidate with
+/// `inner_boundaries <= usual_boundaries`, falling back to any non-emoji/non-symbol
 /// dictionary candidate. Matches the anchor chosen by [`rank_candidates`].
 pub(crate) fn best_non_emoji_dictionary(
     candidates: &[Candidate],
     eff_costs: &[i64],
 ) -> Option<usize> {
     let cost_of = |index: usize| eff_costs.get(index).copied().unwrap_or(UNRANKED_COST);
-    let is_exact_emoji = |index: usize| {
+    let is_special = |index: usize| {
         candidates.get(index).is_some_and(|c| {
-            c.source == CandidateSource::BaseVocabulary && is_emoji_surface(&c.surface)
+            (c.source == CandidateSource::BaseVocabulary && is_emoji_surface(&c.surface))
+                || is_exact_symbol_candidate(c)
         })
     };
     let cheapest = (0..candidates.len())
@@ -402,13 +438,13 @@ pub(crate) fn best_non_emoji_dictionary(
     (0..candidates.len())
         .filter(|&i| {
             !candidates[i].source.is_script_form()
-                && !is_exact_emoji(i)
+                && !is_special(i)
                 && candidates[i].inner_boundaries <= usual_boundaries
         })
         .min_by_key(|&i| cost_of(i))
         .or_else(|| {
             (0..candidates.len())
-                .filter(|&i| !candidates[i].source.is_script_form() && !is_exact_emoji(i))
+                .filter(|&i| !candidates[i].source.is_script_form() && !is_special(i))
                 .min_by_key(|&i| cost_of(i))
         })
 }
@@ -421,14 +457,14 @@ pub(crate) fn best_non_emoji_dictionary(
 /// - Dictionary candidates precede script forms, except `KanaFallback` leads
 ///   when it is cheaper than the best dictionary candidate (or when no
 ///   dictionary candidate exists).
-/// - When exact-match emoji (`BaseVocabulary` + [`is_emoji_surface`]) exist in
-///   the segment, emoji never take index 0 if any non-emoji dictionary
-///   candidate exists; they are placed after common non-emoji dictionary
-///   candidates (non-emoji `BaseVocabulary` within [`BASE_BEFORE_EMOJI_MARGIN`]
-///   and non-emoji `Composed` within [`COMPOSED_BEFORE_EMOJI_MARGIN`] of the
-///   best non-emoji candidate) and ahead of tail non-split paths and split
-///   paths. When no exact-match emoji exist, non-split ordering is pure
-///   effective-cost order.
+/// - When exact-match symbols (`symbol.tsv`) or emoji (`BaseVocabulary` +
+///   [`is_emoji_surface`]) exist in the segment, they never take index 0 if any
+///   normal dictionary candidate exists; exact-match symbols are placed right
+///   after common dictionary candidates (`BaseVocabulary` within
+///   [`BASE_BEFORE_EMOJI_MARGIN`] and `Composed` within
+///   [`COMPOSED_BEFORE_EMOJI_MARGIN`] of the best normal candidate), followed by
+///   exact-match emoji, and ahead of tail non-split paths and split paths. When
+///   neither exists, non-split ordering is pure effective-cost order.
 /// - Candidates marked in `demoted` (except the cheapest / anchor candidate)
 ///   are placed at the end of the dictionary bucket, after normal split paths
 ///   and before script forms.
@@ -452,6 +488,9 @@ pub(crate) fn rank_candidates(
             c.source == CandidateSource::BaseVocabulary && is_emoji_surface(&c.surface)
         })
     };
+    let is_exact_symbol =
+        |index: usize| candidates.get(index).is_some_and(is_exact_symbol_candidate);
+    let is_special = |index: usize| is_exact_emoji(index) || is_exact_symbol(index);
     let is_demoted = |index: usize| {
         demoted
             .and_then(|flags| flags.get(index).copied())
@@ -467,43 +506,42 @@ pub(crate) fn rank_candidates(
     let best_dictionary_cost = cheapest.map(cost_of);
     let usual_boundaries = cheapest.map_or(0, boundaries_of);
 
-    let has_emoji = dictionary.iter().any(|&index| is_exact_emoji(index));
-    let best_non_emoji = dictionary
+    let has_special = dictionary.iter().any(|&index| is_special(index));
+    let best_non_special = dictionary
         .iter()
         .copied()
-        .find(|&index| !is_exact_emoji(index) && boundaries_of(index) <= usual_boundaries)
-        .or_else(|| {
-            dictionary
-                .iter()
-                .copied()
-                .find(|&index| !is_exact_emoji(index))
-        });
-    let non_emoji_anchor = best_non_emoji.map(cost_of);
+        .find(|&index| !is_special(index) && boundaries_of(index) <= usual_boundaries)
+        .or_else(|| dictionary.iter().copied().find(|&index| !is_special(index)));
+    let non_special_anchor = best_non_special.map(cost_of);
 
     // Stable tier sort keeps ascending effective-cost order inside each tier:
-    //   0: common non-split non-emoji (or all non-split when no emoji exist)
-    //   1: exact-match emoji (non-split)
-    //   2: tail non-split non-emoji (only separated when emoji exist)
-    //   3: split candidates (inner_boundaries > usual_boundaries)
-    //   4: demoted unnatural kana-to-digit Composed candidates
+    //   0: common non-split normal words (or all non-split when no symbols/emoji exist)
+    //   1: exact-match `symbol.tsv` symbols (non-split, ahead of emoji)
+    //   2: exact-match emoji (non-split)
+    //   3: tail non-split normal words (only separated when symbols/emoji exist)
+    //   4: split candidates (inner_boundaries > usual_boundaries)
+    //   5: demoted unnatural kana-to-digit Composed candidates
     let tier_of = |index: usize| -> u8 {
-        let protected = Some(index) == cheapest || Some(index) == best_non_emoji;
+        let protected = Some(index) == cheapest || Some(index) == best_non_special;
         if !protected && is_demoted(index) {
-            return 4;
+            return 5;
         }
-        if Some(index) == best_non_emoji {
+        if Some(index) == best_non_special {
             return 0;
         }
         if boundaries_of(index) > usual_boundaries {
-            return 3;
+            return 4;
         }
-        if !has_emoji {
+        if !has_special {
             return 0;
         }
-        if is_exact_emoji(index) {
+        if is_exact_symbol(index) {
             return 1;
         }
-        let Some(anchor) = non_emoji_anchor else {
+        if is_exact_emoji(index) {
+            return 2;
+        }
+        let Some(anchor) = non_special_anchor else {
             return 0;
         };
         let margin = match candidates.get(index).map(|c| c.source) {
@@ -513,7 +551,7 @@ pub(crate) fn rank_candidates(
         if cost_of(index) <= anchor.saturating_add(margin) {
             0
         } else {
-            2
+            3
         }
     };
     dictionary.sort_by_key(|&index| tier_of(index));
@@ -793,5 +831,21 @@ mod tests {
             DictionaryFirstRanker.rank(&request(), &low_emoji),
             vec![1, 0]
         );
+
+        // Exact-match `symbol.tsv` symbols (`cost >= 30_000`, non-emoji) appear
+        // right after common words and strictly ahead of emoji (`💶`) and tail paths.
+        let euro_candidates = [
+            candidate("ユーロ", BaseVocabulary, 5_600),
+            candidate("遊路", Composed, 11_000),
+            candidate("💶", BaseVocabulary, 33_645),
+            candidate("€", BaseVocabulary, 33_245),
+            candidate("ゆーろ", KanaFallback, UNRANKED_COST),
+        ];
+        let euro_order = DictionaryFirstRanker.rank(&request(), &euro_candidates);
+        let euro_surfaces: Vec<&str> = euro_order
+            .iter()
+            .map(|&i| euro_candidates[i].surface.as_str())
+            .collect();
+        assert_eq!(euro_surfaces, ["ユーロ", "€", "💶", "遊路", "ゆーろ"]);
     }
 }

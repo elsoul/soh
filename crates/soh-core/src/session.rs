@@ -10,8 +10,8 @@ use std::sync::Arc;
 use crate::candidate::{CandidateSource, ScriptForm, SentenceReranker, UNRANKED_COST};
 use crate::composer::{Composer, Reading};
 use crate::context::{
-    extract_lm_left_context, has_base_entry, is_single_char_particle, AdaptationTable,
-    ConversionBias, SessionFeatures, WorkContext,
+    extract_lm_left_context, has_base_entry, is_shredded_katakana_chimera_surface,
+    is_single_char_particle, AdaptationTable, ConversionBias, SessionFeatures, WorkContext,
 };
 use crate::dict::View;
 use crate::engine::{ConversionPlan, ConvertedSegment, Engine, ListedCandidate};
@@ -1080,8 +1080,7 @@ impl Session {
             }
             match &bias {
                 Some(b) => Some(Arc::new(b.with_appended_lm_left_context(&prefix))),
-                None if lm.is_some() => ConversionBias::from_lm_left_context(&prefix).map(Arc::new),
-                None => None,
+                None => ConversionBias::from_lm_left_context(&prefix).map(Arc::new),
             }
         } else {
             bias.clone()
@@ -1204,7 +1203,9 @@ impl Session {
                             && !conversion.reading.has_stray_romaji_in(seg.start..seg.end)
                         {
                             if let Some(item) = seg.items.get(seg.selected) {
-                                if !item.source.is_script_form() && !is_emoji_surface(&item.surface)
+                                if !item.source.is_script_form()
+                                    && !is_emoji_surface(&item.surface)
+                                    && !is_shredded_katakana_chimera_surface(&item.surface)
                                 {
                                     if adapt {
                                         self.adaptation.record(&seg.reading, &item.surface);

@@ -1,4 +1,4 @@
 # Pinned so that M1 results name one compiler. Owner: integration lead.
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
