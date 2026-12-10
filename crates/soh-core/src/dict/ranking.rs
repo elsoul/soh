@@ -41,7 +41,7 @@
 //!                     target_id u32, cue_id u32, w_before u8 (0..=3),
 //!                     w_after u8 (0..=3), pad u16 (0)
 //!   5. string_pool    deduplicated UTF-8 bytes (padded to 4-byte boundary in v2)
-//!   6. pos_classes    (v2 only) pos_class_count x 1 byte (each in 0..=12)
+//!   6. pos_classes    (v2 only) pos_class_count x 1 byte (each in 0..=13)
 //! ```
 //!
 //! Opening a dictionary parses only the mini-header and computes the slice
@@ -91,7 +91,9 @@ pub const POS_SYMBOL: u8 = 11;
 /// Standalone common nominals (`名詞,{一般,サ変接続,形容動詞語幹,副詞可能,ナイ形容詞語幹,代名詞,非自立}`),
 /// excluding bound affixes (`接尾`/`接頭詞`), proper nouns (`固有名詞`), and numerals (`数`).
 pub const POS_NOMINAL: u8 = 12;
-pub const MAX_POS_CLASS: u8 = POS_NOMINAL;
+/// Proper nouns (`名詞,固有名詞,*`).
+pub const POS_PROPER_NOUN: u8 = 13;
+pub const MAX_POS_CLASS: u8 = POS_PROPER_NOUN;
 
 const KNOWN_FLAGS_MASK_V1: u32 = 0x0000_FFFF | FLAG_DECOMPOSE | FLAG_GUARD_TE_AUX;
 const KNOWN_FLAGS_MASK_V2: u32 = KNOWN_FLAGS_MASK_V1 | FLAG_MORPHOSYNTAX;
@@ -1204,6 +1206,7 @@ mod tests {
             POS_PART_FINAL,
             POS_SYMBOL,
             POS_NOMINAL,
+            POS_PROPER_NOUN,
         ];
         let parts = RankingParts {
             config: RankingConfig::default(),

@@ -5,7 +5,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.5.0",
+    [string]$Version = "0.6.0",
     [string]$BuildDir = "",
     [string]$DictPath = "",
     [string]$LmPath = "",
@@ -42,7 +42,9 @@ foreach ($req in @(
 
 $RequiredDictNotices = @(
     "mozc-LICENSE",
-    "mozc-src_data_dictionary_oss_README.txt"
+    "mozc-src_data_dictionary_oss_README.txt",
+    "sudachi-LICENSE-2.0.txt",
+    "sudachi-LEGAL"
 )
 foreach ($notice in $RequiredDictNotices) {
     $noticePath = Join-Path $DictNoticesDir $notice
@@ -51,11 +53,12 @@ foreach ($notice in $RequiredDictNotices) {
     }
 }
 
-$HasLmV2Notices = (Test-Path -Path (Join-Path $LmNoticesDir "llm-jp-3-Apache-2.0-LICENSE") -PathType Leaf) -and `
-                  (Test-Path -Path (Join-Path $LmNoticesDir "soh-lm-v2-NOTICE.txt") -PathType Leaf)
+$HasLmApacheNotices = (Test-Path -Path (Join-Path $LmNoticesDir "llm-jp-3-Apache-2.0-LICENSE") -PathType Leaf) -and `
+                      ((Test-Path -Path (Join-Path $LmNoticesDir "soh-lm-v4-NOTICE.txt") -PathType Leaf) -or `
+                       (Test-Path -Path (Join-Path $LmNoticesDir "soh-lm-v2-NOTICE.txt") -PathType Leaf))
 $HasRinnaNotice = Test-Path -Path (Join-Path $LmNoticesDir "rinna-LICENSE") -PathType Leaf
-if (-not ($HasLmV2Notices -or $HasRinnaNotice)) {
-    throw "system.sohlm ($LmPath) must be accompanied by recognized LM license notices in $LmNoticesDir (llm-jp-3-Apache-2.0-LICENSE + soh-lm-v2-NOTICE.txt or rinna-LICENSE)"
+if (-not ($HasLmApacheNotices -or $HasRinnaNotice)) {
+    throw "system.sohlm ($LmPath) must be accompanied by recognized LM license notices in $LmNoticesDir (llm-jp-3-Apache-2.0-LICENSE + soh-lm-v{2,4}-NOTICE.txt or rinna-LICENSE)"
 }
 
 $Iscc = $null

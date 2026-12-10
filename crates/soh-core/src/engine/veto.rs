@@ -446,6 +446,7 @@ pub(super) fn select_stage5_bias_winner(
     pre_lm_costs: &[i64],
     base_chosen: usize,
     natural_limit: usize,
+    lm_vetted_priority: &[usize],
     active_bias: &ConversionBias,
     lm: Option<&dyn SentenceReranker>,
     lm_left_context: Option<&str>,
@@ -464,7 +465,15 @@ pub(super) fn select_stage5_bias_winner(
     let mut scored: Vec<(i64, usize, bool)> = paths
         .iter()
         .enumerate()
-        .filter(|&(index, _)| index < natural_limit || index == base_chosen)
+        .filter(|&(index, path)| {
+            index < natural_limit
+                || index == base_chosen
+                || (lm_vetted_priority.contains(&index)
+                    && active_bias.path_introduces_exact_context_term(&paths[base_chosen], path)
+                    && lm_scores_ref
+                        .and_then(|sc| sc.get(index).copied().flatten())
+                        .is_some())
+        })
         .map(|(index, path)| {
             let base = base_costs.get(index).copied().unwrap_or(path.cost);
             let breakdown = active_bias.sentence_bonus_breakdown(

@@ -5,7 +5,7 @@
 //! soh-dict compile --meta FILE --entries FILE [--entries FILE]...
 //!                  --connection FILE --boundary FILE --output FILE
 //! soh-dict from-mozc --source DIR --output FILE --label NAME
-//!                  [--without-manual-words] [--without-emoji]
+//!                  [--without-manual-words] [--without-symbols] [--without-emoji]
 //!                  [--ranking-pairs FILE] [--ranking-preferences FILE]
 //!                  [--rerank-n N] [--pair-bonus B] [--pref-bonus P]
 //!                  [--pair-window W] [--no-rerank-decompose] [--no-guard-te-aux]
@@ -29,6 +29,7 @@
 mod mozc;
 mod pattern;
 mod sha256;
+mod sudachi;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -42,8 +43,8 @@ const USAGE: &str = "usage:
   soh-dict compile --meta FILE --entries FILE [--entries FILE]... \\
                    --connection FILE --boundary FILE --output FILE
   soh-dict from-mozc --source DIR --output FILE --label NAME \\
-                     [--without-manual-words] [--without-emoji] \\
-                     [--extra-words FILE]... \\
+                     [--without-manual-words] [--without-symbols] [--without-emoji] \\
+                     [--extra-words FILE]... [--sudachi-csv FILE]... \\
                      [--ranking-pairs FILE] [--ranking-preferences FILE] \\
                      [--rerank-n N] [--pair-bonus B] [--pref-bonus P] \\
                      [--pair-window W] [--no-rerank-decompose] [--no-guard-te-aux] \\
@@ -348,6 +349,8 @@ fn describe_mozc(
         InputFile::ExtraWords(index) => extra_words
             .get(index)
             .map_or_else(|| "extra-words".to_owned(), |p| p.display().to_string()),
+        InputFile::Sudachi => "sudachi-csv".to_owned(),
+        InputFile::Symbols => mozc::SYMBOL_DATA.to_owned(),
         InputFile::Emoji => mozc::EMOJI_DATA.to_owned(),
         InputFile::RankingPairs => {
             ranking_pairs.map_or_else(|| "ranking-pairs".to_owned(), |p| p.display().to_string())
@@ -375,8 +378,10 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
     let mut output: Option<PathBuf> = None;
     let mut label: Option<String> = None;
     let mut with_manual = true;
+    let mut with_symbols = true;
     let mut with_emoji = true;
     let mut extra_words_paths: Vec<PathBuf> = Vec::new();
+    let mut sudachi_csv_paths: Vec<PathBuf> = Vec::new();
     let mut ranking_pairs: Option<PathBuf> = None;
     let mut ranking_prefs: Option<PathBuf> = None;
     let mut rerank_n: Option<u32> = None;
@@ -392,6 +397,10 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
         match option.as_str() {
             "--without-manual-words" => {
                 with_manual = false;
+                continue;
+            }
+            "--without-symbols" => {
+                with_symbols = false;
                 continue;
             }
             "--without-emoji" => {
@@ -421,6 +430,10 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
             "--label" => label.replace(value.clone()).is_some(),
             "--extra-words" => {
                 extra_words_paths.push(PathBuf::from(value));
+                false
+            }
+            "--sudachi-csv" => {
+                sudachi_csv_paths.push(PathBuf::from(value));
                 false
             }
             "--ranking-pairs" => ranking_pairs.replace(PathBuf::from(value)).is_some(),
@@ -472,9 +485,13 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
         inputs.manual = Some(manual);
     }
     if !extra_words_paths.is_empty() {
-        let user_pos = match cached_user_pos {
-            Some(up) => up,
-            None => read_input(&source, mozc::USER_POS, &mut manifest)?,
+        let user_pos = match &cached_user_pos {
+            Some(up) => up.clone(),
+            None => {
+                let up = read_input(&source, mozc::USER_POS, &mut manifest)?;
+                cached_user_pos = Some(up.clone());
+                up
+            }
         };
         let mut files = Vec::with_capacity(extra_words_paths.len());
         for path in &extra_words_paths {
@@ -482,8 +499,40 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
         }
         inputs.extra_words = Some(mozc::ManualWords { user_pos, files });
     }
+    if !sudachi_csv_paths.is_empty() {
+        let user_pos = match cached_user_pos {
+            Some(up) => up,
+            None => read_input(&source, mozc::USER_POS, &mut manifest)?,
+        };
+        let mut batches = Vec::with_capacity(sudachi_csv_paths.len());
+        for path in &sudachi_csv_paths {
+            let fname = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("lex.csv");
+            let role = format!("sudachi-{fname}");
+            let tier = sudachi::SudachiTier::from_filename(fname);
+            let file = std::fs::File::open(path).map_err(|error| {
+                Failure::Invalid(format!("cannot read {}: {error}", path.display()))
+            })?;
+            let streamed = sudachi::stream_sudachi_csv(std::io::BufReader::new(file), &role, tier)
+                .map_err(|error| {
+                    Failure::Invalid(format!("cannot parse {}: {error}", path.display()))
+                })?;
+            println!(
+                "input: {}  {} ({} bytes, {} rows)",
+                streamed.sha256, streamed.role, streamed.bytes, streamed.rows_read
+            );
+            manifest.push_str(&format!("{}  {}\n", streamed.sha256, streamed.role));
+            batches.push(streamed.candidates);
+        }
+        inputs.sudachi = Some(mozc::SudachiInputs { user_pos, batches });
+    }
     if with_emoji {
         inputs.emoji = Some(read_input(&source, mozc::EMOJI_DATA, &mut manifest)?);
+    }
+    if with_symbols && source.join(mozc::SYMBOL_DATA).is_file() {
+        inputs.symbols = Some(read_input(&source, mozc::SYMBOL_DATA, &mut manifest)?);
     }
 
     let ranking_config = if ranking_pairs.is_some() || ranking_prefs.is_some() || morphosyntax {
@@ -575,6 +624,12 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
     println!(
         "extra-words already present: {}",
         report.extra_words_already_present
+    );
+    println!("added from sudachi: {}", report.sudachi_added);
+    println!("added from symbol.tsv: {}", report.symbols_added);
+    println!(
+        "symbol readings skipped by filter: {}",
+        report.symbol_readings_skipped
     );
     println!("added from emoji_data.tsv: {}", report.emoji_added);
     println!(

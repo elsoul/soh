@@ -215,9 +215,13 @@ impl Engine {
 
             let mut hyps: Vec<CleanHypothesis> = Vec::with_capacity(candidate_variants.len());
             for (cand_text, threshold, transposed_char) in candidate_variants {
-                if let Some(mut hyp) =
-                    self.prepare_clean_hypothesis(cand_text, active_bias, threshold, transposed_char)
-                {
+                if let Some(mut hyp) = self.prepare_clean_hypothesis(
+                    cand_text,
+                    active_bias,
+                    lm_left_context,
+                    threshold,
+                    transposed_char,
+                ) {
                     hyp.batch_indices = hyp
                         .top_clean
                         .iter()
@@ -275,6 +279,7 @@ impl Engine {
                     &hyp.batch_indices,
                     &scores,
                     alpha,
+                    lm_left_context,
                 );
                 let delta_slot = s_clean - best_keep;
                 if delta_slot < hyp.threshold {
@@ -477,9 +482,13 @@ impl Engine {
             .collect();
         let mut hyps: Vec<CleanHypothesis> = Vec::with_capacity(candidate_variants.len());
         for (cand_text, threshold, transposed_char) in candidate_variants {
-            if let Some(mut hyp) =
-                self.prepare_clean_hypothesis(cand_text, None, threshold, transposed_char)
-            {
+            if let Some(mut hyp) = self.prepare_clean_hypothesis(
+                cand_text,
+                None,
+                lm_left_context,
+                threshold,
+                transposed_char,
+            ) {
                 hyp.batch_indices = hyp
                     .top_clean
                     .iter()
@@ -503,8 +512,10 @@ impl Engine {
             }
         }
 
-        let lm_deadline =
-            Instant::now() + Duration::from_millis(u64::from(LM_CONVERSION_DEADLINE_MS));
+        let deadline_ms = reranker
+            .conversion_deadline_override_ms()
+            .unwrap_or(LM_CONVERSION_DEADLINE_MS);
+        let lm_deadline = Instant::now() + Duration::from_millis(u64::from(deadline_ms));
         let batch_refs: Vec<&str> = batch.iter().map(String::as_str).collect();
         let (scores, alpha) = match lm_left_context {
             Some(ctx) if !ctx.is_empty() => (
@@ -542,6 +553,7 @@ impl Engine {
             &raw_batch_indices,
             &scores,
             alpha,
+            lm_left_context,
         );
         let best_raw_idx = top_raw[best_raw_rank];
         let best_raw_score = f64::from(scores[raw_batch_indices[best_raw_rank]]);
@@ -563,6 +575,7 @@ impl Engine {
                 &hyp.batch_indices,
                 &scores,
                 alpha,
+                lm_left_context,
             );
             if (s_clean - best_keep) < hyp.threshold {
                 continue;
@@ -607,17 +620,17 @@ impl Engine {
                                 }
                             }
                             let refs: Vec<&str> = confirm.iter().map(String::as_str).collect();
-                            let confirm_scores =
-                                if let Some(budget_ms) = remaining_secondary_budget_ms(lm_deadline)
-                                {
-                                    match lm_left_context {
-                                        Some(ctx) if !ctx.is_empty() => reranker
-                                            .score_candidates_with_context(ctx, &refs, budget_ms),
-                                        _ => reranker.score_candidates(&refs, budget_ms),
-                                    }
-                                } else {
-                                    None
-                                };
+                            let confirm_scores = if let Some(budget_ms) =
+                                remaining_secondary_budget_ms(lm_deadline)
+                            {
+                                match lm_left_context {
+                                    Some(ctx) if !ctx.is_empty() => reranker
+                                        .score_candidates_with_context(ctx, &refs, budget_ms),
+                                    _ => reranker.score_candidates(&refs, budget_ms),
+                                }
+                            } else {
+                                None
+                            };
                             if let Some(cs) = confirm_scores {
                                 if cs.len() == confirm.len() && cs.iter().all(|s| s.is_finite()) {
                                     let c_prior = heteronym_log_reading_prior(view, win_path);
@@ -627,7 +640,8 @@ impl Engine {
                                         .map(|&s| f64::from(s))
                                         .fold(f64::NEG_INFINITY, f64::max);
                                     if (sc - best_keep) >= win_hyp.threshold {
-                                        approved_choice = Some((win_h_idx, best_clean_rank, sc, sc));
+                                        approved_choice =
+                                            Some((win_h_idx, best_clean_rank, sc, sc));
                                     }
                                 }
                             }
@@ -871,6 +885,7 @@ impl Engine {
         &self,
         cand_text: String,
         active_bias: Option<&ConversionBias>,
+        lm_left_context: Option<&str>,
         threshold: f64,
         transposed_char: Option<char>,
     ) -> Option<CleanHypothesis> {
@@ -910,7 +925,7 @@ impl Engine {
             reading: &cand_text,
             paths: &cand_paths,
         };
-        let mut cand_base_costs = self.ranker.sentence_costs(&cand_req);
+        let mut cand_base_costs = self.sentence_costs_with_left_context(&cand_req, lm_left_context);
         if cand_base_costs.len() != cand_paths.len() {
             cand_base_costs = cand_paths.iter().map(|p| p.cost).collect();
         }

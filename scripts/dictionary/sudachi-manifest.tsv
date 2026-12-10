@@ -1,0 +1,13 @@
+# Soh のシステム辞書の補完語彙元データ（SudachiDict 20261015, Apache-2.0 + UniDic BSD-3-Clause）。
+# scripts/fetch-dictionary.sh が downloads/dict/sudachi/（Git 管理外）へ取得・展開・SHA-256 検証する。
+# 第三者辞書アーカイブや展開後 CSV は Git リポジトリに一切コミットしない。
+# @notice_source	<base URL>	<upstream commit>
+# @data_source	<base URL>	<release version>
+# <file>	<bytes>	<sha256>	<use>	[<extracted_csv>	<csv_bytes>	<csv_sha256>]
+@notice_source	https://raw.githubusercontent.com/WorksApplications/SudachiDict	830bf9e1313f6f75235ba87ee041e144dbcad8c1
+@data_source	http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw/v1	20261015
+LICENSE-2.0.txt	11358	cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30	notice
+LEGAL	6037	725a8776b38e058b185e905594bc9a2437dbf3787df022fffeefedb9a84e4665	notice
+small_lex.zip	14623322	981b78cdc532ce058b34c76cd9acd3c9a6c771cc0ce528d7de92424b21172125	data	small_lex.csv	225921426	654bb8508dc0d00b0d82500ca86e3a4c59888a7e1a302b6d7528c8a1a73f6627
+core_lex.zip	21934496	e9ac06222f0ce401a0fef9b129e61e93d59e3ff395a1b037f498962ee5b8ad8b	data	core_lex.csv	410144561	35e81e2b520b2b0f6bda4ded3a0c250d1e14e313fede4dea5db60391ba29bbd9
+notcore_lex.zip	38201456	16072d75abe6a048947aacbcecfe1ab65a200965a9f1ddb7ceab366348fa21f2	data	notcore_lex.csv	555716018	c28cc0bf1853838fa609675ba9df027baefc9bf55b8d14162addc6cbbd2b4a38

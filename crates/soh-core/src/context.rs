@@ -41,7 +41,7 @@ pub const MAX_CONTEXT_CHARS: usize = 1_024;
 
 /// Maximum Unicode scalar values of immediate preceding-paragraph text kept
 /// for left-context-conditioned local LM reranking (B3-Ctx). Provisional.
-pub const MAX_LM_LEFT_CONTEXT_CHARS: usize = 48;
+pub const MAX_LM_LEFT_CONTEXT_CHARS: usize = 192;
 
 /// Maximum number of deduplicated content terms (and verb/adjective stems)
 /// extracted from one work-context snapshot. Provisional.
@@ -88,12 +88,94 @@ const MAX_PERSONAL_OOV_READING_CHARS: usize = 16;
 /// multi-morpheme dictionary paths in raw Viterbi before bonuses/guards run.
 const PERSONAL_OOV_COST_PER_EXTRA_CHAR: i32 = 600;
 
+/// True when `surface` (`>= 4` chars) consists solely of katakana letters and
+/// `ー` (`LONG_VOWEL_MARK`) with at least two katakana letters (e.g. `レビュワー`).
+pub(crate) fn is_pure_katakana_loanword(surface: &str) -> bool {
+    let mut count = 0usize;
+    let mut kata = 0usize;
+    for c in surface.chars() {
+        if is_katakana(c) {
+            kata += 1;
+        } else if c != LONG_VOWEL_MARK {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 4 && kata >= 2
+}
+
+/// True when `surface` is a shredded Hiragana+Katakana loanword chimera with
+/// zero kanji/ASCII (such as `れビュワー` from `れ[動詞接尾]` + `ビュワー`, or
+/// `レビュわー` / `インタビューわー`), while keeping polite/emphatic prefixes
+/// (`お`/`ご`/`ど` + katakana) and katakana stems + grammatical hiragana
+/// inflections/particles (`コピーする`, `レビュワーが`) untouched.
+pub(crate) fn is_shredded_katakana_chimera_surface(surface: &str) -> bool {
+    let chars: Vec<char> = surface.chars().collect();
+    if chars.len() < 4 {
+        return false;
+    }
+    let mut hira_count = 0usize;
+    let mut kata_count = 0usize;
+    let mut has_loan_marker = false;
+    for &c in &chars {
+        if is_hiragana(c) {
+            hira_count += 1;
+        } else if is_katakana(c) {
+            kata_count += 1;
+            if matches!(
+                c,
+                'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヴ'
+            ) {
+                has_loan_marker = true;
+            }
+        } else if c == LONG_VOWEL_MARK {
+            has_loan_marker = true;
+        } else {
+            return false;
+        }
+    }
+    if hira_count == 0 || kata_count < 2 || !has_loan_marker {
+        return false;
+    }
+    // Pattern 1: single non-prefix hiragana + >=3 consecutive katakana/ー loanword
+    // characters (optionally followed by trailing hiragana particles such as `が`/`を`/`に`),
+    // e.g. `れビュワー`, `れビュワーが` (while 2-char words like `これ` have `is_hiragana(chars[1])`).
+    let first = chars[0];
+    if is_hiragana(first) && !matches!(first, 'お' | 'ご' | 'ど') {
+        let kata_run = chars[1..]
+            .iter()
+            .take_while(|&&c| is_katakana(c) || c == LONG_VOWEL_MARK)
+            .count();
+        if kata_run >= 3 && chars[1 + kata_run..].iter().all(|&c| is_hiragana(c)) {
+            return true;
+        }
+    }
+    // Pattern 2: >=2 katakana/ー head + non-`い` hiragana + trailing `ー`
+    // (`レビュわー`, `インタビューわー`), excluding colloquial elongated inflections
+    // such as `エモいー` or `コピーするー`.
+    if chars.last() == Some(&LONG_VOWEL_MARK)
+        && chars.len() >= 4
+        && is_hiragana(chars[chars.len() - 2])
+        && chars[chars.len() - 2] != 'い'
+        && (is_katakana(chars[chars.len() - 3]) || chars[chars.len() - 3] == LONG_VOWEL_MARK)
+        && (is_katakana(chars[0]) || chars[0] == LONG_VOWEL_MARK)
+        && (is_katakana(chars[1]) || chars[1] == LONG_VOWEL_MARK)
+    {
+        return true;
+    }
+    false
+}
+
 /// True when `surface` has the shape of a compact content word / compound /
 /// proper name eligible for dynamic `NodeKind::Personal` lattice injection and
 /// OOV LM-veto exemption, rather than a multi-word inflected Japanese bunsetsu
-/// or clause (such as `済んでいますか`, `確認しました`, `ポスターを`).
+/// or clause (such as `済んでいますか`, `確認しました`, `ポスターを`) or a shredded
+/// Hiragana+Katakana loanword chimera (`れビュワー`, `レビュわー`).
 pub(crate) fn is_eligible_personal_oov_surface(surface: &str) -> bool {
-    if surface.is_empty() || is_emoji_surface(surface) {
+    if surface.is_empty()
+        || is_emoji_surface(surface)
+        || is_shredded_katakana_chimera_surface(surface)
+    {
         return false;
     }
     let has_content_script = surface
@@ -271,6 +353,11 @@ pub(crate) struct WorkContext {
     /// Distinct content words (closest to the caret first), capped at
     /// [`MAX_CONTEXT_TERMS`].
     terms: Vec<String>,
+    /// Distinct 2-kanji dictionary prefix/suffix sub-compounds extracted from
+    /// 3–4-kanji pure-kanji `terms` (e.g. `"恒星"` from `"恒星時"`), used strictly
+    /// for Stage-4 LM shortlist recall (`matching_context_terms`) without
+    /// granting passive Stage-5/7 `B2` overrides.
+    subterms: Vec<String>,
     /// Distinct leading-kanji verb/adjective stems from `[kanji+][hiragana+]`
     /// content words (closest to the caret first), capped at
     /// [`MAX_CONTEXT_TERMS`].
@@ -278,6 +365,10 @@ pub(crate) struct WorkContext {
     /// Distinct out-of-base-dictionary terms with derivable readings (closest
     /// to the caret first), capped at [`MAX_EPHEMERAL_ENTRIES`].
     ephemeral: Vec<EphemeralEntry>,
+    /// Stage-4-only Sino-Japanese readings derived from sibling 2-kanji
+    /// compounds for 2-kanji `terms` whose constituent kanji lacks a standalone
+    /// on-yomi entry (e.g. `"閏年"` -> `"じゅんねん"` from `"閏月[じゅんげつ]"` + `"年[ねん]"`).
+    derived_oov: Vec<EphemeralEntry>,
     /// Immediate preceding-paragraph text right up to the cursor (bounded to
     /// [`MAX_LM_LEFT_CONTEXT_CHARS`], never crossing paragraph breaks) used to
     /// condition local LM reranking (B3-Ctx).
@@ -288,15 +379,19 @@ impl WorkContext {
     pub(crate) fn clear(&mut self) {
         self.scope_id = None;
         self.terms.clear();
+        self.subterms.clear();
         self.stems.clear();
         self.ephemeral.clear();
+        self.derived_oov.clear();
         self.lm_left_context.clear();
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.terms.is_empty()
+            && self.subterms.is_empty()
             && self.stems.is_empty()
             && self.ephemeral.is_empty()
+            && self.derived_oov.is_empty()
             && self.lm_left_context.is_empty()
     }
 
@@ -330,10 +425,14 @@ impl WorkContext {
 
         let mut terms: Vec<String> = Vec::new();
         let mut term_set: HashSet<String> = HashSet::new();
+        let mut subterms: Vec<String> = Vec::new();
+        let mut subterm_set: HashSet<String> = HashSet::new();
         let mut stems: Vec<String> = Vec::new();
         let mut stem_set: HashSet<String> = HashSet::new();
         let mut ephemeral: Vec<EphemeralEntry> = Vec::new();
         let mut ephemeral_set: HashSet<(String, String)> = HashSet::new();
+        let mut derived_oov: Vec<EphemeralEntry> = Vec::new();
+        let mut derived_oov_set: HashSet<(String, String)> = HashSet::new();
 
         fn push_bounded(
             list: &mut Vec<String>,
@@ -351,11 +450,56 @@ impl WorkContext {
         // Process chunks from the end (closest to the caret) so any cap keeps
         // the most local context terms and ephemeral words.
         for chunk in chunks.into_iter().rev() {
+            // Collect maximal katakana runs and short OOV kanji compounds first so
+            // surface-lattice segmentation of unbroken OOV katakana compounds
+            // (`"ニンジャエントランス"` -> `"ニンジャ" + "エントランス"`) never injects
+            // internal katakana sub-fragments as standalone passive `B2` terms.
+            let mut runs: Vec<(RunKind, &str)> = Vec::new();
+            collect_ephemeral_runs(chunk, &mut runs);
+
             let mut extracted_words: Vec<String> = Vec::new();
             extract_known_words(view, chunk, &mut extracted_words);
             for word in extracted_words.into_iter().rev() {
-                if is_content_term(&word) {
+                let is_shredded_katakana_subrun = word.chars().all(is_katakana_continuation)
+                    && !runs
+                        .iter()
+                        .any(|&(k, r)| k == RunKind::Katakana && r == word);
+                if is_content_term(&word) && !is_shredded_katakana_subrun {
                     push_bounded(&mut terms, &mut term_set, MAX_CONTEXT_TERMS, &word);
+                    // Extract 2-kanji dictionary prefix/suffix sub-compounds from
+                    // 3–6-kanji pure-kanji words (e.g. `"恒星時"` -> `"恒星"`,
+                    // `"太陽系外惑星"` -> `"太陽"`, `"惑星"`) for symmetric Stage-4 LM
+                    // shortlist anchoring (`"恒星日"`).
+                    let k_chars: Vec<(usize, char)> = word.char_indices().collect();
+                    if (3..=6).contains(&k_chars.len())
+                        && k_chars.iter().all(|&(_, ch)| is_cjk_ideograph(ch))
+                    {
+                        let p2_end = k_chars[2].0;
+                        let prefix2 = &word[..p2_end];
+                        if !term_set.contains(prefix2)
+                            && view.find(IndexKind::Surface, prefix2).is_some()
+                        {
+                            push_bounded(
+                                &mut subterms,
+                                &mut subterm_set,
+                                MAX_CONTEXT_TERMS,
+                                prefix2,
+                            );
+                        }
+                        let s2_start = k_chars[k_chars.len() - 2].0;
+                        let suffix2 = &word[s2_start..];
+                        if suffix2 != prefix2
+                            && !term_set.contains(suffix2)
+                            && view.find(IndexKind::Surface, suffix2).is_some()
+                        {
+                            push_bounded(
+                                &mut subterms,
+                                &mut subterm_set,
+                                MAX_CONTEXT_TERMS,
+                                suffix2,
+                            );
+                        }
+                    }
                 }
                 if let Some(stem) = extract_kanji_stem(&word) {
                     push_bounded(&mut stems, &mut stem_set, MAX_CONTEXT_TERMS, stem);
@@ -363,8 +507,6 @@ impl WorkContext {
             }
 
             // Extract katakana runs and short OOV kanji compounds (right to left).
-            let mut runs: Vec<(RunKind, &str)> = Vec::new();
-            collect_ephemeral_runs(chunk, &mut runs);
             for (kind, run) in runs.into_iter().rev() {
                 match kind {
                     RunKind::Katakana => {
@@ -386,12 +528,41 @@ impl WorkContext {
                         if view.find(IndexKind::Surface, run).is_some() {
                             continue;
                         }
-                        if let Some(reading) = derive_reading(view, run) {
+                        let readings = derive_top_readings(view, run, 3, 2_400);
+                        if let Some(reading) = readings.first().cloned() {
                             if has_hiragana(&reading)
                                 && reading.chars().count() <= MAX_READING_CHARS
                                 && !has_base_entry(view, &reading, run)
                             {
                                 push_bounded(&mut terms, &mut term_set, MAX_CONTEXT_TERMS, run);
+                                let k_chars: Vec<(usize, char)> = run.char_indices().collect();
+                                if (3..=6).contains(&k_chars.len())
+                                    && k_chars.iter().all(|&(_, ch)| is_cjk_ideograph(ch))
+                                {
+                                    let prefix2 = &run[..k_chars[2].0];
+                                    if !term_set.contains(prefix2)
+                                        && view.find(IndexKind::Surface, prefix2).is_some()
+                                    {
+                                        push_bounded(
+                                            &mut subterms,
+                                            &mut subterm_set,
+                                            MAX_CONTEXT_TERMS,
+                                            prefix2,
+                                        );
+                                    }
+                                    let suffix2 = &run[k_chars[k_chars.len() - 2].0..];
+                                    if suffix2 != prefix2
+                                        && !term_set.contains(suffix2)
+                                        && view.find(IndexKind::Surface, suffix2).is_some()
+                                    {
+                                        push_bounded(
+                                            &mut subterms,
+                                            &mut subterm_set,
+                                            MAX_CONTEXT_TERMS,
+                                            suffix2,
+                                        );
+                                    }
+                                }
                                 if ephemeral.len() < MAX_EPHEMERAL_ENTRIES
                                     && ephemeral_set.insert((reading.clone(), run.to_owned()))
                                 {
@@ -399,6 +570,19 @@ impl WorkContext {
                                         reading,
                                         surface: run.to_owned(),
                                     });
+                                }
+                                for alt_r in readings.into_iter().skip(1) {
+                                    if derived_oov.len() < MAX_EPHEMERAL_ENTRIES
+                                        && has_hiragana(&alt_r)
+                                        && alt_r.chars().count() <= MAX_READING_CHARS
+                                        && !has_base_entry(view, &alt_r, run)
+                                        && derived_oov_set.insert((alt_r.clone(), run.to_owned()))
+                                    {
+                                        derived_oov.push(EphemeralEntry {
+                                            reading: alt_r,
+                                            surface: run.to_owned(),
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -414,11 +598,34 @@ impl WorkContext {
             }
         }
 
+        subterms.retain(|s| !term_set.contains(s));
+
+        for term_w in terms.iter().chain(subterms.iter()) {
+            if derived_oov.len() >= MAX_EPHEMERAL_ENTRIES {
+                break;
+            }
+            for r in derive_sibling_compound_readings(view, term_w) {
+                if derived_oov.len() >= MAX_EPHEMERAL_ENTRIES {
+                    break;
+                }
+                if !has_base_entry(view, &r, term_w)
+                    && derived_oov_set.insert((r.clone(), term_w.clone()))
+                {
+                    derived_oov.push(EphemeralEntry {
+                        reading: r,
+                        surface: term_w.clone(),
+                    });
+                }
+            }
+        }
+
         WorkContext {
             scope_id: Some(scope_id),
             terms,
+            subterms,
             stems,
             ephemeral,
+            derived_oov,
             lm_left_context,
         }
     }
@@ -476,8 +683,10 @@ impl AdaptationTable {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConversionBias {
     terms: Vec<String>,
+    subterms: Vec<String>,
     stems: Vec<String>,
     ephemeral: Vec<EphemeralEntry>,
+    derived_oov: Vec<EphemeralEntry>,
     lm_left_context: String,
     adaptations: Vec<(String, String)>,
     learner: Option<LearnerSnapshot>,
@@ -526,6 +735,11 @@ impl ConversionBias {
             } else {
                 Vec::new()
             },
+            subterms: if use_context {
+                context.subterms.clone()
+            } else {
+                Vec::new()
+            },
             stems: if use_context {
                 context.stems.clone()
             } else {
@@ -533,6 +747,11 @@ impl ConversionBias {
             },
             ephemeral: if use_context {
                 context.ephemeral.clone()
+            } else {
+                Vec::new()
+            },
+            derived_oov: if use_context {
+                context.derived_oov.clone()
             } else {
                 Vec::new()
             },
@@ -547,7 +766,11 @@ impl ConversionBias {
     }
 
     pub(crate) fn has_context(&self) -> bool {
-        !self.terms.is_empty() || !self.stems.is_empty() || !self.ephemeral.is_empty()
+        !self.terms.is_empty()
+            || !self.subterms.is_empty()
+            || !self.stems.is_empty()
+            || !self.ephemeral.is_empty()
+            || !self.derived_oov.is_empty()
     }
 
     /// True when this bias carries any lattice/candidate bonus or ephemeral
@@ -580,8 +803,10 @@ impl ConversionBias {
         let lm_left_context = extract_lm_left_context(prefix);
         (!lm_left_context.is_empty()).then_some(ConversionBias {
             terms: Vec::new(),
+            subterms: Vec::new(),
             stems: Vec::new(),
             ephemeral: Vec::new(),
+            derived_oov: Vec::new(),
             lm_left_context,
             adaptations: Vec::new(),
             learner: None,
@@ -680,6 +905,246 @@ impl ConversionBias {
             }
         }
         out
+    }
+
+    /// Like [`ConversionBias::personal_oov_words`], also appending matching
+    /// out-of-base-dictionary `WorkContext` ephemeral entries when a local LM is
+    /// active so OOV domain/proper nouns followed by particles (`〇〇は`, `〇〇の`)
+    /// can be segmented and vetted in whole-sentence LM scoring.
+    pub(crate) fn extra_lattice_words_for_lm<'a>(
+        &'a self,
+        view: View<'_>,
+        text: &str,
+    ) -> Vec<LatticeExtraWord<'a>> {
+        let mut out = self.personal_oov_words(view, text, false);
+        if text.is_empty() {
+            return out;
+        }
+        for e in &self.ephemeral {
+            if out.len() >= MAX_EXTRA_LATTICE_WORDS {
+                break;
+            }
+            let r_chars = e.reading.chars().count();
+            if !(2..=MAX_PERSONAL_OOV_READING_CHARS).contains(&r_chars)
+                || !is_eligible_personal_oov_surface(&e.surface)
+                || !text.contains(&e.reading)
+                || has_base_entry(view, &e.reading, &e.surface)
+                || out
+                    .iter()
+                    .any(|x| x.reading == e.reading && x.surface == e.surface)
+            {
+                continue;
+            }
+            out.push(LatticeExtraWord {
+                reading: &e.reading,
+                surface: &e.surface,
+                cost: EPHEMERAL_CANDIDATE_COST as i32,
+            });
+        }
+        for e in &self.derived_oov {
+            if out.len() >= MAX_EXTRA_LATTICE_WORDS {
+                break;
+            }
+            let r_chars = e.reading.chars().count();
+            if !(2..=MAX_PERSONAL_OOV_READING_CHARS).contains(&r_chars)
+                || !is_eligible_personal_oov_surface(&e.surface)
+                || !text.contains(&e.reading)
+                || has_base_entry(view, &e.reading, &e.surface)
+                || out
+                    .iter()
+                    .any(|x| x.reading == e.reading && x.surface == e.surface)
+            {
+                continue;
+            }
+            out.push(LatticeExtraWord {
+                reading: &e.reading,
+                surface: &e.surface,
+                cost: personal_oov_cost_for_reading(&e.reading),
+            });
+        }
+        out
+    }
+
+    /// Collects `(full_reading, sub_words)` from active `WorkContext` terms
+    /// (including multi-morpheme compounds decomposed via the surface lattice)
+    /// and ephemeral entries whose `full_reading` (`>= 2` chars) occurs inside
+    /// `reading_text`.
+    pub(crate) fn matching_context_terms(
+        &self,
+        view: View<'_>,
+        reading_text: &str,
+    ) -> Vec<(String, Vec<(String, String)>)> {
+        if reading_text.is_empty() {
+            return Vec::new();
+        }
+        let specials = *view.specials();
+        let mut out: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        let mut push_unique = |full_r: String, sub_words: Vec<(String, String)>| {
+            if full_r.chars().count() >= 2
+                && !sub_words.is_empty()
+                && reading_text.contains(&full_r)
+                && !out.iter().any(|(er, ew)| er == &full_r && ew == &sub_words)
+            {
+                out.push((full_r, sub_words));
+            }
+        };
+        let mut emit_surface_term = |term_surf: &str, allow_multi_decomp: bool| {
+            let mut found_single = false;
+            if let Some(s_key) = view.find(IndexKind::Surface, term_surf) {
+                view.for_each_entry(IndexKind::Surface, s_key, &mut |entry| {
+                    found_single = true;
+                    let r = view.entry_reading(entry);
+                    push_unique(r.to_owned(), vec![(r.to_owned(), term_surf.to_owned())]);
+                });
+            }
+            if !found_single && allow_multi_decomp && term_surf.chars().count() >= 2 {
+                let surf_lat = Lattice::build(view, term_surf, IndexKind::Surface);
+                let fwd = surf_lat.forward(Some(specials.bos_right));
+                if let Some(best) = surf_lat.best_path(&fwd, Some(specials.eos_left)) {
+                    if (2..=4).contains(&best.len()) {
+                        let mut subs = Vec::with_capacity(best.len());
+                        let mut all_dict = true;
+                        for nid in best {
+                            match surf_lat.node(nid).map(|n| n.kind) {
+                                Some(NodeKind::Entry(eid)) => {
+                                    subs.push((
+                                        view.entry_reading(eid).to_owned(),
+                                        view.entry_surface(eid).to_owned(),
+                                    ));
+                                }
+                                _ => {
+                                    all_dict = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if all_dict {
+                            let full_r: String = subs.iter().map(|(r, _)| r.as_str()).collect();
+                            push_unique(full_r, subs);
+                        }
+                    }
+                }
+            }
+        };
+        for term_surf in &self.terms {
+            emit_surface_term(term_surf, true);
+        }
+        for sub_surf in &self.subterms {
+            emit_surface_term(sub_surf, false);
+        }
+        for e in &self.ephemeral {
+            push_unique(
+                e.reading.clone(),
+                vec![(e.reading.clone(), e.surface.clone())],
+            );
+        }
+        for e in &self.derived_oov {
+            push_unique(
+                e.reading.clone(),
+                vec![(e.reading.clone(), e.surface.clone())],
+            );
+        }
+        out
+    }
+
+    /// True when `cand_path` introduces at least one exact `WorkContext` term
+    /// (single-word or contiguous multi-word compound) or ephemeral surface not
+    /// already present in `base_path`.
+    pub(crate) fn path_introduces_exact_context_term(
+        &self,
+        base_path: &SentencePath,
+        cand_path: &SentencePath,
+    ) -> bool {
+        if cand_path.words.iter().any(|cw| {
+            let is_synth_derived =
+                !cw.from_dictionary && self.is_derived_oov_only(&cw.reading, &cw.surface);
+            !is_synth_derived
+                && (self.has_exact_term(&cw.surface) || self.is_ephemeral(&cw.reading, &cw.surface))
+                && !base_path.words.iter().any(|bw| bw.surface == cw.surface)
+        }) {
+            return true;
+        }
+        if cand_path.words.len() >= 2 && !self.terms.is_empty() {
+            let base_full = base_path.surface();
+            for a in 0..cand_path.words.len() {
+                let mut acc = String::new();
+                for (offset, w) in cand_path.words[a..cand_path.words.len().min(a + 4)]
+                    .iter()
+                    .enumerate()
+                {
+                    if !w.from_dictionary && self.is_derived_oov_only(&w.reading, &w.surface) {
+                        break;
+                    }
+                    acc.push_str(&w.surface);
+                    if offset > 0 && self.has_exact_term(&acc) && !base_full.contains(&acc) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// True when `cand_path` introduces at least one symmetric 2-kanji
+    /// sub-compound anchor with `WorkContext` (either a 2-kanji `subterm` /
+    /// sibling `derived_oov` extracted from a 3–6-kanji context compound, or a
+    /// 3–5-kanji dictionary compound whose 2-kanji head/tail matches an active
+    /// 2-kanji `WorkContext` term/subterm, e.g. `"恒星"` <-> `"恒星日"`) not
+    /// already present in `base_path`, used strictly for Stage-4 LM shortlist
+    /// admission (zero passive Stage-5/7 `B2` bonus).
+    pub(crate) fn path_introduces_context_subterm(
+        &self,
+        base_path: &SentencePath,
+        cand_path: &SentencePath,
+    ) -> bool {
+        if self.terms.is_empty() && self.subterms.is_empty() && self.derived_oov.is_empty() {
+            return false;
+        }
+        let base_full = base_path.surface();
+        let matches_2kanji_anchor = |stem2: &str| -> bool {
+            !base_full.contains(stem2)
+                && (self.terms.iter().any(|t| t == stem2)
+                    || self.subterms.iter().any(|st| st == stem2))
+        };
+        if cand_path.words.iter().any(|cw| {
+            if base_full.contains(&cw.surface) {
+                return false;
+            }
+            if self.subterms.iter().any(|st| st == &cw.surface)
+                || self
+                    .derived_oov
+                    .iter()
+                    .any(|e| e.reading == cw.reading && e.surface == cw.surface)
+            {
+                return true;
+            }
+            if cw.from_dictionary {
+                let k_chars: Vec<(usize, char)> = cw.surface.char_indices().collect();
+                if (3..=5).contains(&k_chars.len())
+                    && k_chars.iter().all(|&(_, ch)| is_cjk_ideograph(ch))
+                {
+                    let prefix2 = &cw.surface[..k_chars[2].0];
+                    let suffix2 = &cw.surface[k_chars[k_chars.len() - 2].0..];
+                    if matches_2kanji_anchor(prefix2)
+                        || (suffix2 != prefix2 && matches_2kanji_anchor(suffix2))
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        }) {
+            return true;
+        }
+        if cand_path.words.len() >= 2 && !self.subterms.is_empty() {
+            for pair in cand_path.words.windows(2) {
+                let acc = format!("{}{}", pair[0].surface, pair[1].surface);
+                if self.subterms.iter().any(|st| st == &acc) && !base_full.contains(&acc) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// True when `(reading, surface)` is a learned out-of-base-dictionary content
@@ -838,10 +1303,10 @@ impl ConversionBias {
                 }
                 if let Some(prev) = prev {
                     if let Some(learner) = &self.learner {
-                        if learner
-                            .pair_entry(prev, seg_reading)
-                            .is_some_and(|pair| pair.surface == surface)
-                        {
+                        if learner.pair_entry(prev, seg_reading).is_some_and(|pair| {
+                            pair.surface == surface
+                                && !is_shredded_katakana_chimera_surface(&pair.surface)
+                        }) {
                             return true;
                         }
                     }
@@ -857,7 +1322,7 @@ impl ConversionBias {
         self.adaptations
             .iter()
             .rev()
-            .find(|(r, _)| r == reading)
+            .find(|(r, s)| r == reading && !is_shredded_katakana_chimera_surface(s))
             .map(|(_, s)| s.as_str())
     }
 
@@ -871,6 +1336,9 @@ impl ConversionBias {
     ) -> Option<(&str, i64, bool)> {
         let snap = self.learner.as_ref()?;
         let (surface, max_bonus) = snap.preferred_for(prev_surface, seg_reading)?;
+        if is_shredded_katakana_chimera_surface(surface) {
+            return None;
+        }
         let is_pair = prev_surface
             .and_then(|prev| snap.pair_entry(prev, seg_reading))
             .is_some();
@@ -879,6 +1347,14 @@ impl ConversionBias {
 
     fn has_exact_term(&self, surface: &str) -> bool {
         self.terms.iter().any(|term| term == surface)
+    }
+
+    fn is_derived_oov_only(&self, reading: &str, surface: &str) -> bool {
+        !self.is_ephemeral(reading, surface)
+            && self
+                .derived_oov
+                .iter()
+                .any(|e| e.reading == reading && e.surface == surface)
     }
 
     fn matches_stem(&self, surface: &str) -> bool {
@@ -957,29 +1433,79 @@ impl ConversionBias {
         seg_breaks_base_word: bool,
         word_breaks_base: &[bool],
     ) -> SentenceBonusBreakdown {
-        if is_emoji_surface(seg_surface) {
+        if is_emoji_surface(seg_surface) || is_shredded_katakana_chimera_surface(seg_surface) {
             return SentenceBonusBreakdown::default();
         }
         let mut b2_passive = 0i64;
         let mut explicit_or_ephemeral = 0i64;
-        let is_ephemeral = self
+        let seg_is_ephemeral = self
             .ephemeral
             .iter()
             .any(|e| e.reading == seg_reading && e.surface == seg_surface);
+        let word_is_ephemeral = !words.is_empty()
+            && words
+                .iter()
+                .any(|w| self.is_ephemeral(&w.reading, &w.surface));
+        let is_ephemeral = seg_is_ephemeral || word_is_ephemeral;
 
         if self.has_context() && (!right_clash || is_ephemeral) {
+            let seg_has_derived_oov_only = !is_ephemeral
+                && (words.iter().any(|w| {
+                    !w.from_dictionary && self.is_derived_oov_only(&w.reading, &w.surface)
+                }) || (words.is_empty() && self.is_derived_oov_only(seg_reading, seg_surface)));
             let allow_exact = is_ephemeral || !seg_breaks_base_word;
-            let ctx_bonus = if allow_exact && same_boundaries && self.has_exact_term(seg_surface) {
+            let seg_is_passive_aux_kanji = !is_ephemeral
+                && (is_closed_class_aux_kanji_surface(seg_reading, seg_surface)
+                    || (!words.is_empty()
+                        && is_closed_class_aux_kanji_surface(
+                            &words[0].reading,
+                            &words[0].surface,
+                        )
+                        && words[1..].iter().all(|w| w.surface == w.reading)));
+            let multi_word_exact = words.len() >= 2
+                && (0..words.len()).any(|a| {
+                    let mut acc = String::new();
+                    for (offset, w) in words[a..words.len().min(a + 4)].iter().enumerate() {
+                        let b = a + offset;
+                        let breaks = seg_breaks_base_word
+                            || word_breaks_base.get(b).copied().unwrap_or(false);
+                        let is_synth_derived =
+                            !w.from_dictionary && self.is_derived_oov_only(&w.reading, &w.surface);
+                        if (!is_ephemeral && breaks) || is_synth_derived {
+                            break;
+                        }
+                        acc.push_str(&w.surface);
+                        if offset > 0 && self.has_exact_term(&acc) {
+                            return true;
+                        }
+                    }
+                    false
+                });
+            let ctx_bonus = if seg_has_derived_oov_only {
+                0
+            } else if allow_exact
+                && same_boundaries
+                && !seg_is_passive_aux_kanji
+                && (seg_is_ephemeral || self.has_exact_term(seg_surface))
+            {
                 CONTEXT_EXACT_SEGMENT_BONUS
-            } else if !words.is_empty()
-                && words.iter().enumerate().any(|(idx, w)| {
-                    let breaks =
-                        seg_breaks_base_word || word_breaks_base.get(idx).copied().unwrap_or(false);
-                    (is_ephemeral || !breaks)
-                        && (self.has_exact_term(&w.surface) || self.matches_stem(&w.surface))
-                })
+            } else if word_is_ephemeral
+                || multi_word_exact
+                || (!words.is_empty()
+                    && words.iter().enumerate().any(|(idx, w)| {
+                        let breaks = seg_breaks_base_word
+                            || word_breaks_base.get(idx).copied().unwrap_or(false);
+                        let word_is_passive_aux = !is_ephemeral
+                            && is_closed_class_aux_kanji_surface(&w.reading, &w.surface);
+                        let is_synth_derived =
+                            !w.from_dictionary && self.is_derived_oov_only(&w.reading, &w.surface);
+                        !is_synth_derived
+                            && (is_ephemeral || (!breaks && !word_is_passive_aux))
+                            && (self.has_exact_term(&w.surface) || self.matches_stem(&w.surface))
+                    }))
                 || (words.is_empty()
                     && allow_exact
+                    && !seg_is_passive_aux_kanji
                     && (self.has_exact_term(seg_surface) || self.matches_stem(seg_surface)))
             {
                 CONTEXT_WORD_BONUS
@@ -1223,6 +1749,35 @@ impl ConversionBias {
             })
             .collect()
     }
+}
+
+/// True when `(reading, surface)` is a closed-class Japanese auxiliary verb or
+/// formal noun written in standard hiragana (`ある`, `いる`, `こと`, `もの`,
+/// `ため`, `できる`, `ない`, `もらう`) inflated into heavy kanji (`有る`, `居る`,
+/// `事`, `物`, `為`, `出来る`, `無い`, `貰う`).
+///
+/// Passive `B2` work-context term/stem matches (e.g. stem `有` extracted from
+/// `有効`/`共有` or `事` in surrounding prose) must not force these hiragana
+/// functional words into kanji, whereas explicit user selections in `M3`
+/// session adaptation and `M4` personal learning remain unaffected.
+fn is_closed_class_aux_kanji_surface(reading: &str, surface: &str) -> bool {
+    matches!(
+        (reading, surface),
+        ("ある", "有る")
+            | ("あった", "有った")
+            | ("あって", "有って")
+            | ("いる", "居る")
+            | ("いた", "居た")
+            | ("いて", "居て")
+            | ("こと", "事")
+            | ("もの", "物")
+            | ("ため", "為")
+            | ("できる", "出来る")
+            | ("できた", "出来た")
+            | ("ない", "無い")
+            | ("もらう", "貰う")
+            | ("もらって", "貰って")
+    )
 }
 
 /// True when `reading` is a single-character Japanese case/binding particle
@@ -1656,16 +2211,191 @@ pub(crate) fn has_base_entry(view: View<'_>, reading: &str, surface: &str) -> bo
     found
 }
 
-fn derive_reading(view: View<'_>, text: &str) -> Option<String> {
+fn derive_top_readings(view: View<'_>, text: &str, max_k: usize, margin: i64) -> Vec<String> {
     let specials = *view.specials();
     let lattice = Lattice::build(view, text, IndexKind::Surface);
     let forward = lattice.forward(Some(specials.bos_right));
-    let path = lattice.best_path(&forward, Some(specials.eos_left))?;
-    let mut reading = String::new();
-    for node in path.iter().filter_map(|&index| lattice.node(index)) {
-        lattice.write_output(node, &mut reading);
+    let mut out: Vec<String> = Vec::new();
+    let mut visited = 0usize;
+    lattice.next_best(
+        &forward,
+        Some(specials.eos_left),
+        Some(margin),
+        &mut |_c, path| {
+            visited += 1;
+            let mut reading = String::new();
+            for node in path.iter().filter_map(|&index| lattice.node(index)) {
+                lattice.write_output(node, &mut reading);
+            }
+            if !reading.is_empty() && !out.iter().any(|r| r == &reading) {
+                out.push(reading);
+            }
+            out.len() < max_k && visited < 16
+        },
+    );
+    out
+}
+
+/// Derives Sino-Japanese readings for a 2-kanji compound `[c0, c1]` when `c0`
+/// has an on-yomi attested only inside sibling 2-kanji dictionary compounds
+/// `[c0, d]` (e.g. `"閏年"` -> `"じゅんねん"` from `"閏月[じゅんげつ]"` + `"年[ねん]"`).
+fn derive_sibling_compound_readings(view: View<'_>, word: &str) -> Vec<String> {
+    let k_chars: Vec<(usize, char)> = word.char_indices().collect();
+    if k_chars.len() != 2 || !k_chars.iter().all(|&(_, ch)| is_cjk_ideograph(ch)) {
+        return Vec::new();
     }
-    (!reading.is_empty()).then_some(reading)
+    let c0_s = &word[..k_chars[1].0];
+    let c1_s = &word[k_chars[1].0..];
+    let (Some(k0), Some(k1)) = (
+        view.find(IndexKind::Surface, c0_s),
+        view.find(IndexKind::Surface, c1_s),
+    ) else {
+        return Vec::new();
+    };
+    let mut standalone_r0: Vec<String> = Vec::new();
+    view.for_each_entry(IndexKind::Surface, k0, &mut |e0| {
+        let r = view.entry_reading(e0);
+        if !r.is_empty() && !standalone_r0.iter().any(|x| x == r) {
+            standalone_r0.push(r.to_owned());
+        }
+    });
+    let mut r1_scored: Vec<(i32, String)> = Vec::new();
+    view.for_each_entry(IndexKind::Surface, k1, &mut |e1| {
+        let r = view.entry_reading(e1);
+        let rc = r.chars().count();
+        if (1..=3).contains(&rc) && r.chars().all(is_hiragana) {
+            let c = view
+                .entry_class(e1)
+                .map_or(10_000, |cls| i32::from(cls.cost));
+            if let Some(existing) = r1_scored.iter_mut().find(|(_, er)| er == r) {
+                if c < existing.0 {
+                    existing.0 = c;
+                }
+            } else {
+                r1_scored.push((c, r.to_owned()));
+            }
+        }
+    });
+    if r1_scored.is_empty() {
+        return Vec::new();
+    }
+    r1_scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let min_r1_cost = r1_scored[0].0;
+    let total_keys = view.key_count(IndexKind::Surface);
+    let mut sibling_r0: Vec<String> = Vec::new();
+    for k in k0.saturating_add(1)..k0.saturating_add(64).min(total_keys) {
+        let sk = view.key(IndexKind::Surface, k);
+        if !sk.starts_with(c0_s) {
+            break;
+        }
+        let d_s = &sk[c0_s.len()..];
+        if d_s.chars().count() != 1 || !d_s.chars().all(is_cjk_ideograph) {
+            continue;
+        }
+        let Some(kd) = view.find(IndexKind::Surface, d_s) else {
+            continue;
+        };
+        let mut rds: Vec<String> = Vec::new();
+        view.for_each_entry(IndexKind::Surface, kd, &mut |ed| {
+            let rd = view.entry_reading(ed);
+            let rdc = rd.chars().count();
+            if (1..=3).contains(&rdc) && rd.chars().all(is_hiragana) && !rds.iter().any(|x| x == rd)
+            {
+                rds.push(rd.to_owned());
+            }
+        });
+        if rds.is_empty() {
+            continue;
+        }
+        view.for_each_entry(IndexKind::Surface, k, &mut |esk| {
+            let r_sk = view.entry_reading(esk);
+            for rd in &rds {
+                if let Some(pref) = r_sk.strip_suffix(rd.as_str()) {
+                    let pc = pref.chars().count();
+                    if (1..=3).contains(&pc)
+                        && pref.chars().all(is_hiragana)
+                        && !standalone_r0.iter().any(|x| x == pref)
+                        && !sibling_r0.iter().any(|x| x == pref)
+                    {
+                        sibling_r0.push(pref.to_owned());
+                    }
+                }
+            }
+        });
+        if sibling_r0.len() >= 4 {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for r0 in &sibling_r0 {
+        for &(r1_cost, ref r1) in &r1_scored {
+            let full = format!("{r0}{r1}");
+            let sino_suffix_ok =
+                looks_like_sino_on_yomi(r1) && r1_cost <= min_r1_cost.saturating_add(1_200);
+            if (2..=6).contains(&full.chars().count())
+                && !out.iter().any(|x| x == &full)
+                && (view.find(IndexKind::Reading, &full).is_some() || sino_suffix_ok)
+            {
+                out.push(full);
+                if out.len() >= 12 {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// True when `r` has canonical 1–2 mora Sino-Japanese (`音読み`) phonological
+/// shape (1 mora, or 2 moras ending in `ん/う/い/つ/ち/く`, or `-き` after an
+/// *i*-/*e*-row first mora such as `てき`/`しき`/`えき`), rejecting native
+/// `訓読み` stems such as `"とし"` (`年`) and `"つき"` (`月`).
+fn looks_like_sino_on_yomi(r: &str) -> bool {
+    if r.is_empty() || !r.chars().all(is_hiragana) {
+        return false;
+    }
+    let moras = r
+        .chars()
+        .filter(|c| !matches!(c, 'ゃ' | 'ゅ' | 'ょ' | 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ'))
+        .count();
+    match moras {
+        1 => true,
+        2 => match r.chars().last() {
+            Some('ん' | 'う' | 'い' | 'つ' | 'ち' | 'く') => true,
+            Some('き') => r.chars().next().is_some_and(|first| {
+                matches!(
+                    first,
+                    'い' | 'き'
+                        | 'ぎ'
+                        | 'し'
+                        | 'じ'
+                        | 'ち'
+                        | 'ぢ'
+                        | 'に'
+                        | 'ひ'
+                        | 'び'
+                        | 'ぴ'
+                        | 'み'
+                        | 'り'
+                        | 'え'
+                        | 'け'
+                        | 'げ'
+                        | 'せ'
+                        | 'ぜ'
+                        | 'て'
+                        | 'で'
+                        | 'ね'
+                        | 'へ'
+                        | 'べ'
+                        | 'ぺ'
+                        | 'め'
+                        | 'れ'
+                )
+            }),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -1891,7 +2621,7 @@ mod tests {
         );
 
         // Overlong paragraph keeps trailing MAX_LM_LEFT_CONTEXT_CHARS Unicode scalars.
-        let long = format!("{}宇宙開発の採掘ミッションで珍しい", "あ".repeat(100));
+        let long = format!("{}宇宙開発の採掘ミッションで珍しい", "あ".repeat(200));
         let bounded = extract_lm_left_context(&long);
         assert_eq!(bounded.chars().count(), MAX_LM_LEFT_CONTEXT_CHARS);
         assert!(bounded.ends_with("宇宙開発の採掘ミッションで珍しい"));
@@ -1904,5 +2634,344 @@ mod tests {
         // Trailing newline leaves lm_left_context as None (no cross-paragraph leak).
         let after_break = WorkContext::extract(view, 8, "ポスターを刷る\n");
         assert_eq!(after_break.lm_left_context(), None);
+    }
+
+    #[test]
+    fn passive_b2_skips_closed_class_aux_kanji_inflation_while_preserving_m3_adaptation() {
+        let wc = WorkContext {
+            scope_id: Some(1),
+            terms: vec!["有る".to_owned(), "事".to_owned(), "漢字".to_owned()],
+            subterms: Vec::new(),
+            stems: vec!["有".to_owned()],
+            ephemeral: Vec::new(),
+            derived_oov: Vec::new(),
+            lm_left_context: "有効な事".to_owned(),
+        };
+        let empty_adapt = AdaptationTable::default();
+        let b2_only = ConversionBias::from_session(
+            SessionFeatures::WORK_CONTEXT,
+            &wc,
+            "",
+            &empty_adapt,
+            None,
+            "ある",
+        )
+        .unwrap();
+        let w_aru = crate::candidate::Word {
+            reading: "ある".to_owned(),
+            surface: "有る".to_owned(),
+            left: 1,
+            right: 1,
+            cost: 3000,
+            from_dictionary: true,
+        };
+        assert_eq!(
+            b2_only.segment_bonus(None, "ある", "有る", &[w_aru.clone()], true),
+            0,
+            "passive B2 stem/term `有` must not inflate `ある -> 有る`"
+        );
+        let w_kanji = crate::candidate::Word {
+            reading: "かんじ".to_owned(),
+            surface: "漢字".to_owned(),
+            left: 1,
+            right: 1,
+            cost: 3000,
+            from_dictionary: true,
+        };
+        assert_eq!(
+            b2_only.segment_bonus(None, "かんじ", "漢字", &[w_kanji], true),
+            CONTEXT_EXACT_SEGMENT_BONUS,
+            "content noun `漢字` still receives full B2 bonus"
+        );
+
+        // Explicit M3 session adaptation for `ある -> 有る` must still be honored.
+        let mut adapt = AdaptationTable::default();
+        adapt.record("ある", "有る");
+        let with_m3 = ConversionBias::from_session(
+            SessionFeatures::WORK_CONTEXT | SessionFeatures::SESSION_ADAPTATION,
+            &wc,
+            "",
+            &adapt,
+            None,
+            "ある",
+        )
+        .unwrap();
+        assert_eq!(
+            with_m3.segment_bonus(None, "ある", "有る", &[w_aru], true),
+            ADAPTATION_BONUS
+        );
+    }
+
+    #[test]
+    fn work_context_extracts_stage4_subterms_and_sibling_compound_readings_without_passive_b2_pollution(
+    ) {
+        use crate::candidate::{SentencePath, Word};
+        use crate::dict::compile::{compile, Source};
+        use crate::dict::{Dictionary, Image};
+
+        let meta = "\
+label\tcontext-subterm-sibling-test
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t1\t1\t9000\t2000
+number\t1\t1\t900
+literal\t1\t1\t900
+symbol\t1\t1\t900
+";
+        // `恒星` (`こうせい`) is in dict, while `恒星時` is an exact 3-kanji context compound.
+        // `閏年` only has `うるうどし` in dict, while `閏月` (`じゅんげつ`) and `年` (`ねん` Sino-Japanese
+        // on-yomi low cost, `とし` kun-yomi higher cost) allow deriving `閏年 -> じゅんねん` even when
+        // `じゅんねん` is split into 2 words (`準[じゅん]` + `年[ねん]`) rather than a single dict entry.
+        let entries = "\
+こうせいじ\t恒星時\t1\t1\t3200
+たいようじ\t太陽時\t1\t1\t3200
+さ\t差\t1\t1\t2000
+ひょうじ\t表示\t1\t1\t2000
+こうせい\t構成\t1\t1\t2200
+こうせい\t恒星\t1\t1\t4800
+び\t日\t1\t1\t2400
+うるう\t閏\t1\t1\t5000
+うるうどし\t閏年\t1\t1\t4500
+じゅんげつ\t閏月\t1\t1\t5200
+げつ\t月\t1\t1\t1800
+つき\t月\t1\t1\t2100
+じゅん\t準\t1\t1\t3100
+ねん\t年\t1\t1\t1800
+とし\t年\t1\t1\t2200
+";
+        let connection = "2 2\n* * 150\n";
+        let boundary = "* * 1\n";
+        let compiled = compile(&Source {
+            meta,
+            entries: &[entries],
+            connection,
+            boundary,
+        })
+        .expect("compile context test dict");
+        let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+
+        let wc = WorkContext::extract(dict.view(), 42, "恒星時と太陽時の差および閏年表示");
+        assert!(
+            wc.subterms.iter().any(|s| s == "恒星"),
+            "3-kanji compound `恒星時` should yield 2-kanji dictionary subterm `恒星`: {:?}",
+            wc.subterms
+        );
+        assert!(
+            wc.derived_oov
+                .iter()
+                .any(|e| e.surface == "閏年" && e.reading == "じゅんねん"),
+            "sibling compound `閏月[じゅんげつ]` + `年[ねん]` should derive `閏年[じゅんねん]`: {:?}",
+            wc.derived_oov
+        );
+        assert!(
+            !wc.derived_oov.iter().any(|e| e.reading == "じゅんとし" || e.reading == "じゅんつき"),
+            "unattested hybrid on+kun readings `じゅんとし` / `じゅんつき` must not be synthesized: {:?}",
+            wc.derived_oov
+        );
+
+        let empty_adapt = AdaptationTable::default();
+        let bias = ConversionBias::from_session(
+            SessionFeatures::WORK_CONTEXT,
+            &wc,
+            "",
+            &empty_adapt,
+            None,
+            "こうせいび",
+        )
+        .unwrap();
+
+        // Subterms must NOT fire passive Stage-5/7 `segment_bonus` without LM validation...
+        let w_kousei = Word {
+            reading: "こうせい".into(),
+            surface: "恒星".into(),
+            left: 1,
+            right: 1,
+            cost: 4800,
+            from_dictionary: true,
+        };
+        assert_eq!(
+            bias.segment_bonus(None, "こうせい", "恒星", &[w_kousei.clone()], true),
+            0,
+            "subterm `恒星` must not apply passive B2 segment_bonus outside Stage 4"
+        );
+        // ...but MUST be recognized for Stage-4 shortlist / Pass-2 probe admission.
+        let base_path = SentencePath {
+            cost: 4600,
+            words: vec![Word {
+                reading: "こうせいび".into(),
+                surface: "構成比".into(),
+                left: 1,
+                right: 1,
+                cost: 4600,
+                from_dictionary: true,
+            }],
+            segments: vec![0..1],
+        };
+        let cand_path = SentencePath {
+            cost: 7200,
+            words: vec![
+                w_kousei,
+                Word {
+                    reading: "び".into(),
+                    surface: "日".into(),
+                    left: 1,
+                    right: 1,
+                    cost: 2400,
+                    from_dictionary: true,
+                },
+            ],
+            segments: vec![0..2],
+        };
+        assert!(bias.path_introduces_context_subterm(&base_path, &cand_path));
+
+        // Derived sibling OOV (`閏年[じゅんねん]`) must ALSO stay strictly Stage-4-only
+        // (`segment_bonus == 0` and `path_introduces_exact_context_term == false`) even
+        // though `閏年` itself is in `wc.terms` via `うるうどし -> 閏年`.
+        let bias_j = ConversionBias::from_session(
+            SessionFeatures::WORK_CONTEXT,
+            &wc,
+            "",
+            &empty_adapt,
+            None,
+            "じゅんねん",
+        )
+        .unwrap();
+        let w_junnen_synth = Word {
+            reading: "じゅんねん".into(),
+            surface: "閏年".into(),
+            left: 1,
+            right: 1,
+            cost: 5700,
+            from_dictionary: false,
+        };
+        assert_eq!(
+            bias_j.segment_bonus(None, "じゅんねん", "閏年", &[w_junnen_synth.clone()], true),
+            0,
+            "derived_oov `閏年[じゅんねん]` must not receive passive Stage-5/7 B2 segment_bonus"
+        );
+        assert_eq!(
+            bias_j.segment_bonus(None, "じゅんねん", "閏年", &[], true),
+            0,
+            "empty-word segment_bonus check on derived_oov `閏年[じゅんねん]` must also return 0"
+        );
+        let base_j = SentencePath {
+            cost: 5900,
+            words: vec![Word {
+                reading: "じゅんねん".into(),
+                surface: "準年".into(),
+                left: 1,
+                right: 1,
+                cost: 5900,
+                from_dictionary: true,
+            }],
+            segments: vec![0..1],
+        };
+        let cand_j = SentencePath {
+            cost: 5700,
+            words: vec![w_junnen_synth],
+            segments: vec![0..1],
+        };
+        assert!(!bias_j.path_introduces_exact_context_term(&base_j, &cand_j));
+        assert!(bias_j.path_introduces_context_subterm(&base_j, &cand_j));
+    }
+
+    #[test]
+    fn sino_on_yomi_and_chimera_surface_guards_preserve_colloquials() {
+        assert!(looks_like_sino_on_yomi("じゅん"));
+        assert!(looks_like_sino_on_yomi("ねん"));
+        assert!(looks_like_sino_on_yomi("てき"));
+        assert!(looks_like_sino_on_yomi("しき"));
+        assert!(!looks_like_sino_on_yomi("とし"));
+        assert!(!looks_like_sino_on_yomi("つき"));
+        assert!(!looks_like_sino_on_yomi("かき"));
+
+        assert!(is_shredded_katakana_chimera_surface("レビュわー"));
+        assert!(is_shredded_katakana_chimera_surface("インタビューわー"));
+        assert!(!is_shredded_katakana_chimera_surface("エモいー"));
+        assert!(!is_shredded_katakana_chimera_surface("コピーするー"));
+    }
+
+    #[test]
+    fn context_window_192_and_symmetric_two_kanji_subcompound_anchoring() {
+        use crate::dict::compile::{compile, Source};
+        use crate::dict::Image;
+
+        assert_eq!(MAX_LM_LEFT_CONTEXT_CHARS, 192);
+        let long_para = "あ".repeat(220);
+        let clipped = extract_lm_left_context(&long_para);
+        assert_eq!(clipped.chars().count(), 192);
+
+        let meta = "\
+label\tsubcomp-test
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t1\t1\t9000\t2000
+number\t1\t1\t900
+literal\t1\t1\t900
+symbol\t1\t1\t900
+";
+        let entries = "\
+こうせい\t恒星\t1\t1\t3200
+かんそく\t観測\t1\t1\t2200
+こうせいび\t構成比\t1\t1\t4200
+こうせいび\t恒星日\t1\t1\t5800
+たいようけいがいわくせい\t太陽系外惑星\t1\t1\t4000
+たいよう\t太陽\t1\t1\t2500
+わくせい\t惑星\t1\t1\t2800
+";
+        let compiled = compile(&Source {
+            meta,
+            entries: &[entries],
+            connection: "2 2\n* * 150\n",
+            boundary: "* * 1\n",
+        })
+        .expect("compile subcompound test dict");
+        let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+        let view = dict.view();
+
+        // 1. 6-kanji compound (`太陽系外惑星`) extracts 2-kanji head/tail subterms (`太陽`, `惑星`).
+        let wc6 = WorkContext::extract(view, 1, "太陽系外惑星の観測");
+        assert!(wc6.subterms.iter().any(|s| s == "太陽"));
+        assert!(wc6.subterms.iter().any(|s| s == "惑星"));
+
+        // 2. 2-kanji context term (`恒星`) symmetrically anchors 3-kanji dictionary
+        // compound (`恒星日`) for Stage-4 LM shortlist admission without Stage-5/7 B2 bonus.
+        let wc = WorkContext::extract(view, 2, "恒星の観測");
+        let empty_adapt = AdaptationTable::default();
+        let bias = ConversionBias::from_session(
+            SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK,
+            &wc,
+            "",
+            &empty_adapt,
+            None,
+            "こうせいび",
+        )
+        .unwrap();
+        let base_p = SentencePath {
+            cost: 4_200,
+            words: vec![Word {
+                reading: "こうせいび".into(),
+                surface: "構成比".into(),
+                left: 1,
+                right: 1,
+                cost: 4_200,
+                from_dictionary: true,
+            }],
+            segments: vec![0..1],
+        };
+        let cand_p = SentencePath {
+            cost: 5_800,
+            words: vec![Word {
+                reading: "こうせいび".into(),
+                surface: "恒星日".into(),
+                left: 1,
+                right: 1,
+                cost: 5_800,
+                from_dictionary: true,
+            }],
+            segments: vec![0..1],
+        };
+        assert!(!bias.path_introduces_exact_context_term(&base_p, &cand_p));
+        assert!(bias.path_introduces_context_subterm(&base_p, &cand_p));
     }
 }

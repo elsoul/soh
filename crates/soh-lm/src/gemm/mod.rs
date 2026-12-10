@@ -258,17 +258,27 @@ pub(crate) fn sgemm_nt(m: usize, n: usize, k: usize, a: &[f32], b: &[f32], c: &m
             return;
         }
     }
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on all `aarch64` targets.
+        unsafe {
+            neon::sgemm_nt_neon(m, n, k, a, b, c);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
     sgemm_nt_fallback(m, n, k, a, b, c);
 }
 
 /// Computes `C[m, n] = A[m, k] @ (i8_to_f32(B_q8[n, k]))^T` (unscaled Q8_0 rows).
 ///
-/// - On macOS and non-macOS `feature = "cblas"` builds, unpacks `b_raw` into
-///   `w_tile[..n * k]` and delegates to `cblas_sgemm` (`Accelerate` / `openblas`).
+/// - On `aarch64` targets (architectural NEON: `m <= 3` incremental decode steps on
+///   macOS Apple Silicon while keeping Apple `Accelerate` AMX for `m >= 4`, and all
+///   `m` on Linux/Windows ARM64 without `cblas`), streams raw `i8` weights directly
+///   into exact IEEE-754 FP32 NEON registers without unpacking `w_tile`.
 /// - On non-macOS `x86_64` builds without `cblas` (AVX2+FMA), streams 4-row
-///   L1d-resident micro-tiles (`4 * k` floats) through a `3×4` register-blocked
-///   FMA kernel, avoiding `w_tile` L2/L3 round-trips while preserving exact FP32
-///   arithmetic.
+///   L1d-resident micro-tiles through a `3×4` register-blocked FMA kernel.
+/// - Otherwise unpacks `b_raw` into `w_tile[..n * k]` and delegates to `sgemm_nt`.
 #[inline]
 pub(crate) fn sgemm_nt_q8(
     m: usize,
@@ -289,6 +299,19 @@ pub(crate) fn sgemm_nt_q8(
         c[..m * n].fill(0.0);
         return;
     }
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        if cfg!(all(not(target_os = "macos"), not(feature = "cblas"))) || m <= 3 {
+            // SAFETY: NEON is architectural on `aarch64`. For `m <= 3` on macOS
+            // Apple Silicon (and all `m` on Linux/Windows ARM64), streaming `i8`
+            // weights directly in NEON registers avoids unpacking a `4×` FP32
+            // `w_tile` while keeping Apple AMX (`cblas_sgemm`) for `m >= 4`.
+            unsafe {
+                neon::sgemm_nt_q8_neon(m, n, k, a, b_raw, c);
+            }
+            return;
+        }
+    }
     #[cfg(all(
         not(target_os = "macos"),
         not(feature = "cblas"),
@@ -304,9 +327,12 @@ pub(crate) fn sgemm_nt_q8(
             return;
         }
     }
-    assert!(w_tile.len() >= n * k, "sgemm_nt_q8: w_tile too small");
-    unpack_i8_to_f32(b_raw, &mut w_tile[..n * k]);
-    sgemm_nt(m, n, k, a, &w_tile[..n * k], c);
+    #[allow(unreachable_code)]
+    {
+        assert!(w_tile.len() >= n * k, "sgemm_nt_q8: w_tile too small");
+        unpack_i8_to_f32(b_raw, &mut w_tile[..n * k]);
+        sgemm_nt(m, n, k, a, &w_tile[..n * k], c);
+    }
 }
 
 /// Pure-Rust fallback for signed `i8` (stored as `u8`) to `f32` unpacking.
@@ -351,6 +377,15 @@ pub(crate) fn unpack_i8_to_f32(src: &[u8], dst: &mut [f32]) {
             return;
         }
     }
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on `aarch64`.
+        unsafe {
+            neon::unpack_i8_to_f32_neon(src, dst);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
     unpack_i8_to_f32_fallback(src, dst);
 }
 
@@ -534,6 +569,15 @@ fn vmul_f32(a: &[f32], b: &[f32], dst: &mut [f32]) {
             return;
         }
     }
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on `aarch64`.
+        unsafe {
+            neon::vmul_f32_neon(a, b, dst);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
     vmul_f32_fallback(a, b, dst);
 }
 
@@ -567,10 +611,21 @@ fn vmul_inplace_f32(dst: &mut [f32], scales: &[f32]) {
             return;
         }
     }
-    let n = dst.len();
-    assert_eq!(scales.len(), n);
-    for j in 0..n {
-        dst[j] *= scales[j];
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on `aarch64`.
+        unsafe {
+            neon::vmul_inplace_f32_neon(dst, scales);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    {
+        let n = dst.len();
+        assert_eq!(scales.len(), n);
+        for j in 0..n {
+            dst[j] *= scales[j];
+        }
     }
 }
 
@@ -605,11 +660,22 @@ fn vma_inplace_f32(dst: &mut [f32], scales: &[f32], biases: &[f32]) {
             return;
         }
     }
-    let n = dst.len();
-    assert_eq!(scales.len(), n);
-    assert_eq!(biases.len(), n);
-    for j in 0..n {
-        dst[j] = dst[j].mul_add(scales[j], biases[j]);
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on `aarch64`.
+        unsafe {
+            neon::vma_inplace_f32_neon(dst, scales, biases);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    {
+        let n = dst.len();
+        assert_eq!(scales.len(), n);
+        assert_eq!(biases.len(), n);
+        for j in 0..n {
+            dst[j] = dst[j].mul_add(scales[j], biases[j]);
+        }
     }
 }
 
@@ -667,6 +733,15 @@ fn vma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
             return;
         }
     }
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on `aarch64`.
+        unsafe {
+            neon::vma_f32_neon(a, b, c, dst);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
     vma_f32_fallback(a, b, c, dst);
 }
 
@@ -993,6 +1068,9 @@ pub(crate) fn lm_head_tile_lse_row_unscaled(
 #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
 mod avx2;
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+pub(crate) mod neon;
+
 /// Chooses the row tile size for a layer matrix of width `cols` so GPT-2 and
 /// Llama projections fit in one zero-copy tile without tail remainders.
 #[inline]
@@ -1203,6 +1281,27 @@ unsafe fn linear_q8_cols_inplace(
     let cols = col_end - col_start;
     if m == 0 || cols == 0 {
         return;
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        if cfg!(all(not(target_os = "macos"), not(feature = "cblas"))) || m <= 3 {
+            // SAFETY: NEON is architectural on `aarch64`, and caller guarantees
+            // exclusive ownership of columns `col_start..col_end`.
+            unsafe {
+                neon::sgemm_nt_q8_cols_neon(m, col_start, col_end, ldc, k, a, b_raw, c_ptr);
+            }
+            for i in 0..m {
+                let dst =
+                    unsafe { std::slice::from_raw_parts_mut(c_ptr.add(i * ldc + col_start), cols) };
+                if let Some(b) = bias {
+                    vma_inplace_f32(dst, scales, b);
+                } else {
+                    vmul_inplace_f32(dst, scales);
+                }
+            }
+            return;
+        }
     }
 
     #[cfg(any(target_os = "macos", feature = "cblas"))]
@@ -1952,6 +2051,63 @@ mod tests {
                 got.is_finite() && (got - want).abs() < 1e-4,
                 "idx={i}: got={got} want={want}"
             );
+        }
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    #[test]
+    fn neon_kernels_match_reference_across_odd_and_even_shapes() {
+        for &(m, n, k) in &[
+            (1usize, 1usize, 1usize),
+            (1, 5, 16),
+            (2, 7, 33),
+            (3, 11, 67),
+        ] {
+            let a: Vec<f32> = (0..m * k).map(|i| ((i % 13) as f32 - 6.0) * 0.2).collect();
+            let b_raw: Vec<u8> = (0..n * k)
+                .map(|i| (((i * 29 + 7) % 255) as i32 - 127) as i8 as u8)
+                .collect();
+            let mut b_f32_neon = vec![0.0f32; n * k];
+            let mut b_f32_ref = vec![0.0f32; n * k];
+            unsafe {
+                neon::unpack_i8_to_f32_neon(&b_raw, &mut b_f32_neon);
+            }
+            unpack_i8_to_f32_fallback(&b_raw, &mut b_f32_ref);
+            assert_eq!(b_f32_neon, b_f32_ref);
+
+            let mut c_q8_neon = vec![0.0f32; m * n];
+            let mut c_fp_neon = vec![0.0f32; m * n];
+            let mut c_ref = vec![0.0f32; m * n];
+            unsafe {
+                neon::sgemm_nt_q8_neon(m, n, k, &a, &b_raw, &mut c_q8_neon);
+                neon::sgemm_nt_neon(m, n, k, &a, &b_f32_ref, &mut c_fp_neon);
+            }
+            sgemm_nt_fallback(m, n, k, &a, &b_f32_ref, &mut c_ref);
+            for i in 0..m * n {
+                assert!((c_q8_neon[i] - c_ref[i]).abs() < 1e-3);
+                assert!((c_fp_neon[i] - c_ref[i]).abs() < 1e-3);
+            }
+        }
+
+        let len = 19usize;
+        let x: Vec<f32> = (0..len).map(|i| (i as f32 - 9.0) * 0.3).collect();
+        let sc: Vec<f32> = (0..len).map(|i| 0.05 + (i % 5) as f32 * 0.02).collect();
+        let bi: Vec<f32> = (0..len).map(|i| (i as f32) * -0.1).collect();
+        let mut mul_out = vec![0.0f32; len];
+        let mut vma_out = vec![0.0f32; len];
+        let mut mul_ip = x.clone();
+        let mut vma_ip = x.clone();
+        unsafe {
+            neon::vmul_f32_neon(&x, &sc, &mut mul_out);
+            neon::vma_f32_neon(&x, &sc, &bi, &mut vma_out);
+            neon::vmul_inplace_f32_neon(&mut mul_ip, &sc);
+            neon::vma_inplace_f32_neon(&mut vma_ip, &sc, &bi);
+        }
+        for i in 0..len {
+            assert!((mul_out[i] - x[i] * sc[i]).abs() < 1e-5);
+            assert!((mul_ip[i] - x[i] * sc[i]).abs() < 1e-5);
+            assert!((vma_out[i] - x[i].mul_add(sc[i], bi[i])).abs() < 1e-5);
+            assert!((vma_ip[i] - x[i].mul_add(sc[i], bi[i])).abs() < 1e-5);
         }
     }
 }

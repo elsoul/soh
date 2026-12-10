@@ -1,5 +1,6 @@
 //! Lightweight, zero-dependency persistent worker pool for parallel quantized
-//! matrix projections and `lm_head` sweeps on non-macOS `--no-cblas` builds.
+//! matrix projections and `lm_head` sweeps on Apple Silicon (`VECLIB_MAXIMUM_THREADS=1`
+//! + `QOS_CLASS_USER_INTERACTIVE` P-core scheduling) and non-macOS `--no-cblas` builds.
 //!
 //! Design invariants:
 //! - Zero external crate dependencies (`std` only).
@@ -13,9 +14,69 @@
 //!   before the closure borrows can return or unwind, and [`Drop`] cleanly
 //!   joins every worker thread when [`crate::SohLm`] is freed.
 
+use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThread() -> *mut core::ffi::c_void;
+    fn SetThreadPriority(thread: *mut core::ffi::c_void, priority: i32) -> i32;
+}
+
+/// Elevates the current thread to interactive priority once per thread:
+/// - On macOS, requests `QOS_CLASS_USER_INTERACTIVE` (`0x21`) so Apple Silicon
+///   schedules LM workers on Performance (P) cores instead of Efficiency (E) cores.
+/// - On Windows, requests `THREAD_PRIORITY_ABOVE_NORMAL` (`1`) so hybrid x86/ARM
+///   schedulers keep interactive IME scoring off EcoQoS / background throttling.
+#[inline]
+fn ensure_interactive_thread_qos() {
+    #[cfg(target_os = "macos")]
+    {
+        thread_local! {
+            static PINNED: Cell<bool> = const { Cell::new(false) };
+        }
+        PINNED.with(|p| {
+            if !p.get() {
+                // SAFETY: `pthread_set_qos_class_self_np` is a standard Darwin
+                // `libSystem` thread-local call (available since macOS 10.10)
+                // taking `QOS_CLASS_USER_INTERACTIVE = 0x21` and priority `0`.
+                unsafe {
+                    let _ = pthread_set_qos_class_self_np(0x21, 0);
+                }
+                p.set(true);
+            }
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        thread_local! {
+            static PINNED: Cell<bool> = const { Cell::new(false) };
+        }
+        PINNED.with(|p| {
+            if !p.get() {
+                // SAFETY: `GetCurrentThread` returns a pseudo-handle to the
+                // calling thread, and `SetThreadPriority(..., 1)`
+                // (`THREAD_PRIORITY_ABOVE_NORMAL`) is safe on any Win32 thread.
+                unsafe {
+                    let _ = SetThreadPriority(GetCurrentThread(), 1);
+                }
+                p.set(true);
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = Cell::new(false);
+    }
+}
 
 /// Maximum cached capacity per per-worker tile scratch vector.
 const MAX_WORKER_TILE_FLOATS: usize = 1024 * 1024 + 65_536;
@@ -144,6 +205,7 @@ impl LmPool {
         if total_tasks == 0 {
             return;
         }
+        ensure_interactive_thread_qos();
         if total_tasks == 1 || self.workers.is_empty() {
             for task_idx in 0..total_tasks {
                 f(task_idx, caller_scratch);
@@ -248,6 +310,7 @@ impl Drop for LmPool {
 }
 
 fn worker_loop(worker_idx: usize, shared: Arc<SharedPool>) {
+    ensure_interactive_thread_qos();
     let mut local_scratch = WorkerScratch::default();
     let mut seen_gen = 0u64;
     loop {
@@ -297,12 +360,15 @@ fn worker_loop(worker_idx: usize, shared: Arc<SharedPool>) {
 /// - On optional `--features cblas` (`OpenBLAS`), returns `1` because OpenBLAS
 ///   manages its own worker pool.
 /// - Respects optional `SOH_LM_THREADS` (`1..=8`) when explicitly set.
-/// - On macOS (`Accelerate`), defaults to `1` so single-thread AMX runs with
-///   zero cross-thread barrier tail-latency amplification under heavy system load.
 /// - In unoptimized debug builds (`cfg!(debug_assertions)`), defaults to `1` so
 ///   concurrent `cargo test` harnesses do not oversubscribe cores.
-/// - On non-macOS `--no-cblas` release targets, defaults to
-///   `(cpus / 2).clamp(2, 4)` when `cpus >= 2`.
+/// - On macOS (`Accelerate`), activates `(cpus / 3).clamp(2, 4)` P-core workers
+///   when `VECLIB_MAXIMUM_THREADS=1` is set (as `Soh.app` / `SohDev.app` set at
+///   startup), falling back to `1` otherwise so `Accelerate`'s internal thread
+///   pool is never nested `N × M`.
+/// - On non-macOS `--no-cblas` release targets, uses `cpus` on 2..=4 logical-CPU
+///   hosts (4-core desktops / 4-vCPU VMs) and `(cpus / 2).clamp(4, 6)` on >4-CPU
+///   SMT systems.
 pub(crate) fn recommended_threads(n_embd: usize) -> usize {
     if n_embd < 256 {
         return 1;
@@ -318,22 +384,37 @@ pub(crate) fn recommended_threads(n_embd: usize) -> usize {
                 return parsed.clamp(1, 8);
             }
         }
+        if cfg!(debug_assertions) {
+            return 1;
+        }
         #[cfg(target_os = "macos")]
         {
-            1
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            if cfg!(debug_assertions) {
+            let veclib_single = std::env::var("VECLIB_MAXIMUM_THREADS")
+                .ok()
+                .is_some_and(|v| v.trim() == "1");
+            if !veclib_single {
                 return 1;
             }
             let cpus = thread::available_parallelism()
                 .map(usize::from)
                 .unwrap_or(1);
-            if cpus < 2 {
+            if cpus < 4 {
                 1
             } else {
-                (cpus / 2).clamp(2, 4)
+                (cpus / 3).clamp(2, 4)
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let cpus = thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(1);
+            if cpus < 2 {
+                1
+            } else if cpus <= 4 {
+                cpus
+            } else {
+                (cpus / 2).clamp(4, 6)
             }
         }
     }

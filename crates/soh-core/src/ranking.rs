@@ -13,12 +13,14 @@ use crate::candidate::{
     best_non_emoji_dictionary, rank_candidates, Candidate, CandidateSource, DictionaryFirstRanker,
     Ranker, RankerNeeds, SegmentRequest, SentencePath, SentenceRequest, Word, UNRANKED_COST,
 };
+use crate::context::trailing_suffix;
 use crate::dict::ranking::{
-    is_kana, is_stem_kana, RankingView, POS_ADJ, POS_ADJ_GARU, POS_AUX, POS_PART_CASE_TOPIC,
-    POS_PART_CONJ, POS_PART_FINAL, POS_SYMBOL, POS_VERB, POS_VERB_HOJO, POS_VERB_HOJO_CONTRACTED,
-    POS_VERB_HOJO_POLITE,
+    is_kana, is_stem_kana, RankingView, POS_ADJ, POS_ADJ_GARU, POS_AUX, POS_NOMINAL, POS_OTHER,
+    POS_PART_CASE_TOPIC, POS_PART_CONJ, POS_PART_FINAL, POS_PROPER_NOUN, POS_SYMBOL, POS_VERB,
+    POS_VERB_HOJO, POS_VERB_HOJO_CONTRACTED, POS_VERB_HOJO_POLITE,
 };
 use crate::dict::{Dictionary, IndexKind, View, WordClass};
+use crate::lattice::Lattice;
 
 /// Hard cap on the number of whole-reading paths requested by [`PairRanker`].
 pub const MAX_RERANK_N: usize = 64;
@@ -71,6 +73,343 @@ impl PairRanker {
     pub fn new(dictionary: Dictionary) -> PairRanker {
         PairRanker { dictionary }
     }
+}
+
+/// Maximum trailing scalar characters of the current unfinished sub-clause
+/// tokenized for cross-boundary `PairRanker` cue forwarding.
+const MAX_INTRA_CLAUSE_LEFT_CHARS: usize = 20;
+
+/// One trailing token from the unfinished sub-clause before the cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IntraClauseLeftWord {
+    pub surface: String,
+    pub reading: String,
+    pub right: u16,
+    pub pos_cls: u8,
+    pub is_bridge: bool,
+}
+
+#[inline]
+fn is_bridging_particle_surface(surface: &str, reading: &str, pos_cls: u8) -> bool {
+    if surface != reading {
+        return false;
+    }
+    // Copula te-form `で` (`助動詞`, e.g. `逆流性食道炎で`) coordinates clauses
+    // rather than binding an argument to the next word.
+    if surface == "で" && pos_cls == POS_AUX {
+        return false;
+    }
+    matches!(
+        surface,
+        "を" | "が" | "に" | "へ" | "で" | "と" | "の" | "な" | "て" | "から" | "より" | "まで"
+    )
+}
+
+#[inline]
+fn is_closing_or_phrase_break_tail(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '、' | '，'
+                | ','
+                | '；'
+                | ';'
+                | '：'
+                | ':'
+                | '」'
+                | '』'
+                | '）'
+                | ')'
+                | '】'
+                | ']'
+                | '》'
+                | '〉'
+                | '〕'
+                | '”'
+                | '"'
+                | '・'
+                | '/'
+                | '／'
+                | '…'
+                | '—'
+                | '―'
+        )
+}
+
+/// Extracts up to 3 trailing [`IntraClauseLeftWord`] tokens from the current
+/// unfinished sub-clause immediately preceding the cursor (`raw_left_ctx`
+/// checked before trimming trailing spaces, combined with `clause_left_ctx`
+/// already stripped of any completed preceding sentence).
+///
+/// Returns an empty vector if `raw_left_ctx` ends with whitespace, a comma, or
+/// a closing bracket/quote/delimiter so cues never jump across phrase breaks or
+/// unpunctuated headings.
+pub(crate) fn extract_intra_clause_left_words(
+    dict_view: View<'_>,
+    raw_left_ctx: Option<&str>,
+    clause_left_ctx: Option<&str>,
+) -> Vec<IntraClauseLeftWord> {
+    let Some(ranking) = dict_view.ranking() else {
+        return Vec::new();
+    };
+    let window = usize::from(ranking.window());
+    if window == 0 || ranking.pair_bonus() == 0 || ranking.word_count() == 0 {
+        return Vec::new();
+    }
+    let Some(raw) = raw_left_ctx else {
+        return Vec::new();
+    };
+    let raw_no_ctrl = raw.trim_end_matches(['\r', '\n']);
+    if raw_no_ctrl.is_empty()
+        || raw_no_ctrl
+            .chars()
+            .next_back()
+            .is_some_and(is_closing_or_phrase_break_tail)
+    {
+        return Vec::new();
+    }
+    let Some(clause) = clause_left_ctx else {
+        return Vec::new();
+    };
+    let sub_clause = match clause.rfind([
+        '、', '，', ',', '；', ';', '：', ':', '「', '『', '（', '(', '【', '〔', '〈', '《', '」',
+        '』', '）', ')', '】', ']', '・', '/', '／', '…', '—', '―',
+    ]) {
+        Some(pos) => {
+            let sep_len = clause[pos..].chars().next().map_or(1, char::len_utf8);
+            &clause[pos + sep_len..]
+        }
+        None => clause,
+    }
+    .trim();
+    if sub_clause.is_empty() {
+        return Vec::new();
+    }
+    let tail = trailing_suffix(sub_clause, usize::MAX, MAX_INTRA_CLAUSE_LEFT_CHARS);
+    if tail.is_empty() {
+        return Vec::new();
+    }
+    let keep = 3usize.min(window.saturating_add(1));
+    let lattice = Lattice::build(dict_view, tail, IndexKind::Surface);
+    let start_left = (tail.len() == clause.len()).then_some(dict_view.specials().bos_right);
+    let forward = lattice.forward(start_left);
+    if let Some(node_ids) = lattice.best_path(&forward, None) {
+        let mut tokens: Vec<IntraClauseLeftWord> = Vec::with_capacity(node_ids.len());
+        for node_id in node_ids {
+            let Some(node) = lattice.node(node_id) else {
+                continue;
+            };
+            let surf = lattice.covered(node);
+            if surf.is_empty() || surf.chars().all(char::is_whitespace) {
+                continue;
+            }
+            let mut reading = String::new();
+            lattice.write_output(node, &mut reading);
+            let cls = ranking.pos_class(node.left);
+            let is_bridge =
+                cls == POS_PART_CONJ || is_bridging_particle_surface(surf, &reading, cls);
+            tokens.push(IntraClauseLeftWord {
+                surface: surf.to_owned(),
+                reading,
+                right: node.right,
+                pos_cls: cls,
+                is_bridge,
+            });
+        }
+        if tokens.len() > keep {
+            tokens.drain(0..tokens.len() - keep);
+        }
+        return tokens;
+    }
+
+    let mut tokens: Vec<IntraClauseLeftWord> = Vec::new();
+    let mut offset = 0usize;
+    while offset < tail.len() {
+        let rest = &tail[offset..];
+        let Some(first_ch) = rest.chars().next() else {
+            break;
+        };
+        if first_ch.is_whitespace() {
+            offset += first_ch.len_utf8();
+            continue;
+        }
+        let mut best: Option<(usize, u32)> = None;
+        dict_view.walk_prefixes(IndexKind::Surface, rest, &mut |_chars, key| {
+            let key_len = dict_view.key(IndexKind::Surface, key).len();
+            if best.is_none_or(|(prev_len, _)| key_len > prev_len) {
+                best = Some((key_len, key));
+            }
+        });
+        if let Some((best_bytes, key)) = best.filter(|&(b, _)| b > 0) {
+            if let Some(matched) = rest.get(..best_bytes) {
+                let mut best_entry: Option<(i32, u16, u16, &str)> = None;
+                dict_view.for_each_entry(IndexKind::Surface, key, &mut |entry| {
+                    if let Some(cls) = dict_view.entry_class(entry) {
+                        if best_entry.is_none_or(|(c, _, _, _)| cls.cost < c) {
+                            best_entry = Some((
+                                cls.cost,
+                                cls.left,
+                                cls.right,
+                                dict_view.entry_reading(entry),
+                            ));
+                        }
+                    }
+                });
+                let (lid, rid, reading) = best_entry
+                    .map_or((0u16, 0u16, matched.to_owned()), |(_, l, r_id, r)| {
+                        (l, r_id, r.to_owned())
+                    });
+                let cls = ranking.pos_class(lid);
+                let is_bridge =
+                    cls == POS_PART_CONJ || is_bridging_particle_surface(matched, &reading, cls);
+                tokens.push(IntraClauseLeftWord {
+                    surface: matched.to_owned(),
+                    reading,
+                    right: rid,
+                    pos_cls: cls,
+                    is_bridge,
+                });
+                offset += best_bytes;
+                continue;
+            }
+        }
+        tokens.push(IntraClauseLeftWord {
+            surface: String::new(),
+            reading: String::new(),
+            right: 0,
+            pos_cls: POS_OTHER,
+            is_bridge: false,
+        });
+        offset += first_ch.len_utf8();
+    }
+    if tokens.len() > keep {
+        tokens.drain(0..tokens.len() - keep);
+    }
+    tokens
+}
+
+/// Computes exact grammatically-bridged cross-boundary `PairRanker` score deltas
+/// (`contextual - isolated`) for whole-sentence `paths`:
+/// - **Bridge 1 (`left_words.last().is_bridge`)**: `left` ends with a particle
+///   or conjunctive `て`/`で` (`内視鏡所見を | かく`, `読んで | みる`), pairing
+///   up to the last 2 left tokens (`[cue, particle]`) strictly against the head
+///   word `path.words[0]`.
+/// - **Bridge 2 (`!left_words.last().is_bridge` & `path.words[0]` is a bridging
+///   particle)**: `left` ends with a content word and `path` begins with its
+///   attached particle (`内視鏡所見 | をかく`), pairing strictly the final left
+///   word against `path.words[0..2]`.
+/// - Unbridged boundaries (`発表した | きしゃは`, `購入 | おすすめ`) receive `0`
+///   delta so `PairRanker` never overrides `Soh-LM` across separate phrases.
+pub(crate) fn intra_clause_sentence_pair_deltas(
+    dictionary: &Dictionary,
+    paths: &[SentencePath],
+    left_words: &[IntraClauseLeftWord],
+) -> Vec<i64> {
+    if paths.is_empty() || left_words.is_empty() {
+        return Vec::new();
+    }
+    let Some(ranking) = dictionary.ranking_view() else {
+        return Vec::new();
+    };
+    let window = usize::from(ranking.window());
+    if window == 0 || ranking.pair_bonus() == 0 || ranking.word_count() == 0 {
+        return Vec::new();
+    }
+    let Some(last_left) = left_words.last() else {
+        return Vec::new();
+    };
+    if last_left.surface.is_empty() {
+        return Vec::new();
+    }
+
+    let dict_view = dictionary.view();
+    let left_ends_with_bridge = last_left.is_bridge;
+    let left_take = if left_ends_with_bridge {
+        2usize.min(window).min(left_words.len())
+    } else {
+        1usize
+    };
+    let left_start = left_words.len() - left_take;
+    let left_before = (left_start > 0).then(|| {
+        let prev = &left_words[left_start - 1];
+        (prev.surface.as_str(), prev.reading.as_str())
+    });
+    let left_ctx: Vec<(&str, &str)> = left_words[left_start..]
+        .iter()
+        .map(|w| (w.surface.as_str(), w.reading.as_str()))
+        .collect();
+
+    let mut cache: MatchCache<'_> = HashMap::new();
+    let mut head_words: Vec<(&str, &str)> = Vec::with_capacity(3);
+    let mut local: Vec<(&str, &str)> = Vec::with_capacity(5);
+    let mut out = Vec::with_capacity(paths.len());
+
+    for path in paths {
+        let Some(w0) = path.words.first() else {
+            out.push(0);
+            continue;
+        };
+        let head_len = if left_ends_with_bridge {
+            // Include `window + 1` only if `TE_AUX` guard could affect `w0` pairs;
+            // otherwise strictly govern `w0` (1 word).
+            if is_te_particle(&last_left.surface, &last_left.reading)
+                && is_te_aux_verb(&w0.surface, &w0.reading)
+            {
+                path.words.len().min(window.saturating_add(1))
+            } else {
+                1usize
+            }
+        } else {
+            let cls0 = ranking.pos_class(w0.left);
+            let right_starts_with_bridge = cls0 == POS_PART_CONJ
+                || is_bridging_particle_surface(&w0.surface, &w0.reading, cls0);
+            if right_starts_with_bridge && path.words.len() >= 2 {
+                2usize.min(window + 1)
+            } else if matches!(last_left.pos_cls, POS_NOMINAL | POS_PROPER_NOUN)
+                && last_left.right != 0
+                && w0.from_dictionary
+                && cls0 == POS_OTHER
+                && !dict_view.is_boundary(last_left.right, w0.left)
+            {
+                // Bridge 3: intra-bunsetsu bound suffix split across a commit
+                // boundary (`プレスリリース | 調の方を採用`).
+                1usize
+            } else {
+                out.push(0);
+                continue;
+            }
+        };
+        head_words.clear();
+        head_words.extend(
+            path.words
+                .iter()
+                .take(head_len)
+                .map(|w| (w.surface.as_str(), w.reading.as_str())),
+        );
+        let isolated = score_span(
+            dict_view,
+            ranking,
+            &head_words,
+            0..head_words.len(),
+            None,
+            &mut cache,
+        );
+        local.clear();
+        local.extend_from_slice(&left_ctx);
+        let cand_start = local.len();
+        local.extend_from_slice(&head_words);
+        let cand_end = local.len();
+        let contextual = score_span(
+            dict_view,
+            ranking,
+            &local,
+            cand_start..cand_end,
+            left_before,
+            &mut cache,
+        );
+        out.push(contextual - isolated);
+    }
+    out
 }
 
 /// Computes cross-segment `PairRanker` pair bonuses for a user-resized segment
@@ -143,7 +482,7 @@ pub(crate) fn neighbor_pair_bonuses(
             left_before,
             &mut cache,
         );
-        out.push(contextual.saturating_sub(isolated));
+        out.push(contextual - isolated);
     }
     out
 }
@@ -192,7 +531,7 @@ impl Ranker for PairRanker {
                 0
             };
             let penalty = morphosyntax_penalty(ranking, path)
-                .saturating_add(detached_kana_digit_path_penalty(dict_view, path));
+                .saturating_add(detached_kana_digit_path_penalty(dict_view, ranking, path));
             costs.push(path.cost.saturating_sub(bonus).saturating_add(penalty));
         }
         costs
@@ -311,7 +650,7 @@ impl Ranker for PairRanker {
                     if non_digit_base_best.is_some_and(|(best_i, _)| best_i == i) {
                         return false;
                     }
-                    is_unnatural_digit_composed(dict_view, c)
+                    is_unnatural_digit_composed(dict_view, ranking, c)
                         || non_digit_base_best.is_some_and(|(_, best_cost)| {
                             is_high_cost_multi_word_digit_composed(
                                 dict_view,
@@ -443,7 +782,26 @@ const HIGH_COST_DIGIT_COMPOSED_MARGIN: i64 = 3_000;
 /// leading particle `に` into `2` (`2お願い...`), while never banning `"2"`
 /// from the candidate list and leaving typed digits (`3nin`) and attached
 /// numeral+counter expressions completely untouched.
-fn detached_kana_digit_path_penalty(dict_view: View<'_>, path: &SentencePath) -> i64 {
+/// True when `next` is a particle, auxiliary verb, or punctuation symbol that
+/// attaches to a preceding noun without a bunsetsu boundary in `segmenter.def`
+/// (`2は`, `2が`, `2の`, `2です`) yet is never a counter suffix or numeral.
+#[inline]
+fn is_function_or_symbol_right_neighbor(ranking: RankingView<'_>, next: &Word) -> bool {
+    matches!(
+        ranking.pos_class(next.left),
+        POS_PART_CASE_TOPIC | POS_PART_CONJ | POS_PART_FINAL | POS_AUX | POS_SYMBOL
+    ) || (next.surface == next.reading
+        && matches!(
+            next.surface.as_str(),
+            "の" | "や" | "か" | "とか" | "たり" | "だり"
+        ))
+}
+
+fn detached_kana_digit_path_penalty(
+    dict_view: View<'_>,
+    ranking: RankingView<'_>,
+    path: &SentencePath,
+) -> i64 {
     let words = &path.words;
     if words.len() < 2 {
         return 0;
@@ -455,8 +813,9 @@ fn detached_kana_digit_path_penalty(dict_view: View<'_>, path: &SentencePath) ->
             continue;
         }
         let detached_left = i == 0 || dict_view.is_boundary(words[i - 1].right, word.left);
-        let detached_right =
-            i + 1 == words.len() || dict_view.is_boundary(word.right, words[i + 1].left);
+        let detached_right = i + 1 == words.len()
+            || dict_view.is_boundary(word.right, words[i + 1].left)
+            || is_function_or_symbol_right_neighbor(ranking, &words[i + 1]);
         if detached_left && detached_right {
             penalty = penalty.saturating_add(HIGH_COST_DIGIT_COMPOSED_MARGIN);
         }
@@ -478,7 +837,11 @@ fn is_kana_to_number_word(word: &Word, number: WordClass) -> bool {
 /// that has a segment boundary on both sides — i.e., is not attached to any
 /// counter, prefix, or numeral without a boundary (e.g. `日本5`, `にほん5`,
 /// `2本5`, `3忍`). Such candidates are demoted rather than removed.
-fn is_unnatural_digit_composed(dict_view: View<'_>, candidate: &Candidate) -> bool {
+fn is_unnatural_digit_composed(
+    dict_view: View<'_>,
+    ranking: RankingView<'_>,
+    candidate: &Candidate,
+) -> bool {
     if candidate.source != CandidateSource::Composed || candidate.words.len() < 2 {
         return false;
     }
@@ -489,8 +852,9 @@ fn is_unnatural_digit_composed(dict_view: View<'_>, candidate: &Candidate) -> bo
             continue;
         }
         let detached_left = i == 0 || dict_view.is_boundary(words[i - 1].right, word.left);
-        let detached_right =
-            i + 1 == words.len() || dict_view.is_boundary(word.right, words[i + 1].left);
+        let detached_right = i + 1 == words.len()
+            || dict_view.is_boundary(word.right, words[i + 1].left)
+            || is_function_or_symbol_right_neighbor(ranking, &words[i + 1]);
         if detached_left && detached_right {
             return true;
         }
@@ -2004,5 +2368,120 @@ mod tests {
             &mut cache,
         );
         assert_eq!(build_bonus, 0);
+    }
+
+    #[test]
+    fn detached_kana_digit_guard_treats_trailing_particle_as_detached_not_counter() {
+        use crate::dict::compile::{build, PartEntry, Parts};
+        use crate::dict::ranking::POS_OTHER;
+        use crate::dict::{Image, Specials, WordClass};
+
+        // POS 0: BOS/EOS, POS 1: number (`2`), POS 2: particle (`は`),
+        // POS 3: counter (`人`), POS 4: verb (`行く`), POS 5: particle (`に`).
+        let n = 6usize;
+        let connection = vec![100i16; n * n];
+        let mut boundary = vec![true; n * n];
+        // Particle `は` attaches without boundary to both `2` and `に` (Mozc `* ^助詞 false`).
+        boundary[n + 2] = false;
+        boundary[5 * n + 2] = false;
+        // Counter `人` attaches without boundary to `2`.
+        boundary[n + 3] = false;
+        boundary[3 * n + 2] = false;
+
+        let specials = Specials {
+            bos_right: 0,
+            eos_left: 0,
+            unknown_kana: WordClass {
+                left: 0,
+                right: 0,
+                cost: 6_000,
+            },
+            unknown_kana_per_char: 2_000,
+            unknown_kana_max_chars: 6,
+            number: WordClass {
+                left: 1,
+                right: 1,
+                cost: 1_000,
+            },
+            literal: WordClass {
+                left: 0,
+                right: 0,
+                cost: 1_000,
+            },
+            symbol: WordClass {
+                left: 0,
+                right: 0,
+                cost: 1_000,
+            },
+            path_cost_margin: 7_000,
+        };
+        let entries = vec![
+            PartEntry {
+                reading: "に".into(),
+                surface: "2".into(),
+                left: 1,
+                right: 1,
+                cost: 900,
+            },
+            PartEntry {
+                reading: "に".into(),
+                surface: "に".into(),
+                left: 5,
+                right: 5,
+                cost: 1_800,
+            },
+            PartEntry {
+                reading: "は".into(),
+                surface: "は".into(),
+                left: 2,
+                right: 2,
+                cost: 500,
+            },
+            PartEntry {
+                reading: "にん".into(),
+                surface: "人".into(),
+                left: 3,
+                right: 3,
+                cost: 800,
+            },
+            PartEntry {
+                reading: "いく".into(),
+                surface: "行く".into(),
+                left: 4,
+                right: 4,
+                cost: 1_000,
+            },
+        ];
+        let pos_classes = vec![
+            POS_OTHER,
+            POS_OTHER,
+            POS_PART_CASE_TOPIC,
+            POS_OTHER,
+            POS_VERB,
+            POS_PART_CASE_TOPIC,
+        ];
+        let compiled = build(Parts {
+            label: "digit-part-guard".into(),
+            specials,
+            right_count: n,
+            left_count: n,
+            connection,
+            boundary,
+            entries,
+            ranking: Some(RankingParts {
+                config: RankingConfig::default(),
+                pairs: Vec::new(),
+                preferences: vec![pref("行く", "いく", 1)],
+                pos_classes,
+            }),
+        })
+        .unwrap();
+        let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+        let engine = Engine::with_dictionary(dict);
+
+        // `にはいく` -> `には｜行く` (NOT `2は｜行く`), even though `2` is 900 cheaper than `に`.
+        assert_eq!(shown(&engine, "にはいく"), "には｜行く");
+        // Counter attachment `ににんはいく` -> `2人は｜行く` remains completely untouched.
+        assert_eq!(shown(&engine, "ににんはいく"), "2人は｜行く");
     }
 }
