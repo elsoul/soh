@@ -2,9 +2,9 @@
   "schema_version": 1,
   "status": "adopted",
   "canonical_copy": {
-    "description": "Japanese input that reads intent — local-first Japanese IME in Rust with a 39 MB on-device LM for macOS & Linux.",
+    "description": "Japanese input that reads intent — local-first Japanese IME in Rust with an on-device 100% Apache-2.0 LM for macOS, Ubuntu & Windows.",
     "headline_en": "Japanese input that reads intent.",
     "headline_ja": "意図を読む、日本語入力。"
   },
-  "copy_rule": "Use these strings verbatim. Layout may wrap the headline; retain wording, punctuation, and the 39 MB figure."
+  "copy_rule": "Use these strings verbatim. Layout may wrap the headline; retain wording and punctuation."
 }

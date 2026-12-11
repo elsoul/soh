@@ -38,3 +38,11 @@ The Ubuntu Circle of Friends symbol is a trademark of **Canonical Ltd.** The sym
 - Official Ubuntu design resources: https://design.ubuntu.com/resources
 
 Public releases must comply with Canonical's applicable trademark and logo-use rules; retaining the reference SVGs in this repository does not establish a separate trademark license.
+
+## Windows
+
+**Windows is a trademark of the Microsoft group of companies.**
+
+The visual uses a minimal four-pane geometric grid mark (`sources/windows-grid-dark-import.svg` and `sources/windows-grid-light-import.svg`) alongside the typographic **Windows** name under **“RUNS ON”** solely to identify **Windows 10 / 11 (TSF)** software compatibility. It does not claim sponsorship, certification, affiliation, or endorsement by Microsoft.
+
+- Microsoft trademark and brand guidelines: https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks
