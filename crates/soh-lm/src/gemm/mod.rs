@@ -23,35 +23,69 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crate::format::{f16_to_f32, QuantMatrixRef, Q6_BLOCK_BYTES, Q6_BLOCK_ELEMS};
+#[cfg(any(not(all(target_arch = "aarch64", target_endian = "little")), test))]
+use crate::format::f16_to_f32;
+use crate::format::{
+    QuantMatrixRef, Q4_BLOCK_BYTES, Q4_BLOCK_ELEMS, Q5_BLOCK_BYTES, Q5_BLOCK_ELEMS, Q6_BLOCK_BYTES,
+    Q6_BLOCK_ELEMS,
+};
 use crate::pool::{LmPool, WorkerScratch};
 
 /// Minimum FMA operations (`m * total_n * k`) required before dispatching a
-/// `linear_quant_group` across worker threads (avoids wake overhead on tiny
-/// matrices while parallelizing every real Transformer projection).
-const PARALLEL_LINEAR_MIN_OPS: usize = 512 * 1024;
+/// `linear_quant_group` across worker threads (keeps `< 420 KB` projections on
+/// the hot caller P-core without `Condvar` round-trips in production while
+/// exercising parallel dispatch across small `m <= 3` matrices in unit tests).
+#[cfg(not(test))]
+const PARALLEL_LINEAR_MIN_OPS: usize = 1024 * 1024;
+#[cfg(test)]
+const PARALLEL_LINEAR_MIN_OPS: usize = 64 * 1024;
 
-/// Target `f32` elements per layer linear-projection tile (`1024K * 4 = 4 MiB`).
-/// Sized so every GPT-2 (`1536 × 512`, `1024 × 512`) and Llama (`2048 × 512`,
-/// `512 × 2048`) projection executes in one single zero-copy tile without
-/// remainder-tile tail dispatch or `y_tile -> out` copies.
-const LAYER_TARGET_TILE_ELEMS: usize = 1024 * 1024;
+/// Target `f32` elements per single-threaded layer linear-projection tile
+/// (`1280K * 4 = 5 MiB`), sized so `d = 512, n_inner = 2432` (`1.216M` elems)
+/// executes in one zero-copy pass without `y_tile -> out` memcpy splits.
+const LAYER_TARGET_TILE_ELEMS: usize = 1280 * 1024;
+
+/// Maximum batch rows `m` on `aarch64` macOS where fused in-register NEON
+/// `Q4_0` GEMM (`4×4` + `2×4` + `1×4`, `0.56 B/w` single-read, zero `w_tile`
+/// traffic) beats `unpack_q4_0_to_f32` (`4 B/w` write) + `cblas_sgemm` (`4 B/w` read).
+pub(crate) const MACOS_FUSED_NEON_MAX_M: usize = 12;
+
+/// Maximum batch rows `m` on `aarch64` macOS where single-pass fused in-register
+/// NEON `Q5_0` GEMM (`4×4` / `1×4`, single memory read, zero `w_tile`
+/// traffic) beats L2-tiled SIMD unpack + Apple AMX `cblas_sgemm`.
+pub(crate) const MACOS_FUSED_NEON_Q5_MAX_M: usize = 4;
+
+/// Maximum batch rows `m` on `aarch64` macOS where single-pass fused in-register
+/// NEON `Q6_0` GEMM (`2×4` / `1×4`, `0.8125 B/w` read-only, zero `w_tile`
+/// traffic) beats L2-tiled SIMD unpack (`4 B/w` write) + Apple AMX `cblas_sgemm`
+/// (AMX activates at `m >= 4` with `256` FP32 FMAs/cycle).
+pub(crate) const MACOS_FUSED_NEON_Q6_MAX_M: usize = 3;
+
+/// Target `f32` elements per parallel worker sub-stripe in `linear_quant_group`
+/// (`384K * 4 = 1.5 MiB` per worker = `6 MiB` total across 4 workers in one
+/// `16 MiB` L2 P-cluster) so `n_inner = 2432` stripes execute in a single BLAS
+/// call per worker without tail-stripe splits.
+#[cfg(any(target_os = "macos", feature = "cblas"))]
+const PARALLEL_STRIPE_TILE_ELEMS: usize = 384 * 1024;
 
 /// Target `f32` elements per `lm_head` vocabulary tile.
 ///
-/// - On macOS and zero-dependency `x86_64` AVX2+FMA builds, `256K * 4 = 1 MiB`
-///   keeps tiles L2-hot and avoids Apple `libBLAS` large-buffer `posix_memalign`
-///   churn across 49k-vocabulary sweeps.
+/// - On macOS, `512K * 4 = 2 MiB` (`512` rows at `d = 1024`, `1,024` rows at `d = 512`)
+///   halves `cblas_sgemm` / `vDSP` call overhead across 49k-vocabulary sweeps while
+///   keeping all 4 workers per P-cluster (`8 MiB` total) inside the `16 MiB` L2 cache.
+/// - On non-macOS zero-dependency `x86_64` AVX2+FMA builds, `256K * 4 = 1 MiB`
+///   keeps tiles L2-hot on smaller per-core L2 caches.
 /// - On non-macOS multi-threaded OpenBLAS builds (`feature = "cblas"`),
-///   `1024K * 4 = 4 MiB` (2,048 rows at `d=512`) cuts OpenBLAS thread-pool
-///   barrier synchronizations by 4× (96 → 24 tiles on 49k vocab).
+///   `1024K * 4 = 4 MiB` cuts OpenBLAS thread-pool barrier synchronizations by 4×.
+#[cfg(target_os = "macos")]
+const LM_HEAD_TARGET_TILE_ELEMS: usize = 512 * 1024;
 #[cfg(all(not(target_os = "macos"), feature = "cblas"))]
 const LM_HEAD_TARGET_TILE_ELEMS: usize = 1024 * 1024;
-#[cfg(not(all(not(target_os = "macos"), feature = "cblas")))]
+#[cfg(all(not(target_os = "macos"), not(feature = "cblas")))]
 const LM_HEAD_TARGET_TILE_ELEMS: usize = 256 * 1024;
 
 /// Maximum output rows dequantized per tile during layer linear projections.
-pub(crate) const LAYER_TILE_ROWS: usize = 2048;
+pub(crate) const LAYER_TILE_ROWS: usize = 4096;
 
 /// Maximum vocabulary rows dequantized per tile during `lm_head`.
 pub(crate) const LM_HEAD_TILE_ROWS: usize = 2048;
@@ -390,8 +424,9 @@ pub(crate) fn unpack_i8_to_f32(src: &[u8], dst: &mut [f32]) {
 }
 
 /// Fast path for finite non-negative IEEE-754 f16 scales (validated at load time).
+#[cfg(any(not(all(target_arch = "aarch64", target_endian = "little")), test))]
 #[inline(always)]
-fn fast_q6_scale_to_f32(bits: u16) -> f32 {
+fn fast_f16_scale_to_f32(bits: u16) -> f32 {
     let exp = u32::from(bits >> 10);
     if exp != 0 && exp < 31 {
         f32::from_bits(((exp + 112) << 23) | (u32::from(bits & 0x03FF) << 13))
@@ -400,6 +435,12 @@ fn fast_q6_scale_to_f32(bits: u16) -> f32 {
     } else {
         f16_to_f32(bits)
     }
+}
+
+#[cfg(any(not(all(target_arch = "aarch64", target_endian = "little")), test))]
+#[inline(always)]
+fn fast_q6_scale_to_f32(bits: u16) -> f32 {
+    fast_f16_scale_to_f32(bits)
 }
 
 /// Pure-Rust fallback for unpacking block-32 symmetric Q6_0 weights into `f32`.
@@ -437,84 +478,13 @@ pub(crate) fn unpack_q6_0_to_f32_fallback(src: &[u8], dst: &mut [f32], rows: usi
     }
 }
 
-/// ARM64 NEON vectorized Q6_0 block-32 unpacker.
-///
-/// Unpacks each 26-byte block (2-byte `f16` scale + 24 packed 6-bit bytes) into
-/// 32 `f32` outputs using two 16-float NEON passes (`vqtbl1q_u8` into 4×24-bit
-/// `u32` lanes -> shifts/masks -> `vcvtq_f32_u32` + `vfmaq_f32` -> `vst4q_f32`).
+/// ARM64 NEON vectorized Q6_0 block-32 unpacker (4-block unrolled with SIMD `f16` scale decode).
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 #[inline]
 pub(crate) fn unpack_q6_0_to_f32(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
-    use core::arch::aarch64::{
-        float32x4x4_t, vandq_u32, vcvtq_f32_u32, vdupq_n_f32, vdupq_n_u32, vfmaq_f32, vld1q_u8,
-        vqtbl1q_u8, vreinterpretq_u32_u8, vshrq_n_u32, vst4q_f32,
-    };
-
-    assert!(cols > 0 && cols.is_multiple_of(Q6_BLOCK_ELEMS));
-    let total_blocks = rows * (cols / Q6_BLOCK_ELEMS);
-    assert_eq!(src.len(), total_blocks * Q6_BLOCK_BYTES);
-    assert_eq!(dst.len(), rows * cols);
-
-    const IDX_FIRST: [u8; 16] = [0, 1, 2, 0xFF, 3, 4, 5, 0xFF, 6, 7, 8, 0xFF, 9, 10, 11, 0xFF];
-    const IDX_SECOND: [u8; 16] = [
-        4, 5, 6, 0xFF, 7, 8, 9, 0xFF, 10, 11, 12, 0xFF, 13, 14, 15, 0xFF,
-    ];
-
-    let (src_blocks, src_rem) = src.as_chunks::<Q6_BLOCK_BYTES>();
-    let (dst_blocks, dst_rem) = dst.as_chunks_mut::<Q6_BLOCK_ELEMS>();
-    debug_assert!(src_rem.is_empty() && dst_rem.is_empty());
-
-    // SAFETY: NEON is architectural on all `aarch64` targets. Every `blk_src`
-    // is a fixed `[u8; 26]` array so `blk_src.as_ptr().add(2)` (16 bytes: 2..18)
-    // and `blk_src.as_ptr().add(10)` (16 bytes: 10..26) are strictly in bounds.
-    // Every `blk_dst` is a fixed `[f32; 32]` array so writing 16 `f32`s at
-    // offset 0 and offset 16 via `vst4q_f32` is strictly in bounds and non-aliasing.
+    // SAFETY: NEON is architectural on `aarch64`.
     unsafe {
-        let idx0 = vld1q_u8(IDX_FIRST.as_ptr());
-        let idx1 = vld1q_u8(IDX_SECOND.as_ptr());
-        let mask6 = vdupq_n_u32(0x3F);
-
-        for (blk_src, blk_dst) in src_blocks.iter().zip(dst_blocks.iter_mut()) {
-            let scale = fast_q6_scale_to_f32(u16::from_le_bytes([blk_src[0], blk_src[1]]));
-            let vscale = vdupq_n_f32(scale);
-            let vbias = vdupq_n_f32(-32.0 * scale);
-            let sptr = blk_src.as_ptr();
-            let dptr = blk_dst.as_mut_ptr();
-
-            // Half 0: packed bytes [2..14] inside 16-byte load [2..18] -> 16 floats [0..16]
-            let raw0 = vld1q_u8(sptr.add(2));
-            let w0 = vreinterpretq_u32_u8(vqtbl1q_u8(raw0, idx0));
-            let f00 = vfmaq_f32(vbias, vcvtq_f32_u32(vandq_u32(w0, mask6)), vscale);
-            let f01 = vfmaq_f32(
-                vbias,
-                vcvtq_f32_u32(vandq_u32(vshrq_n_u32::<6>(w0), mask6)),
-                vscale,
-            );
-            let f02 = vfmaq_f32(
-                vbias,
-                vcvtq_f32_u32(vandq_u32(vshrq_n_u32::<12>(w0), mask6)),
-                vscale,
-            );
-            let f03 = vfmaq_f32(vbias, vcvtq_f32_u32(vshrq_n_u32::<18>(w0)), vscale);
-            vst4q_f32(dptr, float32x4x4_t(f00, f01, f02, f03));
-
-            // Half 1: packed bytes [14..26] inside 16-byte load [10..26] -> 16 floats [16..32]
-            let raw1 = vld1q_u8(sptr.add(10));
-            let w1 = vreinterpretq_u32_u8(vqtbl1q_u8(raw1, idx1));
-            let f10 = vfmaq_f32(vbias, vcvtq_f32_u32(vandq_u32(w1, mask6)), vscale);
-            let f11 = vfmaq_f32(
-                vbias,
-                vcvtq_f32_u32(vandq_u32(vshrq_n_u32::<6>(w1), mask6)),
-                vscale,
-            );
-            let f12 = vfmaq_f32(
-                vbias,
-                vcvtq_f32_u32(vandq_u32(vshrq_n_u32::<12>(w1), mask6)),
-                vscale,
-            );
-            let f13 = vfmaq_f32(vbias, vcvtq_f32_u32(vshrq_n_u32::<18>(w1)), vscale);
-            vst4q_f32(dptr.add(16), float32x4x4_t(f10, f11, f12, f13));
-        }
+        neon::unpack_q6_0_to_f32_neon(src, dst, rows, cols);
     }
 }
 
@@ -524,7 +494,274 @@ pub(crate) fn unpack_q6_0_to_f32(src: &[u8], dst: &mut [f32], rows: usize, cols:
 #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
 #[inline]
 pub(crate) fn unpack_q6_0_to_f32(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+    #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: Runtime CPU check verified `avx2` + `fma`.
+            unsafe {
+                avx2::unpack_q6_0_to_f32_avx2(src, dst, rows, cols);
+            }
+            return;
+        }
+    }
     unpack_q6_0_to_f32_fallback(src, dst, rows, cols);
+}
+
+/// Pure-Rust fallback for unpacking block-32 symmetric Q4_0 weights (`18 B/block`) into `f32`.
+#[cfg(any(not(all(target_arch = "aarch64", target_endian = "little")), test))]
+#[inline]
+pub(crate) fn unpack_q4_0_to_f32_fallback(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+    assert!(cols > 0 && cols.is_multiple_of(Q4_BLOCK_ELEMS));
+    let total_blocks = rows * (cols / Q4_BLOCK_ELEMS);
+    assert_eq!(src.len(), total_blocks * Q4_BLOCK_BYTES);
+    assert_eq!(dst.len(), rows * cols);
+
+    let (src_blocks, src_rem) = src.as_chunks::<Q4_BLOCK_BYTES>();
+    let (dst_blocks, dst_rem) = dst.as_chunks_mut::<Q4_BLOCK_ELEMS>();
+    debug_assert!(src_rem.is_empty() && dst_rem.is_empty());
+
+    for (blk_src, blk_dst) in src_blocks.iter().zip(dst_blocks.iter_mut()) {
+        let scale = fast_f16_scale_to_f32(u16::from_le_bytes([blk_src[0], blk_src[1]]));
+        for j in 0..16 {
+            let byte = blk_src[2 + j];
+            let q0 = (i32::from(byte & 0x0F) - 8) as f32;
+            let q1 = (i32::from(byte >> 4) - 8) as f32;
+            blk_dst[j] = q0 * scale;
+            blk_dst[j + 16] = q1 * scale;
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn unpack_q4_0_to_f32(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on `aarch64`.
+        unsafe {
+            neon::unpack_q4_0_to_f32_neon(src, dst, rows, cols);
+        }
+        return;
+    }
+    #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: Runtime CPU check verified `avx2` + `fma`.
+            unsafe {
+                avx2::unpack_q4_0_to_f32_avx2(src, dst, rows, cols);
+            }
+            return;
+        }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    unpack_q4_0_to_f32_fallback(src, dst, rows, cols);
+}
+
+/// Pure-Rust fallback for unpacking block-32 symmetric Q5_0 weights (`22 B/block`) into `f32`.
+#[cfg(any(not(all(target_arch = "aarch64", target_endian = "little")), test))]
+#[inline]
+pub(crate) fn unpack_q5_0_to_f32_fallback(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+    assert!(cols > 0 && cols.is_multiple_of(Q5_BLOCK_ELEMS));
+    let total_blocks = rows * (cols / Q5_BLOCK_ELEMS);
+    assert_eq!(src.len(), total_blocks * Q5_BLOCK_BYTES);
+    assert_eq!(dst.len(), rows * cols);
+
+    let (src_blocks, src_rem) = src.as_chunks::<Q5_BLOCK_BYTES>();
+    let (dst_blocks, dst_rem) = dst.as_chunks_mut::<Q5_BLOCK_ELEMS>();
+    debug_assert!(src_rem.is_empty() && dst_rem.is_empty());
+
+    for (blk_src, blk_dst) in src_blocks.iter().zip(dst_blocks.iter_mut()) {
+        let scale = fast_f16_scale_to_f32(u16::from_le_bytes([blk_src[0], blk_src[1]]));
+        let qh = u32::from_le_bytes([blk_src[2], blk_src[3], blk_src[4], blk_src[5]]);
+        for j in 0..16 {
+            let byte = blk_src[6 + j];
+            let u0 = i32::from(byte & 0x0F) | (((qh >> j) & 1) as i32) << 4;
+            let u1 = i32::from(byte >> 4) | (((qh >> (j + 16)) & 1) as i32) << 4;
+            blk_dst[j] = ((u0 - 16) as f32) * scale;
+            blk_dst[j + 16] = ((u1 - 16) as f32) * scale;
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn unpack_q5_0_to_f32(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on `aarch64`.
+        unsafe {
+            neon::unpack_q5_0_to_f32_neon(src, dst, rows, cols);
+        }
+        return;
+    }
+    #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: Runtime CPU check verified `avx2` + `fma`.
+            unsafe {
+                avx2::unpack_q5_0_to_f32_avx2(src, dst, rows, cols);
+            }
+            return;
+        }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    unpack_q5_0_to_f32_fallback(src, dst, rows, cols);
+}
+
+/// Computes `C[m, n] = A[m, k] @ B_q6[n, k]^T` (already block-scaled `Q6_0` rows).
+#[inline]
+pub(crate) fn sgemm_nt_q6(
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &[f32],
+    b_raw: &[u8],
+    w_tile: &mut [f32],
+    c: &mut [f32],
+) {
+    if m == 0 || n == 0 {
+        return;
+    }
+    assert!(k > 0 && k.is_multiple_of(Q6_BLOCK_ELEMS));
+    let row_bytes = (k / Q6_BLOCK_ELEMS) * Q6_BLOCK_BYTES;
+    assert!(a.len() >= m * k);
+    assert_eq!(b_raw.len(), n * row_bytes);
+    assert!(c.len() >= m * n);
+
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        if cfg!(all(not(target_os = "macos"), not(feature = "cblas")))
+            || m <= MACOS_FUSED_NEON_Q6_MAX_M
+        {
+            // SAFETY: NEON is architectural on `aarch64`.
+            unsafe {
+                neon::sgemm_nt_q6_neon(m, n, k, a, b_raw, c);
+            }
+            return;
+        }
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(feature = "cblas"),
+        target_arch = "x86_64"
+    ))]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: Runtime check verified `avx2` + `fma`.
+            unsafe {
+                avx2::sgemm_nt_q6_avx2(m, n, k, a, b_raw, w_tile, c);
+            }
+            return;
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        assert!(w_tile.len() >= n * k);
+        unpack_q6_0_to_f32(b_raw, &mut w_tile[..n * k], n, k);
+        sgemm_nt(m, n, k, a, &w_tile[..n * k], c);
+    }
+}
+
+/// Computes `C[m, n] = A[m, k] @ B_q4[n, k]^T` (already block-scaled `Q4_0` rows).
+#[inline]
+pub(crate) fn sgemm_nt_q4(
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &[f32],
+    b_raw: &[u8],
+    w_tile: &mut [f32],
+    c: &mut [f32],
+) {
+    if m == 0 || n == 0 {
+        return;
+    }
+    assert!(k > 0 && k.is_multiple_of(Q4_BLOCK_ELEMS));
+    let row_bytes = (k / Q4_BLOCK_ELEMS) * Q4_BLOCK_BYTES;
+    assert!(a.len() >= m * k);
+    assert_eq!(b_raw.len(), n * row_bytes);
+    assert!(c.len() >= m * n);
+
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        if cfg!(all(not(target_os = "macos"), not(feature = "cblas"))) || m <= MACOS_FUSED_NEON_MAX_M {
+            // SAFETY: NEON is architectural on `aarch64`.
+            unsafe {
+                neon::sgemm_nt_q4_neon(m, n, k, a, b_raw, c);
+            }
+            return;
+        }
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(feature = "cblas"),
+        target_arch = "x86_64"
+    ))]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: Runtime check verified `avx2` + `fma`.
+            unsafe {
+                avx2::sgemm_nt_q4_avx2(m, n, k, a, b_raw, w_tile, c);
+            }
+            return;
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        assert!(w_tile.len() >= n * k);
+        unpack_q4_0_to_f32(b_raw, &mut w_tile[..n * k], n, k);
+        sgemm_nt(m, n, k, a, &w_tile[..n * k], c);
+    }
+}
+
+/// Computes `C[m, n] = A[m, k] @ B_q5[n, k]^T` (already block-scaled `Q5_0` rows).
+#[inline]
+pub(crate) fn sgemm_nt_q5(
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &[f32],
+    b_raw: &[u8],
+    w_tile: &mut [f32],
+    c: &mut [f32],
+) {
+    if m == 0 || n == 0 {
+        return;
+    }
+    assert!(k > 0 && k.is_multiple_of(Q5_BLOCK_ELEMS));
+    let row_bytes = (k / Q5_BLOCK_ELEMS) * Q5_BLOCK_BYTES;
+    assert!(a.len() >= m * k);
+    assert_eq!(b_raw.len(), n * row_bytes);
+    assert!(c.len() >= m * n);
+
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        if cfg!(all(not(target_os = "macos"), not(feature = "cblas"))) || m <= MACOS_FUSED_NEON_Q5_MAX_M {
+            // SAFETY: NEON is architectural on `aarch64`.
+            unsafe {
+                neon::sgemm_nt_q5_neon(m, n, k, a, b_raw, c);
+            }
+            return;
+        }
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(feature = "cblas"),
+        target_arch = "x86_64"
+    ))]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: Runtime check verified `avx2` + `fma`.
+            unsafe {
+                avx2::sgemm_nt_q5_avx2(m, n, k, a, b_raw, w_tile, c);
+            }
+            return;
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        assert!(w_tile.len() >= n * k);
+        unpack_q5_0_to_f32(b_raw, &mut w_tile[..n * k], n, k);
+        sgemm_nt(m, n, k, a, &w_tile[..n * k], c);
+    }
 }
 
 /// Computes `dst[j] = a[j] * b[j]` for all `j` in `0..dst.len()`.
@@ -1181,10 +1418,12 @@ pub(crate) fn linear_quant(
             }
         }
         QuantMatrixRef::Q6(w) => {
-            if w_tile.len() < tile_n * k {
+            let direct_neon = cfg!(all(target_arch = "aarch64", target_endian = "little"))
+                && (cfg!(all(not(target_os = "macos"), not(feature = "cblas")))
+                    || m <= MACOS_FUSED_NEON_Q6_MAX_M);
+            if !direct_neon && w_tile.len() < tile_n * k {
                 w_tile.resize(tile_n * k, 0.0);
             }
-            // Fast single-tile bias-free path: write SGEMM output directly into `out`.
             if tile_n == n && bias.is_none() {
                 if let Some(dl) = deadline {
                     if Instant::now() >= dl {
@@ -1192,8 +1431,7 @@ pub(crate) fn linear_quant(
                     }
                 }
                 let raw = w.row_bytes(buf, 0, n);
-                unpack_q6_0_to_f32(raw, &mut w_tile[..n * k], n, k);
-                sgemm_nt(m, n, k, x, &w_tile[..n * k], &mut out[..m * n]);
+                sgemm_nt_q6(m, n, k, x, raw, w_tile, &mut out[..m * n]);
                 return true;
             }
 
@@ -1210,9 +1448,108 @@ pub(crate) fn linear_quant(
                 let end = (row + tile_n).min(n);
                 let tn = end - row;
                 let raw = w.row_bytes(buf, row, end);
-                unpack_q6_0_to_f32(raw, &mut w_tile[..tn * k], tn, k);
-                sgemm_nt(m, tn, k, x, &w_tile[..tn * k], &mut y_tile[..m * tn]);
+                sgemm_nt_q6(m, tn, k, x, raw, w_tile, &mut y_tile[..m * tn]);
 
+                if let Some(b) = bias {
+                    let biases = &b[row..end];
+                    for i in 0..m {
+                        let src_row = &y_tile[i * tn..(i + 1) * tn];
+                        let dst_row = &mut out[i * n + row..i * n + end];
+                        for j in 0..tn {
+                            dst_row[j] = src_row[j] + biases[j];
+                        }
+                    }
+                } else {
+                    for i in 0..m {
+                        let src_row = &y_tile[i * tn..(i + 1) * tn];
+                        let dst_row = &mut out[i * n + row..i * n + end];
+                        dst_row.copy_from_slice(src_row);
+                    }
+                }
+                row = end;
+            }
+        }
+        QuantMatrixRef::Q4(w) => {
+            let direct_neon = cfg!(all(target_arch = "aarch64", target_endian = "little"))
+                && (cfg!(all(not(target_os = "macos"), not(feature = "cblas")))
+                    || m <= MACOS_FUSED_NEON_MAX_M);
+            if !direct_neon && w_tile.len() < tile_n * k {
+                w_tile.resize(tile_n * k, 0.0);
+            }
+            if tile_n == n && bias.is_none() {
+                if let Some(dl) = deadline {
+                    if Instant::now() >= dl {
+                        return false;
+                    }
+                }
+                let raw = w.row_bytes(buf, 0, n);
+                sgemm_nt_q4(m, n, k, x, raw, w_tile, &mut out[..m * n]);
+                return true;
+            }
+            if y_tile.len() < m * tile_n {
+                y_tile.resize(m * tile_n, 0.0);
+            }
+            let mut row = 0usize;
+            while row < n {
+                if let Some(dl) = deadline {
+                    if Instant::now() >= dl {
+                        return false;
+                    }
+                }
+                let end = (row + tile_n).min(n);
+                let tn = end - row;
+                let raw = w.row_bytes(buf, row, end);
+                sgemm_nt_q4(m, tn, k, x, raw, w_tile, &mut y_tile[..m * tn]);
+                if let Some(b) = bias {
+                    let biases = &b[row..end];
+                    for i in 0..m {
+                        let src_row = &y_tile[i * tn..(i + 1) * tn];
+                        let dst_row = &mut out[i * n + row..i * n + end];
+                        for j in 0..tn {
+                            dst_row[j] = src_row[j] + biases[j];
+                        }
+                    }
+                } else {
+                    for i in 0..m {
+                        let src_row = &y_tile[i * tn..(i + 1) * tn];
+                        let dst_row = &mut out[i * n + row..i * n + end];
+                        dst_row.copy_from_slice(src_row);
+                    }
+                }
+                row = end;
+            }
+        }
+        QuantMatrixRef::Q5(w) => {
+            let direct_neon = cfg!(all(target_arch = "aarch64", target_endian = "little"))
+                && (cfg!(all(not(target_os = "macos"), not(feature = "cblas")))
+                    || m <= MACOS_FUSED_NEON_Q5_MAX_M);
+            if !direct_neon && w_tile.len() < tile_n * k {
+                w_tile.resize(tile_n * k, 0.0);
+            }
+            if tile_n == n && bias.is_none() {
+                if let Some(dl) = deadline {
+                    if Instant::now() >= dl {
+                        return false;
+                    }
+                }
+                let raw = w.row_bytes(buf, 0, n);
+                sgemm_nt_q5(m, n, k, x, raw, w_tile, &mut out[..m * n]);
+                return true;
+            }
+            if y_tile.len() < m * tile_n {
+                y_tile.resize(m * tile_n, 0.0);
+            }
+            let mut row = 0usize;
+            while row < n {
+                if let Some(dl) = deadline {
+                    if Instant::now() >= dl {
+                        return false;
+                    }
+                }
+                let end = (row + tile_n).min(n);
+                let tn = end - row;
+                let raw = w.row_bytes(buf, row, end);
+                sgemm_nt_q5(m, tn, k, x, raw, w_tile, &mut y_tile[..m * tn]);
                 if let Some(b) = bias {
                     let biases = &b[row..end];
                     for i in 0..m {
@@ -1240,6 +1577,13 @@ pub(crate) fn linear_quant(
 /// on strictly disjoint column ranges `[col_start..col_end)` of each row.
 #[derive(Clone, Copy)]
 struct SyncMutPtr(*mut f32);
+
+impl SyncMutPtr {
+    #[inline(always)]
+    fn ptr(self) -> *mut f32 {
+        self.0
+    }
+}
 
 // SAFETY: Only sent across `LmPool::execute` where each worker exclusively
 // accesses strictly non-overlapping column ranges `col_start..col_end` of rows
@@ -1306,35 +1650,46 @@ unsafe fn linear_q8_cols_inplace(
 
     #[cfg(any(target_os = "macos", feature = "cblas"))]
     let ran_fast = {
-        let need = cols * k;
+        let raw_tile = PARALLEL_STRIPE_TILE_ELEMS / k.max(1);
+        let tile_cols = (raw_tile & !15).max(16).min(cols);
+        let need = tile_cols * k;
         if w_tile.len() < need {
             w_tile.resize(need, 0.0);
         }
-        unpack_i8_to_f32(b_raw, &mut w_tile[..need]);
         let mi = i32::try_from(m).expect("linear_q8_cols_inplace: m exceeds i32");
-        let ni = i32::try_from(cols).expect("linear_q8_cols_inplace: cols exceeds i32");
         let ki = i32::try_from(k).expect("linear_q8_cols_inplace: k exceeds i32");
         let ldci = i32::try_from(ldc).expect("linear_q8_cols_inplace: ldc exceeds i32");
-        // SAFETY: `a` has >= `m * k` f32s (`lda = k`), `w_tile` has >= `cols * k`
-        // f32s (`ldb = k`), and caller guarantees exclusive ownership of columns
-        // `col_start..col_start + cols` across rows `0..m` with stride `ldc >= col_end`.
-        unsafe {
-            cblas_sgemm(
-                CBLAS_ROW_MAJOR,
-                CBLAS_NO_TRANS,
-                CBLAS_TRANS,
-                mi,
-                ni,
-                ki,
-                1.0,
-                a.as_ptr(),
-                ki,
-                w_tile.as_ptr(),
-                ki,
-                0.0,
-                c_ptr.add(col_start),
-                ldci,
+        let mut sub_off = 0usize;
+        while sub_off < cols {
+            let sub_cols = (cols - sub_off).min(tile_cols);
+            let sub_need = sub_cols * k;
+            unpack_i8_to_f32(
+                &b_raw[sub_off * k..(sub_off + sub_cols) * k],
+                &mut w_tile[..sub_need],
             );
+            let ni = i32::try_from(sub_cols).expect("linear_q8_cols_inplace: sub_cols exceeds i32");
+            // SAFETY: `a` has >= `m * k` f32s (`lda = k`), `w_tile` has >= `sub_cols * k`
+            // f32s (`ldb = k`), and caller guarantees exclusive ownership of columns
+            // `col_start..col_start + cols` across rows `0..m` with stride `ldc >= col_end`.
+            unsafe {
+                cblas_sgemm(
+                    CBLAS_ROW_MAJOR,
+                    CBLAS_NO_TRANS,
+                    CBLAS_TRANS,
+                    mi,
+                    ni,
+                    ki,
+                    1.0,
+                    a.as_ptr(),
+                    ki,
+                    w_tile.as_ptr(),
+                    ki,
+                    0.0,
+                    c_ptr.add(col_start + sub_off),
+                    ldci,
+                );
+            }
+            sub_off += sub_cols;
         }
         true
     };
@@ -1419,14 +1774,233 @@ unsafe fn linear_q8_cols_inplace(
     }
 }
 
+#[derive(Clone, Copy)]
+enum BlockQuantKind {
+    Q6,
+    Q4,
+    Q5,
+}
+
+/// Writes columns `col_start..col_end` of `C[m, ldc] = A[m, k] @ B_block_quant^T (+ bias)`
+/// directly into `c_ptr` for `Q6_0`, `Q4_0`, or `Q5_0` matrices across parallel workers.
+///
+/// # Safety
+/// Caller must ensure `col_start <= col_end <= ldc`, `a.len() >= m * k`,
+/// `b_raw` matches `(col_end - col_start)` rows of `kind`, `bias` (if `Some`)
+/// has length `col_end - col_start`, and `c_ptr` points to at least `m * ldc`
+/// writable `f32`s with exclusive ownership of `col_start..col_end`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn linear_block_quant_cols_inplace(
+    kind: BlockQuantKind,
+    m: usize,
+    col_start: usize,
+    col_end: usize,
+    ldc: usize,
+    k: usize,
+    a: &[f32],
+    b_raw: &[u8],
+    bias: Option<&[f32]>,
+    w_tile: &mut Vec<f32>,
+    c_ptr: *mut f32,
+) {
+    let cols = col_end - col_start;
+    if m == 0 || cols == 0 {
+        return;
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        let max_m = match kind {
+            BlockQuantKind::Q4 => MACOS_FUSED_NEON_MAX_M,
+            BlockQuantKind::Q5 => MACOS_FUSED_NEON_Q5_MAX_M,
+            BlockQuantKind::Q6 => MACOS_FUSED_NEON_Q6_MAX_M,
+        };
+        let use_fused_neon = cfg!(all(not(target_os = "macos"), not(feature = "cblas")))
+            || m <= max_m;
+        if use_fused_neon {
+            // SAFETY: NEON is architectural on `aarch64` and `col_start..col_end` is owned.
+            unsafe {
+                match kind {
+                    BlockQuantKind::Q4 => {
+                        neon::sgemm_nt_q4_cols_neon(m, col_start, col_end, ldc, k, a, b_raw, c_ptr);
+                    }
+                    BlockQuantKind::Q5 => {
+                        neon::sgemm_nt_q5_cols_neon(m, col_start, col_end, ldc, k, a, b_raw, c_ptr);
+                    }
+                    BlockQuantKind::Q6 => {
+                        neon::sgemm_nt_q6_cols_neon(m, col_start, col_end, ldc, k, a, b_raw, c_ptr);
+                    }
+                }
+                if let Some(b) = bias {
+                    for i in 0..m {
+                        let dst =
+                            std::slice::from_raw_parts_mut(c_ptr.add(i * ldc + col_start), cols);
+                        for (d, &bv) in dst.iter_mut().zip(b.iter()) {
+                            *d += bv;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+    }
+
+    #[cfg(any(target_os = "macos", feature = "cblas"))]
+    let ran_fast = {
+        let row_bytes = match kind {
+            BlockQuantKind::Q6 => (k / Q6_BLOCK_ELEMS) * Q6_BLOCK_BYTES,
+            BlockQuantKind::Q4 => (k / Q4_BLOCK_ELEMS) * Q4_BLOCK_BYTES,
+            BlockQuantKind::Q5 => (k / Q5_BLOCK_ELEMS) * Q5_BLOCK_BYTES,
+        };
+        let raw_tile = PARALLEL_STRIPE_TILE_ELEMS / k.max(1);
+        let tile_cols = (raw_tile & !15).max(16).min(cols);
+        let need = tile_cols * k;
+        if w_tile.len() < need {
+            w_tile.resize(need, 0.0);
+        }
+        let mi = i32::try_from(m).expect("linear_block_quant_cols_inplace: m exceeds i32");
+        let ki = i32::try_from(k).expect("linear_block_quant_cols_inplace: k exceeds i32");
+        let ldci = i32::try_from(ldc).expect("linear_block_quant_cols_inplace: ldc exceeds i32");
+        let mut sub_off = 0usize;
+        while sub_off < cols {
+            let sub_cols = (cols - sub_off).min(tile_cols);
+            let sub_need = sub_cols * k;
+            let sub_raw = &b_raw[sub_off * row_bytes..(sub_off + sub_cols) * row_bytes];
+            match kind {
+                BlockQuantKind::Q6 => {
+                    unpack_q6_0_to_f32(sub_raw, &mut w_tile[..sub_need], sub_cols, k);
+                }
+                BlockQuantKind::Q4 => {
+                    unpack_q4_0_to_f32(sub_raw, &mut w_tile[..sub_need], sub_cols, k);
+                }
+                BlockQuantKind::Q5 => {
+                    unpack_q5_0_to_f32(sub_raw, &mut w_tile[..sub_need], sub_cols, k);
+                }
+            }
+            let ni = i32::try_from(sub_cols)
+                .expect("linear_block_quant_cols_inplace: sub_cols exceeds i32");
+            // SAFETY: `a`, `w_tile`, and disjoint `c_ptr.add(col_start + sub_off)` columns are valid.
+            unsafe {
+                cblas_sgemm(
+                    CBLAS_ROW_MAJOR,
+                    CBLAS_NO_TRANS,
+                    CBLAS_TRANS,
+                    mi,
+                    ni,
+                    ki,
+                    1.0,
+                    a.as_ptr(),
+                    ki,
+                    w_tile.as_ptr(),
+                    ki,
+                    0.0,
+                    c_ptr.add(col_start + sub_off),
+                    ldci,
+                );
+            }
+            sub_off += sub_cols;
+        }
+        true
+    };
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(feature = "cblas"),
+        target_arch = "x86_64"
+    ))]
+    let ran_fast = if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")
+    {
+        let need = cols.min(4) * k;
+        if w_tile.len() < need {
+            w_tile.resize(need, 0.0);
+        }
+        // SAFETY: Runtime check verified `avx2` + `fma` and disjoint columns are owned.
+        unsafe {
+            match kind {
+                BlockQuantKind::Q6 => {
+                    avx2::sgemm_nt_q6_cols_avx2(
+                        m, col_start, col_end, ldc, k, a, b_raw, w_tile, c_ptr,
+                    );
+                }
+                BlockQuantKind::Q4 => {
+                    avx2::sgemm_nt_q4_cols_avx2(
+                        m, col_start, col_end, ldc, k, a, b_raw, w_tile, c_ptr,
+                    );
+                }
+                BlockQuantKind::Q5 => {
+                    avx2::sgemm_nt_q5_cols_avx2(
+                        m, col_start, col_end, ldc, k, a, b_raw, w_tile, c_ptr,
+                    );
+                }
+            }
+        }
+        true
+    } else {
+        false
+    };
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(feature = "cblas"),
+        not(target_arch = "x86_64")
+    ))]
+    let ran_fast = false;
+
+    if !ran_fast {
+        let need = cols * k;
+        if w_tile.len() < need {
+            w_tile.resize(need, 0.0);
+        }
+        match kind {
+            BlockQuantKind::Q6 => unpack_q6_0_to_f32(b_raw, &mut w_tile[..need], cols, k),
+            BlockQuantKind::Q4 => unpack_q4_0_to_f32(b_raw, &mut w_tile[..need], cols, k),
+            BlockQuantKind::Q5 => unpack_q5_0_to_f32(b_raw, &mut w_tile[..need], cols, k),
+        }
+        for local_j in 0..cols {
+            let b_row = &w_tile[local_j * k..(local_j + 1) * k];
+            let col = col_start + local_j;
+            for i in 0..m {
+                let a_row = &a[i * k..(i + 1) * k];
+                let mut sum0 = 0.0f32;
+                let mut sum1 = 0.0f32;
+                let mut sum2 = 0.0f32;
+                let mut sum3 = 0.0f32;
+                let chunks = k / 4;
+                for ch in 0..chunks {
+                    let p = ch * 4;
+                    sum0 += a_row[p] * b_row[p];
+                    sum1 += a_row[p + 1] * b_row[p + 1];
+                    sum2 += a_row[p + 2] * b_row[p + 2];
+                    sum3 += a_row[p + 3] * b_row[p + 3];
+                }
+                let mut sum = (sum0 + sum1) + (sum2 + sum3);
+                for p in (chunks * 4)..k {
+                    sum += a_row[p] * b_row[p];
+                }
+                // SAFETY: Column `col` is exclusively owned by this worker.
+                unsafe {
+                    *c_ptr.add(i * ldc + col) = sum;
+                }
+            }
+        }
+    }
+
+    if let Some(b) = bias {
+        for i in 0..m {
+            // SAFETY: Columns `col_start..col_end` of row `i` are exclusively owned.
+            let dst = unsafe { std::slice::from_raw_parts_mut(c_ptr.add(i * ldc + col_start), cols) };
+            for (d, &bv) in dst.iter_mut().zip(b.iter()) {
+                *d += bv;
+            }
+        }
+    }
+}
+
 /// Evaluates one or more linear projections sharing the same input `x[m, k]`
 /// (for example `[q_proj, k_proj, v_proj]` or `[gate_proj, up_proj]`).
 ///
-/// When `pool` has multiple threads and every target is `Q8_0` with sufficient
-/// work (`>= PARALLEL_LINEAR_MIN_OPS`), partitions the combined output columns
-/// into 16-column (64-byte cache-line) aligned stripes across all workers in a
-/// single pool dispatch with zero `y_tile` copies. Otherwise runs [`linear_quant`]
-/// sequentially on the caller thread.
+/// When `pool` has multiple threads and every target shares width `k` with
+/// sufficient work (`>= PARALLEL_LINEAR_MIN_OPS`), partitions the combined
+/// output columns into 16-column (64-byte cache-line) aligned stripes across
+/// all workers in a single pool dispatch (`Q8_0`, `Q6_0`, `Q4_0`, and `Q5_0`).
 pub(crate) fn linear_quant_group(
     buf: &[u8],
     x: &[f32],
@@ -1443,7 +2017,7 @@ pub(crate) fn linear_quant_group(
     let threads = pool.total_threads();
     let k = targets[0].weight.cols();
     let mut total_n = 0usize;
-    let mut all_q8_same_k = true;
+    let mut all_same_k = true;
     for t in targets.iter() {
         let n = t.weight.rows();
         assert!(x.len() >= m * t.weight.cols());
@@ -1452,13 +2026,13 @@ pub(crate) fn linear_quant_group(
             assert_eq!(b.len(), n);
         }
         total_n = total_n.saturating_add(n);
-        if !matches!(t.weight, QuantMatrixRef::Q8(_)) || t.weight.cols() != k {
-            all_q8_same_k = false;
+        if t.weight.cols() != k {
+            all_same_k = false;
         }
     }
 
     let total_ops = m.saturating_mul(total_n).saturating_mul(k);
-    if threads <= 1 || !all_q8_same_k || total_n < 64 || total_ops < PARALLEL_LINEAR_MIN_OPS {
+    if threads <= 1 || !all_same_k || total_n < 64 || total_ops < PARALLEL_LINEAR_MIN_OPS {
         for t in targets.iter_mut() {
             if !linear_quant(
                 buf,
@@ -1483,10 +2057,8 @@ pub(crate) fn linear_quant_group(
         }
     }
 
-    // Extract immutable weight metadata and disjoint writable base pointers once
-    // before dispatching to workers.
     struct TargetDesc<'a> {
-        q8: &'a crate::format::Q8MatrixRef,
+        weight: &'a QuantMatrixRef,
         bias: Option<&'a [f32]>,
         out_ptr: SyncMutPtr,
         n: usize,
@@ -1495,12 +2067,9 @@ pub(crate) fn linear_quant_group(
     let mut descs: Vec<TargetDesc<'_>> = Vec::with_capacity(targets.len());
     let mut running_offset = 0usize;
     for t in targets.iter_mut() {
-        let QuantMatrixRef::Q8(q8) = t.weight else {
-            unreachable!("checked all_q8_same_k");
-        };
-        let n = q8.rows;
+        let n = t.weight.rows();
         descs.push(TargetDesc {
-            q8,
+            weight: t.weight,
             bias: t.bias,
             out_ptr: SyncMutPtr(t.out.as_mut_ptr()),
             n,
@@ -1544,31 +2113,601 @@ pub(crate) fn linear_quant_group(
             }
             let col_start = ov_start - t_start;
             let col_end = ov_end - t_start;
-            let raw = desc.q8.row_bytes(buf, col_start, col_end);
-            let scales = &desc.q8.scales[col_start..col_end];
             let bias_slice = desc.bias.map(|b| &b[col_start..col_end]);
             // SAFETY: `ranges` partitions `0..total_n` into strictly disjoint
             // intervals, so `(desc, col_start..col_end)` is exclusively owned
             // by worker `tid`, and `desc.out_ptr` is valid for `m * desc.n`.
             unsafe {
-                linear_q8_cols_inplace(
-                    m,
-                    col_start,
-                    col_end,
-                    desc.n,
-                    k,
-                    x,
-                    raw,
-                    scales,
-                    bias_slice,
-                    &mut scratch.w_tile,
-                    desc.out_ptr.0,
-                );
+                match desc.weight {
+                    QuantMatrixRef::Q8(q8) => {
+                        let raw = q8.row_bytes(buf, col_start, col_end);
+                        let scales = &q8.scales[col_start..col_end];
+                        linear_q8_cols_inplace(
+                            m,
+                            col_start,
+                            col_end,
+                            desc.n,
+                            k,
+                            x,
+                            raw,
+                            scales,
+                            bias_slice,
+                            &mut scratch.w_tile,
+                            desc.out_ptr.0,
+                        );
+                    }
+                    QuantMatrixRef::Q6(q6) => {
+                        let raw = q6.row_bytes(buf, col_start, col_end);
+                        linear_block_quant_cols_inplace(
+                            BlockQuantKind::Q6,
+                            m,
+                            col_start,
+                            col_end,
+                            desc.n,
+                            k,
+                            x,
+                            raw,
+                            bias_slice,
+                            &mut scratch.w_tile,
+                            desc.out_ptr.0,
+                        );
+                    }
+                    QuantMatrixRef::Q4(q4) => {
+                        let raw = q4.row_bytes(buf, col_start, col_end);
+                        linear_block_quant_cols_inplace(
+                            BlockQuantKind::Q4,
+                            m,
+                            col_start,
+                            col_end,
+                            desc.n,
+                            k,
+                            x,
+                            raw,
+                            bias_slice,
+                            &mut scratch.w_tile,
+                            desc.out_ptr.0,
+                        );
+                    }
+                    QuantMatrixRef::Q5(q5) => {
+                        let raw = q5.row_bytes(buf, col_start, col_end);
+                        linear_block_quant_cols_inplace(
+                            BlockQuantKind::Q5,
+                            m,
+                            col_start,
+                            col_end,
+                            desc.n,
+                            k,
+                            x,
+                            raw,
+                            bias_slice,
+                            &mut scratch.w_tile,
+                            desc.out_ptr.0,
+                        );
+                    }
+                }
             }
         }
     });
 
     !timed_out.load(Ordering::Relaxed)
+}
+
+#[inline(always)]
+fn dot_f32_4way(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert_eq!(a.len(), b.len());
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        use core::arch::aarch64::{vaddq_f32, vdupq_n_f32, vgetq_lane_f32, vld1q_f32, vmulq_f32};
+        let n = a.len().min(b.len());
+        let ap = a.as_ptr();
+        let bp = b.as_ptr();
+        // SAFETY: NEON is architectural on `aarch64` and `i + 16 <= n` / `i + 4 <= n`
+        // stays strictly within both slices. Using `vmulq_f32` + `vaddq_f32`
+        // preserves exact 0-ULP IEEE-754 parity with 4-way scalar accumulation.
+        unsafe {
+            let mut acc = vdupq_n_f32(0.0);
+            let mut i = 0usize;
+            while i + 16 <= n {
+                let p0 = vmulq_f32(vld1q_f32(ap.add(i)), vld1q_f32(bp.add(i)));
+                let p1 = vmulq_f32(vld1q_f32(ap.add(i + 4)), vld1q_f32(bp.add(i + 4)));
+                let p2 = vmulq_f32(vld1q_f32(ap.add(i + 8)), vld1q_f32(bp.add(i + 8)));
+                let p3 = vmulq_f32(vld1q_f32(ap.add(i + 12)), vld1q_f32(bp.add(i + 12)));
+                acc = vaddq_f32(acc, p0);
+                acc = vaddq_f32(acc, p1);
+                acc = vaddq_f32(acc, p2);
+                acc = vaddq_f32(acc, p3);
+                i += 16;
+            }
+            while i + 4 <= n {
+                acc = vaddq_f32(acc, vmulq_f32(vld1q_f32(ap.add(i)), vld1q_f32(bp.add(i))));
+                i += 4;
+            }
+            let mut total = (vgetq_lane_f32::<0>(acc) + vgetq_lane_f32::<1>(acc))
+                + (vgetq_lane_f32::<2>(acc) + vgetq_lane_f32::<3>(acc));
+            while i < n {
+                total += *ap.add(i) * *bp.add(i);
+                i += 1;
+            }
+            return total;
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        let (ac, ar) = a.as_chunks::<4>();
+        let (bc, br) = b.as_chunks::<4>();
+        let mut s0 = 0.0f32;
+        let mut s1 = 0.0f32;
+        let mut s2 = 0.0f32;
+        let mut s3 = 0.0f32;
+        for (x, y) in ac.iter().zip(bc.iter()) {
+            s0 += x[0] * y[0];
+            s1 += x[1] * y[1];
+            s2 += x[2] * y[2];
+            s3 += x[3] * y[3];
+        }
+        let mut total = (s0 + s1) + (s2 + s3);
+        for (&x, &y) in ar.iter().zip(br.iter()) {
+            total += x * y;
+        }
+        total
+    }
+}
+
+#[inline(always)]
+fn axpy_f32_4way(dst: &mut [f32], src: &[f32], w: f32) {
+    debug_assert_eq!(dst.len(), src.len());
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        use core::arch::aarch64::{vaddq_f32, vld1q_f32, vmulq_n_f32, vst1q_f32};
+        let n = dst.len().min(src.len());
+        let dp = dst.as_mut_ptr();
+        let sp = src.as_ptr();
+        // SAFETY: NEON is architectural on `aarch64` and indices stay `< n`.
+        unsafe {
+            let mut i = 0usize;
+            while i + 16 <= n {
+                let d0 = vaddq_f32(vld1q_f32(dp.add(i)), vmulq_n_f32(vld1q_f32(sp.add(i)), w));
+                let d1 =
+                    vaddq_f32(vld1q_f32(dp.add(i + 4)), vmulq_n_f32(vld1q_f32(sp.add(i + 4)), w));
+                let d2 =
+                    vaddq_f32(vld1q_f32(dp.add(i + 8)), vmulq_n_f32(vld1q_f32(sp.add(i + 8)), w));
+                let d3 = vaddq_f32(
+                    vld1q_f32(dp.add(i + 12)),
+                    vmulq_n_f32(vld1q_f32(sp.add(i + 12)), w),
+                );
+                vst1q_f32(dp.add(i), d0);
+                vst1q_f32(dp.add(i + 4), d1);
+                vst1q_f32(dp.add(i + 8), d2);
+                vst1q_f32(dp.add(i + 12), d3);
+                i += 16;
+            }
+            while i + 4 <= n {
+                vst1q_f32(
+                    dp.add(i),
+                    vaddq_f32(vld1q_f32(dp.add(i)), vmulq_n_f32(vld1q_f32(sp.add(i)), w)),
+                );
+                i += 4;
+            }
+            while i < n {
+                *dp.add(i) += w * *sp.add(i);
+                i += 1;
+            }
+            return;
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        let (dc, dr) = dst.as_chunks_mut::<4>();
+        let (sc, sr) = src.as_chunks::<4>();
+        for (d, s) in dc.iter_mut().zip(sc.iter()) {
+            d[0] += w * s[0];
+            d[1] += w * s[1];
+            d[2] += w * s[2];
+            d[3] += w * s[3];
+        }
+        for (d, &s) in dr.iter_mut().zip(sr.iter()) {
+            *d += w * s;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn causal_attention_gqa_node_slice(
+    q_slice: &[f32],
+    k: &[f32],
+    v: &[f32],
+    anc_flat: &[usize],
+    anc_slice: &[(usize, usize)],
+    n_head: usize,
+    n_kv_head: usize,
+    head_dim: usize,
+    scores: &mut [f32],
+    out_slice: &mut [f32],
+) {
+    let q_dim = n_head * head_dim;
+    let kv_dim = n_kv_head * head_dim;
+    let group_size = n_head / n_kv_head;
+    let scale = 1.0f32 / (head_dim as f32).sqrt();
+
+    for (local_u, &(a_start, a_end)) in anc_slice.iter().enumerate() {
+        let chain = &anc_flat[a_start..a_end];
+        let len = chain.len();
+        for h in 0..n_head {
+            let kv_h = h / group_size;
+            let q_base = local_u * q_dim + h * head_dim;
+            let q_vec = &q_slice[q_base..q_base + head_dim];
+            let kv_off = kv_h * head_dim;
+
+            let mut max_sc = f32::NEG_INFINITY;
+            for (s, &anc) in chain.iter().enumerate() {
+                let k_base = anc * kv_dim + kv_off;
+                let k_vec = &k[k_base..k_base + head_dim];
+                let sc = dot_f32_4way(q_vec, k_vec) * scale;
+                scores[s] = sc;
+                if sc > max_sc {
+                    max_sc = sc;
+                }
+            }
+
+            let mut sum_exp = 0.0f32;
+            for sc in &mut scores[..len] {
+                let e = fast_exp_neg(*sc - max_sc);
+                *sc = e;
+                sum_exp += e;
+            }
+            let inv_sum = 1.0f32 / sum_exp;
+
+            let out_base = local_u * q_dim + h * head_dim;
+            let dst = &mut out_slice[out_base..out_base + head_dim];
+            dst.fill(0.0);
+            for (&anc, &prob_unnorm) in chain.iter().zip(scores[..len].iter()) {
+                let w = prob_unnorm * inv_sum;
+                let v_base = anc * kv_dim + kv_off;
+                let v_vec = &v[v_base..v_base + head_dim];
+                axpy_f32_4way(dst, v_vec, w);
+            }
+        }
+    }
+}
+
+/// Evaluates grouped-query tree causal attention across `anc_ranges` (`delta`
+/// nodes), dispatching work-balanced disjoint node intervals across `pool`
+/// when `delta * n_head` is large enough while preserving exact bit-identical
+/// per-node outputs.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn causal_attention_tree_gqa_parallel(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    anc_flat: &[usize],
+    anc_ranges: &[(usize, usize)],
+    max_active_len: usize,
+    n_head: usize,
+    n_kv_head: usize,
+    head_dim: usize,
+    pool: &mut LmPool,
+    caller_scratch: &mut WorkerScratch,
+    scores: &mut [f32],
+    out: &mut [f32],
+) {
+    let delta = anc_ranges.len();
+    if delta == 0 || n_head == 0 || head_dim == 0 {
+        return;
+    }
+    let q_dim = n_head * head_dim;
+    assert!(q.len() >= delta * q_dim);
+    assert!(out.len() >= delta * q_dim);
+    assert!(scores.len() >= max_active_len);
+
+    let threads = pool.total_threads();
+    let total_chain_len: usize = anc_ranges.iter().map(|&(s, e)| e - s).sum();
+    if threads <= 1 || delta < 48 || total_chain_len.saturating_mul(n_head) < 16_384 {
+        causal_attention_gqa_node_slice(
+            &q[..delta * q_dim],
+            k,
+            v,
+            anc_flat,
+            anc_ranges,
+            n_head,
+            n_kv_head,
+            head_dim,
+            scores,
+            &mut out[..delta * q_dim],
+        );
+        return;
+    }
+
+    // Partition `0..delta` into up to `threads` contiguous node intervals
+    // balanced by cumulative ancestor-chain length.
+    let mut node_ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
+    let target_per_worker = total_chain_len.div_ceil(threads).max(1);
+    let mut u_start = 0usize;
+    let mut acc = 0usize;
+    for (u, &(s, e)) in anc_ranges.iter().enumerate() {
+        acc += e - s;
+        let rem_nodes = delta - (u + 1);
+        let rem_slots = threads.saturating_sub(node_ranges.len() + 1);
+        if (acc >= target_per_worker && rem_slots > 0 && rem_nodes >= rem_slots)
+            || rem_nodes == 0
+        {
+            node_ranges.push((u_start, u + 1));
+            u_start = u + 1;
+            acc = 0;
+        }
+    }
+    if u_start < delta {
+        if let Some(last) = node_ranges.last_mut() {
+            last.1 = delta;
+        } else {
+            node_ranges.push((u_start, delta));
+        }
+    }
+
+    let out_ptr = SyncMutPtr(out.as_mut_ptr());
+    let task_count = node_ranges.len();
+    pool.execute(task_count, caller_scratch, |tid, ws| {
+        let (u0, u1) = node_ranges[tid];
+        if ws.y_tile.len() < max_active_len {
+            ws.y_tile.resize(max_active_len, 0.0);
+        }
+        // SAFETY: `node_ranges` partitions `0..delta` into strictly disjoint
+        // intervals `[u0, u1)` with `u1 <= delta` and `out.len() >= delta * q_dim`,
+        // so `[u0 * q_dim .. u1 * q_dim)` is exclusively owned by worker `tid`.
+        let dst_slice = unsafe {
+            std::slice::from_raw_parts_mut(out_ptr.ptr().add(u0 * q_dim), (u1 - u0) * q_dim)
+        };
+        causal_attention_gqa_node_slice(
+            &q[u0 * q_dim..u1 * q_dim],
+            k,
+            v,
+            anc_flat,
+            &anc_ranges[u0..u1],
+            n_head,
+            n_kv_head,
+            head_dim,
+            &mut ws.y_tile[..max_active_len],
+            dst_slice,
+        );
+    });
+}
+
+/// Parallelized in-place SwiGLU (`gate = silu(gate) * up`) partitioned on
+/// 512-element boundaries matching [`swiglu_inplace_fast`]'s internal chunking
+/// so outputs are bit-for-bit identical to single-threaded execution.
+pub(crate) fn swiglu_inplace_parallel(
+    gate: &mut [f32],
+    up: &[f32],
+    pool: &mut LmPool,
+    caller_scratch: &mut WorkerScratch,
+) {
+    let total = gate.len();
+    assert_eq!(total, up.len());
+    let threads = pool.total_threads();
+    let min_swiglu_elems = if cfg!(all(target_os = "macos", not(test))) {
+        131_072
+    } else {
+        16_384
+    };
+    if threads <= 1 || total < min_swiglu_elems {
+        swiglu_inplace_fast(gate, up);
+        return;
+    }
+
+    let blocks = total.div_ceil(512);
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
+    for tid in 0..threads {
+        let b0 = (tid * blocks) / threads;
+        let b1 = ((tid + 1) * blocks) / threads;
+        let s = (b0 * 512).min(total);
+        let e = (b1 * 512).min(total);
+        if s < e {
+            ranges.push((s, e));
+        }
+    }
+
+    let gate_ptr = SyncMutPtr(gate.as_mut_ptr());
+    let task_count = ranges.len();
+    pool.execute(task_count, caller_scratch, |tid, _ws| {
+        let (s, e) = ranges[tid];
+        // SAFETY: `ranges` partitions `0..total` into strictly disjoint
+        // 512-float (2 KiB, 32-cache-line) aligned intervals `[s, e)`.
+        let g_slice = unsafe { std::slice::from_raw_parts_mut(gate_ptr.ptr().add(s), e - s) };
+        swiglu_inplace_fast(g_slice, &up[s..e]);
+    });
+}
+
+#[inline(always)]
+fn rms_norm_rows_slice(x: &[f32], rows: usize, cols: usize, weight: &[f32], eps: f32, out: &mut [f32]) {
+    let inv_cols = 1.0f32 / (cols as f32);
+    for r in 0..rows {
+        let row = &x[r * cols..(r + 1) * cols];
+        let dst = &mut out[r * cols..(r + 1) * cols];
+        let sq_sum = dot_f32_4way(row, row);
+        let inv_rms = 1.0f32 / (sq_sum * inv_cols + eps).sqrt();
+        for c in 0..cols {
+            dst[c] = row[c] * inv_rms * weight[c];
+        }
+    }
+}
+
+/// Parallelized row-wise RMSNorm producing bit-for-bit identical rows to
+/// single-threaded RMSNorm.
+pub(crate) fn rms_norm_parallel(
+    x: &[f32],
+    rows: usize,
+    cols: usize,
+    weight: &[f32],
+    eps: f32,
+    out: &mut [f32],
+    pool: &mut LmPool,
+    caller_scratch: &mut WorkerScratch,
+) {
+    if rows == 0 || cols == 0 {
+        return;
+    }
+    assert!(x.len() >= rows * cols);
+    assert!(out.len() >= rows * cols);
+    assert!(weight.len() >= cols);
+
+    let threads = pool.total_threads();
+    if threads <= 1 || rows < 96 || rows.saturating_mul(cols) < 98_304 {
+        rms_norm_rows_slice(&x[..rows * cols], rows, cols, weight, eps, &mut out[..rows * cols]);
+        return;
+    }
+
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
+    for tid in 0..threads {
+        let r0 = (tid * rows) / threads;
+        let r1 = ((tid + 1) * rows) / threads;
+        if r0 < r1 {
+            ranges.push((r0, r1));
+        }
+    }
+
+    let out_ptr = SyncMutPtr(out.as_mut_ptr());
+    let task_count = ranges.len();
+    pool.execute(task_count, caller_scratch, |tid, _ws| {
+        let (r0, r1) = ranges[tid];
+        let n_rows = r1 - r0;
+        // SAFETY: `ranges` partitions `0..rows` into strictly disjoint row
+        // intervals `[r0, r1)` and `out.len() >= rows * cols`.
+        let dst = unsafe {
+            std::slice::from_raw_parts_mut(out_ptr.ptr().add(r0 * cols), n_rows * cols)
+        };
+        rms_norm_rows_slice(&x[r0 * cols..r1 * cols], n_rows, cols, weight, eps, dst);
+    });
+}
+
+fn apply_rope_split_half_slice(
+    tensor: &mut [f32],
+    node_pos: &[usize],
+    n_heads: usize,
+    head_dim: usize,
+    cos_table: &[f32],
+    sin_table: &[f32],
+) {
+    let half = head_dim / 2;
+    let row_dim = n_heads * head_dim;
+    for (u, &pos) in node_pos.iter().enumerate() {
+        let cos = &cos_table[pos * half..(pos + 1) * half];
+        let sin = &sin_table[pos * half..(pos + 1) * half];
+        let u_base = u * row_dim;
+        for h in 0..n_heads {
+            let h_base = u_base + h * head_dim;
+            let head = &mut tensor[h_base..h_base + head_dim];
+            for i in 0..half {
+                let x0 = head[i];
+                let x1 = head[i + half];
+                let c = cos[i];
+                let s = sin[i];
+                head[i] = x0 * c - x1 * s;
+                head[i + half] = x1 * c + x0 * s;
+            }
+        }
+    }
+}
+
+/// Parallelized split-half RoPE rotation across nodes `node_pos` (`0.0` ULP drift).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_rope_split_half_parallel(
+    tensor: &mut [f32],
+    node_pos: &[usize],
+    n_heads: usize,
+    head_dim: usize,
+    cos_table: &[f32],
+    sin_table: &[f32],
+    pool: &mut LmPool,
+    caller_scratch: &mut WorkerScratch,
+) {
+    let rows = node_pos.len();
+    let row_dim = n_heads * head_dim;
+    if rows == 0 || row_dim == 0 {
+        return;
+    }
+    assert!(tensor.len() >= rows * row_dim);
+
+    let threads = pool.total_threads();
+    if threads <= 1 || rows < 96 || rows.saturating_mul(row_dim) < 98_304 {
+        apply_rope_split_half_slice(
+            &mut tensor[..rows * row_dim],
+            node_pos,
+            n_heads,
+            head_dim,
+            cos_table,
+            sin_table,
+        );
+        return;
+    }
+
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
+    for tid in 0..threads {
+        let r0 = (tid * rows) / threads;
+        let r1 = ((tid + 1) * rows) / threads;
+        if r0 < r1 {
+            ranges.push((r0, r1));
+        }
+    }
+
+    let ptr = SyncMutPtr(tensor.as_mut_ptr());
+    let task_count = ranges.len();
+    pool.execute(task_count, caller_scratch, |tid, _ws| {
+        let (r0, r1) = ranges[tid];
+        // SAFETY: `ranges` partitions `0..rows` into strictly disjoint node
+        // intervals `[r0, r1)` and `tensor.len() >= rows * row_dim`.
+        let slice = unsafe {
+            std::slice::from_raw_parts_mut(ptr.ptr().add(r0 * row_dim), (r1 - r0) * row_dim)
+        };
+        apply_rope_split_half_slice(
+            slice,
+            &node_pos[r0..r1],
+            n_heads,
+            head_dim,
+            cos_table,
+            sin_table,
+        );
+    });
+}
+
+/// Parallelized residual addition `dst[i] += src[i]` (`0.0` ULP drift).
+pub(crate) fn add_inplace_parallel(
+    dst: &mut [f32],
+    src: &[f32],
+    pool: &mut LmPool,
+    caller_scratch: &mut WorkerScratch,
+) {
+    let total = dst.len();
+    assert_eq!(total, src.len());
+    let threads = pool.total_threads();
+    if threads <= 1 || total < 98_304 {
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            *d += s;
+        }
+        return;
+    }
+
+    let blocks = total.div_ceil(64);
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
+    for tid in 0..threads {
+        let b0 = (tid * blocks) / threads;
+        let b1 = ((tid + 1) * blocks) / threads;
+        let s = (b0 * 64).min(total);
+        let e = (b1 * 64).min(total);
+        if s < e {
+            ranges.push((s, e));
+        }
+    }
+
+    let dst_ptr = SyncMutPtr(dst.as_mut_ptr());
+    let task_count = ranges.len();
+    pool.execute(task_count, caller_scratch, |tid, _ws| {
+        let (s, e) = ranges[tid];
+        // SAFETY: `ranges` partitions `0..total` into strictly disjoint 64-float
+        // (256-byte, 4-cache-line) aligned intervals `[s, e)`.
+        let d_slice = unsafe { std::slice::from_raw_parts_mut(dst_ptr.ptr().add(s), e - s) };
+        for (d, &v) in d_slice.iter_mut().zip(src[s..e].iter()) {
+            *d += v;
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1832,6 +2971,29 @@ mod tests {
         sgemm_nt(m, rows, cols, &x, &unpacked, &mut out_ref);
         for (a, b) in out_q6.iter().zip(out_ref.iter()) {
             assert!((a - b).abs() < 1e-5, "a={a} b={b}");
+        }
+
+        // Also verify m=1, 2, 4, 5, 7 across non-multiple-of-4 rows (`7`) for sgemm_nt_q6 directly!
+        let rows7 = 7usize;
+        let mat7: Vec<f32> = (0..rows7 * cols)
+            .map(|i| (((i * 23 + 7) % 63) as f32 - 31.0) * 0.05)
+            .collect();
+        let mut raw7 = Vec::new();
+        push_q6_matrix(&mut raw7, &mat7, rows7, cols, 1);
+        let mut unp7 = vec![0.0f32; rows7 * cols];
+        unpack_q6_0_to_f32(&raw7, &mut unp7, rows7, cols);
+        for &m_t in &[1usize, 2, 3, 4, 5, 9] {
+            let xt: Vec<f32> = (0..m_t * cols)
+                .map(|i| ((i * 19 + 3) % 17) as f32 * 0.11 - 0.8)
+                .collect();
+            let mut wt = vec![0.0f32; rows7 * cols];
+            let mut got = vec![0.0f32; m_t * rows7];
+            let mut want = vec![0.0f32; m_t * rows7];
+            sgemm_nt_q6(m_t, rows7, cols, &xt, &raw7, &mut wt, &mut got);
+            sgemm_nt_fallback(m_t, rows7, cols, &xt, &unp7, &mut want);
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert!((g - w).abs() < 1e-4, "m={m_t}: got={g} want={w}");
+            }
         }
     }
 
@@ -2108,6 +3270,254 @@ mod tests {
             assert!((mul_ip[i] - x[i] * sc[i]).abs() < 1e-5);
             assert!((vma_out[i] - x[i].mul_add(sc[i], bi[i])).abs() < 1e-5);
             assert!((vma_ip[i] - x[i].mul_add(sc[i], bi[i])).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn q4_and_q5_unpack_gemm_and_parallel_group_match_pure_rust_reference() {
+        use crate::format::{push_q4_matrix, push_q5_matrix, Q4MatrixRef, Q5MatrixRef};
+
+        for &(m, n, k) in &[
+            (1usize, 5usize, 32usize),
+            (2, 9, 64),
+            (3, 13, 96),
+            (4, 17, 64),
+            (7, 19, 96),
+        ] {
+            let a: Vec<f32> = (0..m * k)
+                .map(|i| (((i * 19 + 7) % 31) as f32 - 15.0) * 0.11)
+                .collect();
+            let w_src: Vec<f32> = (0..n * k)
+                .map(|i| (((i * 23 + 11) % 41) as f32 - 20.0) * 0.04)
+                .collect();
+
+            // Q4_0
+            let mut q4_buf = Vec::new();
+            push_q4_matrix(&mut q4_buf, &w_src, n, k, 1);
+            let mut q4_fast_f32 = vec![0.0f32; n * k];
+            let mut q4_ref_f32 = vec![0.0f32; n * k];
+            unpack_q4_0_to_f32(&q4_buf, &mut q4_fast_f32, n, k);
+            unpack_q4_0_to_f32_fallback(&q4_buf, &mut q4_ref_f32, n, k);
+            for i in 0..n * k {
+                assert!(
+                    (q4_fast_f32[i] - q4_ref_f32[i]).abs() < 1e-6,
+                    "q4 unpack mismatch at {i}: fast={} ref={}",
+                    q4_fast_f32[i],
+                    q4_ref_f32[i]
+                );
+            }
+            let mut w_tile = vec![0.0f32; n * k];
+            let mut c_q4 = vec![0.0f32; m * n];
+            let mut c_q4_ref = vec![0.0f32; m * n];
+            sgemm_nt_q4(m, n, k, &a, &q4_buf, &mut w_tile, &mut c_q4);
+            sgemm_nt_fallback(m, n, k, &a, &q4_ref_f32, &mut c_q4_ref);
+            for i in 0..m * n {
+                assert!(
+                    (c_q4[i] - c_q4_ref[i]).abs() < 1e-3,
+                    "q4 gemm shape=({m},{n},{k}) idx {i}: got={} want={}",
+                    c_q4[i],
+                    c_q4_ref[i]
+                );
+            }
+
+            // Q5_0
+            let mut q5_buf = Vec::new();
+            push_q5_matrix(&mut q5_buf, &w_src, n, k, 1);
+            let mut q5_fast_f32 = vec![0.0f32; n * k];
+            let mut q5_ref_f32 = vec![0.0f32; n * k];
+            unpack_q5_0_to_f32(&q5_buf, &mut q5_fast_f32, n, k);
+            unpack_q5_0_to_f32_fallback(&q5_buf, &mut q5_ref_f32, n, k);
+            for i in 0..n * k {
+                assert!(
+                    (q5_fast_f32[i] - q5_ref_f32[i]).abs() < 1e-6,
+                    "q5 unpack mismatch at {i}: fast={} ref={}",
+                    q5_fast_f32[i],
+                    q5_ref_f32[i]
+                );
+            }
+            let mut c_q5 = vec![0.0f32; m * n];
+            let mut c_q5_ref = vec![0.0f32; m * n];
+            sgemm_nt_q5(m, n, k, &a, &q5_buf, &mut w_tile, &mut c_q5);
+            sgemm_nt_fallback(m, n, k, &a, &q5_ref_f32, &mut c_q5_ref);
+            for i in 0..m * n {
+                assert!(
+                    (c_q5[i] - c_q5_ref[i]).abs() < 1e-3,
+                    "q5 gemm shape=({m},{n},{k}) idx {i}: got={} want={}",
+                    c_q5[i],
+                    c_q5_ref[i]
+                );
+            }
+        }
+
+        // Parallel 4-thread `linear_quant_group` for Q4_0 and Q5_0 across both
+        // fused NEON (`m = 3`) and AMX/BLAS (`m = 19`) batch sizes.
+        let k = 96usize;
+        let ns = [144usize, 177usize];
+        let mut buf = Vec::new();
+        let w0_src: Vec<f32> = (0..ns[0] * k)
+            .map(|i| (((i * 13 + 3) % 37) as f32 - 18.0) * 0.03)
+            .collect();
+        let w1_src: Vec<f32> = (0..ns[1] * k)
+            .map(|i| (((i * 29 + 9) % 43) as f32 - 21.0) * 0.03)
+            .collect();
+        let off0 = buf.len();
+        push_q4_matrix(&mut buf, &w0_src, ns[0], k, 8);
+        let off1 = buf.len();
+        push_q5_matrix(&mut buf, &w1_src, ns[1], k, 8);
+        let w0 = QuantMatrixRef::Q4(Q4MatrixRef {
+            data_offset: off0,
+            rows: ns[0],
+            cols: k,
+            row_bytes: (k / 32) * Q4_BLOCK_BYTES,
+        });
+        let w1 = QuantMatrixRef::Q5(Q5MatrixRef {
+            data_offset: off1,
+            rows: ns[1],
+            cols: k,
+            row_bytes: (k / 32) * Q5_BLOCK_BYTES,
+        });
+
+        for m in [3usize, 21usize] {
+            let x: Vec<f32> = (0..m * k)
+                .map(|i| (((i * 17 + 5) % 29) as f32 - 14.0) * 0.08)
+                .collect();
+            let mut out0_par = vec![0.0f32; m * ns[0]];
+            let mut out1_par = vec![0.0f32; m * ns[1]];
+            let mut out0_ref = vec![0.0f32; m * ns[0]];
+            let mut out1_ref = vec![0.0f32; m * ns[1]];
+
+            let mut pool = LmPool::new(4);
+            let mut ws = WorkerScratch::default();
+            let mut targets = [
+                LinearTarget {
+                    weight: &w0,
+                    bias: None,
+                    out: &mut out0_par,
+                },
+                LinearTarget {
+                    weight: &w1,
+                    bias: None,
+                    out: &mut out1_par,
+                },
+            ];
+            assert!(linear_quant_group(
+                &buf,
+                &x,
+                m,
+                &mut targets,
+                &mut pool,
+                &mut ws,
+                None
+            ));
+            let mut wt = Vec::new();
+            let mut yt = Vec::new();
+            assert!(linear_quant(
+                &buf, &x, m, &w0, None, &mut out0_ref, &mut wt, &mut yt, None
+            ));
+            assert!(linear_quant(
+                &buf, &x, m, &w1, None, &mut out1_ref, &mut wt, &mut yt, None
+            ));
+            for i in 0..out0_par.len() {
+                assert!(
+                    (out0_par[i] - out0_ref[i]).abs() < 1e-3,
+                    "m={m} q4 par vs seq idx {i}"
+                );
+            }
+            for i in 0..out1_par.len() {
+                assert!(
+                    (out1_par[i] - out1_ref[i]).abs() < 1e-3,
+                    "m={m} q5 par vs seq idx {i}"
+                );
+            }
+        }
+
+        // Parallel 4-thread `linear_quant_group` for Q6_0 across fused NEON (`m = 1, 2, 3`)
+        // and AMX/BLAS (`m = 21`) batch sizes.
+        use crate::format::{push_q6_matrix, Q6MatrixRef};
+        let mut q6_buf = Vec::new();
+        let off_q6_0 = q6_buf.len();
+        push_q6_matrix(&mut q6_buf, &w0_src, ns[0], k, 8);
+        let off_q6_1 = q6_buf.len();
+        push_q6_matrix(&mut q6_buf, &w1_src, ns[1], k, 8);
+        let wq6_0 = QuantMatrixRef::Q6(Q6MatrixRef {
+            data_offset: off_q6_0,
+            rows: ns[0],
+            cols: k,
+            row_bytes: (k / 32) * Q6_BLOCK_BYTES,
+        });
+        let wq6_1 = QuantMatrixRef::Q6(Q6MatrixRef {
+            data_offset: off_q6_1,
+            rows: ns[1],
+            cols: k,
+            row_bytes: (k / 32) * Q6_BLOCK_BYTES,
+        });
+        for m in [1usize, 2, 3, 21] {
+            let x: Vec<f32> = (0..m * k)
+                .map(|i| (((i * 17 + 5) % 29) as f32 - 14.0) * 0.08)
+                .collect();
+            let mut out0_par = vec![0.0f32; m * ns[0]];
+            let mut out1_par = vec![0.0f32; m * ns[1]];
+            let mut out0_ref = vec![0.0f32; m * ns[0]];
+            let mut out1_ref = vec![0.0f32; m * ns[1]];
+            let mut pool = LmPool::new(4);
+            let mut ws = WorkerScratch::default();
+            let mut targets = [
+                LinearTarget {
+                    weight: &wq6_0,
+                    bias: None,
+                    out: &mut out0_par,
+                },
+                LinearTarget {
+                    weight: &wq6_1,
+                    bias: None,
+                    out: &mut out1_par,
+                },
+            ];
+            assert!(linear_quant_group(
+                &q6_buf,
+                &x,
+                m,
+                &mut targets,
+                &mut pool,
+                &mut ws,
+                None
+            ));
+            let mut wt = Vec::new();
+            let mut yt = Vec::new();
+            assert!(linear_quant(
+                &q6_buf,
+                &x,
+                m,
+                &wq6_0,
+                None,
+                &mut out0_ref,
+                &mut wt,
+                &mut yt,
+                None
+            ));
+            assert!(linear_quant(
+                &q6_buf,
+                &x,
+                m,
+                &wq6_1,
+                None,
+                &mut out1_ref,
+                &mut wt,
+                &mut yt,
+                None
+            ));
+            for i in 0..out0_par.len() {
+                assert!(
+                    (out0_par[i] - out0_ref[i]).abs() < 1e-4,
+                    "m={m} q6 par vs seq target0 idx {i}"
+                );
+            }
+            for i in 0..out1_par.len() {
+                assert!(
+                    (out1_par[i] - out1_ref[i]).abs() < 1e-4,
+                    "m={m} q6 par vs seq target1 idx {i}"
+                );
+            }
         }
     }
 }

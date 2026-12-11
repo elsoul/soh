@@ -84,7 +84,9 @@ if [ -f "$DATA_DIR/system.sohdict" ]; then
   echo "dictionary staged with mozc + sudachi notices: OK"
 fi
 if [ -f "$DATA_DIR/system.sohlm" ]; then
-  if [ -f "$DATA_DIR/notices/llm-jp-3-Apache-2.0-LICENSE" ] && [ -f "$DATA_DIR/notices/soh-lm-v4-NOTICE.txt" ]; then
+  if [ -f "$DATA_DIR/notices/llm-jp-3-Apache-2.0-LICENSE" ] && [ -f "$DATA_DIR/notices/soh-lm-v5-NOTICE.txt" ]; then
+    echo "language model staged with Soh-LM v5 + llm-jp-3 Apache-2.0 notices: OK"
+  elif [ -f "$DATA_DIR/notices/llm-jp-3-Apache-2.0-LICENSE" ] && [ -f "$DATA_DIR/notices/soh-lm-v4-NOTICE.txt" ]; then
     echo "language model staged with Soh-LM v4 + llm-jp-3 Apache-2.0 notices: OK"
   elif [ -f "$DATA_DIR/notices/llm-jp-3-Apache-2.0-LICENSE" ] && [ -f "$DATA_DIR/notices/soh-lm-v2-NOTICE.txt" ]; then
     echo "language model staged with Soh-LM v2 + llm-jp-3 Apache-2.0 notices: OK"
@@ -95,7 +97,7 @@ if [ -f "$DATA_DIR/system.sohlm" ]; then
       echo "language model staged with rinna notice: OK"
     fi
   else
-    err "system.sohlm staged without recognized LM license notice (rinna-LICENSE or llm-jp-3-Apache-2.0-LICENSE + soh-lm-v{2,4}-NOTICE.txt)"
+    err "system.sohlm staged without recognized LM license notice (rinna-LICENSE or llm-jp-3-Apache-2.0-LICENSE + soh-lm-v{2,4,5}-NOTICE.txt)"
   fi
 fi
 

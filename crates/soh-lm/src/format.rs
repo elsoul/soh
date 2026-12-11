@@ -1,12 +1,12 @@
-//! Binary `.sohlm` v1 / v2 format parser, validator, and encoder.
+//! Binary `.sohlm` v1 / v2 / v3 format parser, validator, and encoder.
 //!
 //! Layout (all little-endian):
 //!
 //! ```text
-//! header v1 (64 bytes) / header v2 (80 bytes)
+//! header v1 (64 bytes) / header v2 & v3 (80 bytes)
 //!   0   8  magic "SOHLM\0\0\0"
-//!   8   4  version (1 or 2)
-//!  12   4  header_size (64 for v1, 80 for v2)
+//!   8   4  version (1, 2, or 3)
+//!  12   4  header_size (64 for v1, 80 for v2/v3)
 //!  16   8  file_size (exact total bytes)
 //!  24   8  checksum of bytes [32..file_size)
 //!  32   4  vocab_size
@@ -16,7 +16,10 @@
 //!  46   2  n_head
 //!  48   4  n_inner
 //!  52   2  quant_kind (1 = Q8_0 row-wise i8 + f32 scale,
-//!                      2 = Q6_0 block-32 symmetric 6-bit + f16 scale [v2])
+//!                      2 = Q6_0 block-32 symmetric 6-bit + f16 scale [v2/v3],
+//!                      3 = Q4_0 block-32 symmetric 4-bit + f16 scale [v3],
+//!                      4 = Q5_0 block-32 symmetric 5-bit + f16 scale [v3],
+//!                      5 = Q4_Q5_HEAD Q4_0 blocks with Q5_0 embeddings/lm_head [v3])
 //!  54   2  flags:
 //!            bit0 = do_lower_case
 //!            bit1 = add_dummy_prefix
@@ -50,8 +53,10 @@ use std::fmt;
 pub const MAGIC: [u8; 8] = *b"SOHLM\0\0\0";
 pub const FORMAT_VERSION: u32 = 1;
 pub const FORMAT_VERSION_V2: u32 = 2;
+pub const FORMAT_VERSION_V3: u32 = 3;
 pub const HEADER_SIZE: usize = 64;
 pub const HEADER_SIZE_V2: usize = 80;
+pub const HEADER_SIZE_V3: usize = 80;
 pub const SECTION_TABLE_OFFSET: usize = 64;
 pub const SECTION_TABLE_OFFSET_V2: usize = 80;
 pub const SECTION_COUNT: usize = 3;
@@ -64,9 +69,16 @@ pub const MAX_MODEL_BYTES: u64 = 512 * 1024 * 1024;
 
 pub const QUANT_Q8_0: u16 = 1;
 pub const QUANT_Q6_0: u16 = 2;
+pub const QUANT_Q4_0: u16 = 3;
+pub const QUANT_Q5_0: u16 = 4;
+pub const QUANT_Q4_Q5_HEAD: u16 = 5;
 
 pub const Q6_BLOCK_ELEMS: usize = 32;
 pub const Q6_BLOCK_BYTES: usize = 26;
+pub const Q4_BLOCK_ELEMS: usize = 32;
+pub const Q4_BLOCK_BYTES: usize = 18;
+pub const Q5_BLOCK_ELEMS: usize = 32;
+pub const Q5_BLOCK_BYTES: usize = 22;
 
 pub const ARCH_GPT2: u16 = 0;
 pub const ARCH_LLAMA: u16 = 1;
@@ -317,11 +329,63 @@ impl Q6MatrixRef {
     }
 }
 
-/// Zero-copy descriptor of a quantized weight matrix (either Q8_0 or Q6_0).
+/// Zero-copy descriptor of a block-32 symmetric Q4_0 matrix `[rows, cols]`
+/// (`cols % 32 == 0`, 18 bytes per 32-element block: 2-byte `f16` scale +
+/// 16 packed nibble bytes `(u[j] & 0x0F) | (u[j + 16] << 4)`, `w = (u - 8) * scale`).
+#[derive(Clone, Debug)]
+pub(crate) struct Q4MatrixRef {
+    pub data_offset: usize,
+    pub rows: usize,
+    pub cols: usize,
+    pub row_bytes: usize,
+}
+
+impl Q4MatrixRef {
+    #[inline]
+    pub(crate) fn row_bytes<'a>(
+        &self,
+        buf: &'a [u8],
+        row_start: usize,
+        row_end: usize,
+    ) -> &'a [u8] {
+        let start = self.data_offset + row_start * self.row_bytes;
+        let end = self.data_offset + row_end * self.row_bytes;
+        &buf[start..end]
+    }
+}
+
+/// Zero-copy descriptor of a block-32 symmetric Q5_0 matrix `[rows, cols]`
+/// (`cols % 32 == 0`, 22 bytes per 32-element block: 2-byte `f16` scale +
+/// 4-byte `u32` high-bit mask + 16 packed low-nibble bytes, `w = (u - 16) * scale`).
+#[derive(Clone, Debug)]
+pub(crate) struct Q5MatrixRef {
+    pub data_offset: usize,
+    pub rows: usize,
+    pub cols: usize,
+    pub row_bytes: usize,
+}
+
+impl Q5MatrixRef {
+    #[inline]
+    pub(crate) fn row_bytes<'a>(
+        &self,
+        buf: &'a [u8],
+        row_start: usize,
+        row_end: usize,
+    ) -> &'a [u8] {
+        let start = self.data_offset + row_start * self.row_bytes;
+        let end = self.data_offset + row_end * self.row_bytes;
+        &buf[start..end]
+    }
+}
+
+/// Zero-copy descriptor of a quantized weight matrix (`Q8_0`, `Q6_0`, `Q4_0`, or `Q5_0`).
 #[derive(Clone, Debug)]
 pub(crate) enum QuantMatrixRef {
     Q8(Q8MatrixRef),
     Q6(Q6MatrixRef),
+    Q4(Q4MatrixRef),
+    Q5(Q5MatrixRef),
 }
 
 impl QuantMatrixRef {
@@ -330,6 +394,8 @@ impl QuantMatrixRef {
         match self {
             QuantMatrixRef::Q8(m) => m.rows,
             QuantMatrixRef::Q6(m) => m.rows,
+            QuantMatrixRef::Q4(m) => m.rows,
+            QuantMatrixRef::Q5(m) => m.rows,
         }
     }
 
@@ -338,6 +404,8 @@ impl QuantMatrixRef {
         match self {
             QuantMatrixRef::Q8(m) => m.cols,
             QuantMatrixRef::Q6(m) => m.cols,
+            QuantMatrixRef::Q4(m) => m.cols,
+            QuantMatrixRef::Q5(m) => m.cols,
         }
     }
 }
@@ -547,7 +615,7 @@ pub(crate) fn inspect_header_prefix(bytes: &[u8]) -> Result<(u32, usize), LmErro
     let version = u32_at(bytes, at::VERSION).ok_or(LmError::BadHeader)?;
     let expected_header_size = match version {
         FORMAT_VERSION => HEADER_SIZE,
-        FORMAT_VERSION_V2 => HEADER_SIZE_V2,
+        FORMAT_VERSION_V2 | FORMAT_VERSION_V3 => HEADER_SIZE_V2,
         other => return Err(LmError::UnsupportedVersion(other)),
     };
     let header_size = u32_at(bytes, at::HEADER_SIZE).ok_or(LmError::BadHeader)?;
@@ -609,13 +677,22 @@ pub fn parse_header(bytes: &[u8]) -> Result<Header, LmError> {
         }
         (n_head, ARCH_GPT2, 10_000.0f32, 1e-5f32, 1.0f32)
     } else {
-        if (quant_kind != QUANT_Q8_0 && quant_kind != QUANT_Q6_0) || (flags & !KNOWN_FLAGS) != 0 {
+        let valid_qk = if version == FORMAT_VERSION_V2 {
+            matches!(quant_kind, QUANT_Q8_0 | QUANT_Q6_0)
+        } else {
+            matches!(
+                quant_kind,
+                QUANT_Q8_0 | QUANT_Q6_0 | QUANT_Q4_0 | QUANT_Q5_0 | QUANT_Q4_Q5_HEAD
+            )
+        };
+        if !valid_qk || (flags & !KNOWN_FLAGS) != 0 {
             return Err(LmError::BadHeader);
         }
-        if quant_kind == QUANT_Q6_0
-            && (!n_embd.is_multiple_of(Q6_BLOCK_ELEMS as u32)
-                || !n_inner.is_multiple_of(Q6_BLOCK_ELEMS as u32))
-        {
+        let needs_block32 = matches!(
+            quant_kind,
+            QUANT_Q6_0 | QUANT_Q4_0 | QUANT_Q5_0 | QUANT_Q4_Q5_HEAD
+        );
+        if needs_block32 && (!n_embd.is_multiple_of(32) || !n_inner.is_multiple_of(32)) {
             return Err(LmError::BadHeader);
         }
         let n_kv_head = u16_at(bytes, at::N_KV_HEAD).ok_or(LmError::BadHeader)?;
@@ -916,8 +993,10 @@ impl<'a> WeightCursor<'a> {
             return Err(LmError::BadWeights);
         }
         for blk in blocks {
-            let scale = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-            if !scale.is_finite() || scale < 0.0 {
+            // IEEE-754 binary16 `0x0000..=0x7BFF` covers every finite, non-negative scale
+            // (rejecting `-0.0` [`0x8000`], negative values, `+-Inf`, and `NaN`, matching
+            // branchless NEON `(bits + 0x1C000) << 13` decoding).
+            if u16::from_le_bytes([blk[0], blk[1]]) > 0x7BFF {
                 return Err(LmError::BadWeights);
             }
         }
@@ -926,6 +1005,100 @@ impl<'a> WeightCursor<'a> {
         }
         self.pos = padded_end;
         Ok(Q6MatrixRef {
+            data_offset,
+            rows,
+            cols,
+            row_bytes,
+        })
+    }
+
+    fn read_q4_matrix(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        pad_align: usize,
+    ) -> Result<Q4MatrixRef, LmError> {
+        if cols == 0 || !cols.is_multiple_of(Q4_BLOCK_ELEMS) {
+            return Err(LmError::BadWeights);
+        }
+        let blocks_per_row = cols / Q4_BLOCK_ELEMS;
+        let row_bytes = blocks_per_row
+            .checked_mul(Q4_BLOCK_BYTES)
+            .ok_or(LmError::BadWeights)?;
+        let total_bytes = rows.checked_mul(row_bytes).ok_or(LmError::BadWeights)?;
+        let data_offset = self.pos;
+        let data_end = data_offset
+            .checked_add(total_bytes)
+            .ok_or(LmError::BadWeights)?;
+        let padded_end = align_up(data_end, pad_align).ok_or(LmError::BadWeights)?;
+        if padded_end > self.end {
+            return Err(LmError::BadWeights);
+        }
+        let raw = &self.buf[data_offset..data_end];
+        let (blocks, rem) = raw.as_chunks::<Q4_BLOCK_BYTES>();
+        if !rem.is_empty() {
+            return Err(LmError::BadWeights);
+        }
+        for blk in blocks {
+            // IEEE-754 binary16 `0x0000..=0x7BFF` covers every finite, non-negative scale
+            // (rejecting `-0.0` [`0x8000`], negative values, `+-Inf`, and `NaN`, matching
+            // branchless NEON `(bits + 0x1C000) << 13` decoding).
+            if u16::from_le_bytes([blk[0], blk[1]]) > 0x7BFF {
+                return Err(LmError::BadWeights);
+            }
+        }
+        if self.buf[data_end..padded_end].iter().any(|&b| b != 0) {
+            return Err(LmError::BadWeights);
+        }
+        self.pos = padded_end;
+        Ok(Q4MatrixRef {
+            data_offset,
+            rows,
+            cols,
+            row_bytes,
+        })
+    }
+
+    fn read_q5_matrix(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        pad_align: usize,
+    ) -> Result<Q5MatrixRef, LmError> {
+        if cols == 0 || !cols.is_multiple_of(Q5_BLOCK_ELEMS) {
+            return Err(LmError::BadWeights);
+        }
+        let blocks_per_row = cols / Q5_BLOCK_ELEMS;
+        let row_bytes = blocks_per_row
+            .checked_mul(Q5_BLOCK_BYTES)
+            .ok_or(LmError::BadWeights)?;
+        let total_bytes = rows.checked_mul(row_bytes).ok_or(LmError::BadWeights)?;
+        let data_offset = self.pos;
+        let data_end = data_offset
+            .checked_add(total_bytes)
+            .ok_or(LmError::BadWeights)?;
+        let padded_end = align_up(data_end, pad_align).ok_or(LmError::BadWeights)?;
+        if padded_end > self.end {
+            return Err(LmError::BadWeights);
+        }
+        let raw = &self.buf[data_offset..data_end];
+        let (blocks, rem) = raw.as_chunks::<Q5_BLOCK_BYTES>();
+        if !rem.is_empty() {
+            return Err(LmError::BadWeights);
+        }
+        for blk in blocks {
+            // IEEE-754 binary16 `0x0000..=0x7BFF` covers every finite, non-negative scale
+            // (rejecting `-0.0` [`0x8000`], negative values, `+-Inf`, and `NaN`, matching
+            // branchless NEON `(bits + 0x1C000) << 13` decoding).
+            if u16::from_le_bytes([blk[0], blk[1]]) > 0x7BFF {
+                return Err(LmError::BadWeights);
+            }
+        }
+        if self.buf[data_end..padded_end].iter().any(|&b| b != 0) {
+            return Err(LmError::BadWeights);
+        }
+        self.pos = padded_end;
+        Ok(Q5MatrixRef {
             data_offset,
             rows,
             cols,
@@ -947,6 +1120,12 @@ impl<'a> WeightCursor<'a> {
             QUANT_Q6_0 => self
                 .read_q6_matrix(rows, cols, pad_align)
                 .map(QuantMatrixRef::Q6),
+            QUANT_Q4_0 => self
+                .read_q4_matrix(rows, cols, pad_align)
+                .map(QuantMatrixRef::Q4),
+            QUANT_Q5_0 => self
+                .read_q5_matrix(rows, cols, pad_align)
+                .map(QuantMatrixRef::Q5),
             _ => Err(LmError::BadWeights),
         }
     }
@@ -1009,6 +1188,11 @@ fn parse_weights_section(
     let c = header.n_embd as usize;
     let i_dim = header.n_inner as usize;
     let qk = header.quant_kind;
+    let (head_qk, layer_qk) = if qk == QUANT_Q4_Q5_HEAD {
+        (QUANT_Q5_0, QUANT_Q4_0)
+    } else {
+        (qk, qk)
+    };
     let mut cur = WeightCursor::new(buf, start, end);
 
     if header.arch_kind == ARCH_LLAMA {
@@ -1016,18 +1200,18 @@ fn parse_weights_section(
         let kv_dim = usize::from(header.n_kv_head) * head_dim;
         let align = 8usize;
 
-        let embed_tokens = cur.read_quant_matrix(v, c, qk, align)?;
+        let embed_tokens = cur.read_quant_matrix(v, c, head_qk, align)?;
         let mut layers = Vec::with_capacity(header.n_layer as usize);
         for _ in 0..header.n_layer {
             let input_layernorm_weight = cur.read_f32_vec(c, align)?;
-            let q_proj = cur.read_quant_matrix(c, c, qk, align)?;
-            let k_proj = cur.read_quant_matrix(kv_dim, c, qk, align)?;
-            let v_proj = cur.read_quant_matrix(kv_dim, c, qk, align)?;
-            let o_proj = cur.read_quant_matrix(c, c, qk, align)?;
+            let q_proj = cur.read_quant_matrix(c, c, layer_qk, align)?;
+            let k_proj = cur.read_quant_matrix(kv_dim, c, layer_qk, align)?;
+            let v_proj = cur.read_quant_matrix(kv_dim, c, layer_qk, align)?;
+            let o_proj = cur.read_quant_matrix(c, c, layer_qk, align)?;
             let post_attention_layernorm_weight = cur.read_f32_vec(c, align)?;
-            let gate_proj = cur.read_quant_matrix(i_dim, c, qk, align)?;
-            let up_proj = cur.read_quant_matrix(i_dim, c, qk, align)?;
-            let down_proj = cur.read_quant_matrix(c, i_dim, qk, align)?;
+            let gate_proj = cur.read_quant_matrix(i_dim, c, layer_qk, align)?;
+            let up_proj = cur.read_quant_matrix(i_dim, c, layer_qk, align)?;
+            let down_proj = cur.read_quant_matrix(c, i_dim, layer_qk, align)?;
             layers.push(LlamaLayerWeights {
                 input_layernorm_weight,
                 q_proj,
@@ -1042,7 +1226,7 @@ fn parse_weights_section(
         }
         let norm_weight = cur.read_f32_vec(c, align)?;
         let lm_head = if header.untied_lm_head() {
-            Some(cur.read_quant_matrix(v, c, qk, align)?)
+            Some(cur.read_quant_matrix(v, c, head_qk, align)?)
         } else {
             None
         };
@@ -1072,7 +1256,7 @@ fn parse_weights_section(
         1usize
     };
 
-    let wte = cur.read_quant_matrix(v, c, qk, mat_align)?;
+    let wte = cur.read_quant_matrix(v, c, head_qk, mat_align)?;
     let wpe_f16 = header.wpe_f16();
     let wpe_offset = cur.read_wpe(p, c, wpe_f16, mat_align)?;
 
@@ -1080,15 +1264,15 @@ fn parse_weights_section(
     for _ in 0..header.n_layer {
         let ln_1_weight = cur.read_f32_vec(c, vec_align)?;
         let ln_1_bias = cur.read_f32_vec(c, vec_align)?;
-        let c_attn_weight = cur.read_quant_matrix(c3, c, qk, mat_align)?;
+        let c_attn_weight = cur.read_quant_matrix(c3, c, layer_qk, mat_align)?;
         let c_attn_bias = cur.read_f32_vec(c3, vec_align)?;
-        let c_proj_weight = cur.read_quant_matrix(c, c, qk, mat_align)?;
+        let c_proj_weight = cur.read_quant_matrix(c, c, layer_qk, mat_align)?;
         let c_proj_bias = cur.read_f32_vec(c, vec_align)?;
         let ln_2_weight = cur.read_f32_vec(c, vec_align)?;
         let ln_2_bias = cur.read_f32_vec(c, vec_align)?;
-        let c_fc_weight = cur.read_quant_matrix(i_dim, c, qk, mat_align)?;
+        let c_fc_weight = cur.read_quant_matrix(i_dim, c, layer_qk, mat_align)?;
         let c_fc_bias = cur.read_f32_vec(i_dim, vec_align)?;
-        let mlp_proj_weight = cur.read_quant_matrix(c, i_dim, qk, mat_align)?;
+        let mlp_proj_weight = cur.read_quant_matrix(c, i_dim, layer_qk, mat_align)?;
         let mlp_proj_bias = cur.read_f32_vec(c, vec_align)?;
         layers.push(LayerWeights {
             ln_1_weight,
@@ -1252,6 +1436,112 @@ pub(crate) fn push_q6_matrix(
     push_pad(out, pad_align);
 }
 
+/// Encodes a row-major `f32` matrix `[rows, cols]` (`cols % 32 == 0`) into
+/// block-32 symmetric Q4_0 format (`[-8, 7]`, 18 bytes per 32-element block)
+/// with trailing `pad_align`-byte zero padding.
+pub(crate) fn push_q4_matrix(
+    out: &mut Vec<u8>,
+    mat: &[f32],
+    rows: usize,
+    cols: usize,
+    pad_align: usize,
+) {
+    assert_eq!(mat.len(), rows * cols);
+    assert!(cols > 0 && cols.is_multiple_of(Q4_BLOCK_ELEMS));
+    let n_blocks = cols / Q4_BLOCK_ELEMS;
+    for r in 0..rows {
+        let row = &mat[r * cols..(r + 1) * cols];
+        for b in 0..n_blocks {
+            let blk = &row[b * Q4_BLOCK_ELEMS..(b + 1) * Q4_BLOCK_ELEMS];
+            let mut max_pos = 0.0f32;
+            let mut max_neg = 0.0f32;
+            for &x in blk {
+                if x > max_pos {
+                    max_pos = x;
+                } else if -x > max_neg {
+                    max_neg = -x;
+                }
+            }
+            let scale_raw = (max_pos / 7.0).max(max_neg / 8.0);
+            let scale_f16 = f32_to_f16(scale_raw);
+            let scale = f16_to_f32(scale_f16);
+            out.extend_from_slice(&scale_f16.to_le_bytes());
+
+            let mut uvals = [8u8; Q4_BLOCK_ELEMS];
+            if scale > 0.0 {
+                let inv = 1.0 / scale;
+                for (dst, &x) in uvals.iter_mut().zip(blk.iter()) {
+                    let q = (x * inv).round().clamp(-8.0, 7.0) as i32;
+                    *dst = (q + 8) as u8;
+                }
+            }
+            for j in 0..16 {
+                out.push((uvals[j] & 0x0F) | ((uvals[j + 16] & 0x0F) << 4));
+            }
+        }
+    }
+    push_pad(out, pad_align);
+}
+
+/// Encodes a row-major `f32` matrix `[rows, cols]` (`cols % 32 == 0`) into
+/// block-32 symmetric Q5_0 format (`[-16, 15]`, 22 bytes per 32-element block)
+/// with trailing `pad_align`-byte zero padding.
+pub(crate) fn push_q5_matrix(
+    out: &mut Vec<u8>,
+    mat: &[f32],
+    rows: usize,
+    cols: usize,
+    pad_align: usize,
+) {
+    assert_eq!(mat.len(), rows * cols);
+    assert!(cols > 0 && cols.is_multiple_of(Q5_BLOCK_ELEMS));
+    let n_blocks = cols / Q5_BLOCK_ELEMS;
+    for r in 0..rows {
+        let row = &mat[r * cols..(r + 1) * cols];
+        for b in 0..n_blocks {
+            let blk = &row[b * Q5_BLOCK_ELEMS..(b + 1) * Q5_BLOCK_ELEMS];
+            let mut max_pos = 0.0f32;
+            let mut max_neg = 0.0f32;
+            for &x in blk {
+                if x > max_pos {
+                    max_pos = x;
+                } else if -x > max_neg {
+                    max_neg = -x;
+                }
+            }
+            let scale_raw = (max_pos / 15.0).max(max_neg / 16.0);
+            let scale_f16 = f32_to_f16(scale_raw);
+            let scale = f16_to_f32(scale_f16);
+            out.extend_from_slice(&scale_f16.to_le_bytes());
+
+            let mut uvals = [16u8; Q5_BLOCK_ELEMS];
+            if scale > 0.0 {
+                let inv = 1.0 / scale;
+                for (dst, &x) in uvals.iter_mut().zip(blk.iter()) {
+                    let q = (x * inv).round().clamp(-16.0, 15.0) as i32;
+                    *dst = (q + 16) as u8;
+                }
+            }
+            let mut qh = 0u32;
+            let mut qs = [0u8; 16];
+            for j in 0..16 {
+                let u0 = uvals[j];
+                let u1 = uvals[j + 16];
+                if (u0 & 0x10) != 0 {
+                    qh |= 1u32 << j;
+                }
+                if (u1 & 0x10) != 0 {
+                    qh |= 1u32 << (j + 16);
+                }
+                qs[j] = (u0 & 0x0F) | ((u1 & 0x0F) << 4);
+            }
+            out.extend_from_slice(&qh.to_le_bytes());
+            out.extend_from_slice(&qs);
+        }
+    }
+    push_pad(out, pad_align);
+}
+
 fn push_quant_matrix(
     out: &mut Vec<u8>,
     mat: &[f32],
@@ -1270,6 +1560,20 @@ fn push_quant_matrix(
                 return Err(LmError::BadWeights);
             }
             push_q6_matrix(out, mat, rows, cols, pad_align);
+            Ok(())
+        }
+        QUANT_Q4_0 => {
+            if cols == 0 || !cols.is_multiple_of(Q4_BLOCK_ELEMS) {
+                return Err(LmError::BadWeights);
+            }
+            push_q4_matrix(out, mat, rows, cols, pad_align);
+            Ok(())
+        }
+        QUANT_Q5_0 => {
+            if cols == 0 || !cols.is_multiple_of(Q5_BLOCK_ELEMS) {
+                return Err(LmError::BadWeights);
+            }
+            push_q5_matrix(out, mat, rows, cols, pad_align);
             Ok(())
         }
         _ => Err(LmError::BadHeader),
@@ -1449,8 +1753,10 @@ pub struct LlamaModelSpec<'a> {
     pub lm_head: Option<Vec<f32>>,
 }
 
-/// Encodes a [`LlamaModelSpec`] into a valid `.sohlm` v2 byte vector.
-pub fn encode_sohlm_v2(spec: &LlamaModelSpec<'_>) -> Result<Vec<u8>, LmError> {
+fn encode_sohlm_llama_with_version(
+    spec: &LlamaModelSpec<'_>,
+    version: u32,
+) -> Result<Vec<u8>, LmError> {
     let v = spec.vocab_size as usize;
     let c = spec.n_embd as usize;
     let i_dim = spec.n_inner as usize;
@@ -1461,34 +1767,42 @@ pub fn encode_sohlm_v2(spec: &LlamaModelSpec<'_>) -> Result<Vec<u8>, LmError> {
     {
         return Err(LmError::BadHeader);
     }
+    if version == FORMAT_VERSION_V2 && !matches!(spec.quant_kind, QUANT_Q8_0 | QUANT_Q6_0) {
+        return Err(LmError::BadHeader);
+    }
     let head_dim = c / usize::from(spec.n_head);
     let kv_dim = usize::from(spec.n_kv_head) * head_dim;
     let untied = (spec.flags & FLAG_UNTIED_LM_HEAD) != 0;
     if untied != spec.lm_head.is_some() {
         return Err(LmError::BadHeader);
     }
+    let (head_qk, layer_qk) = if spec.quant_kind == QUANT_Q4_Q5_HEAD {
+        (QUANT_Q5_0, QUANT_Q4_0)
+    } else {
+        (spec.quant_kind, spec.quant_kind)
+    };
 
     let tok_sec = build_tokenizer_section_bytes(spec.vocab_size, &spec.pieces, &spec.charsmap)?;
 
     let mut w_sec = Vec::new();
-    push_quant_matrix(&mut w_sec, &spec.embed_tokens, v, c, spec.quant_kind, 8)?;
+    push_quant_matrix(&mut w_sec, &spec.embed_tokens, v, c, head_qk, 8)?;
     for layer in &spec.layers {
         push_f32_slice(&mut w_sec, &layer.input_layernorm_weight);
         push_pad(&mut w_sec, 8);
-        push_quant_matrix(&mut w_sec, &layer.q_proj, c, c, spec.quant_kind, 8)?;
-        push_quant_matrix(&mut w_sec, &layer.k_proj, kv_dim, c, spec.quant_kind, 8)?;
-        push_quant_matrix(&mut w_sec, &layer.v_proj, kv_dim, c, spec.quant_kind, 8)?;
-        push_quant_matrix(&mut w_sec, &layer.o_proj, c, c, spec.quant_kind, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.q_proj, c, c, layer_qk, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.k_proj, kv_dim, c, layer_qk, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.v_proj, kv_dim, c, layer_qk, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.o_proj, c, c, layer_qk, 8)?;
         push_f32_slice(&mut w_sec, &layer.post_attention_layernorm_weight);
         push_pad(&mut w_sec, 8);
-        push_quant_matrix(&mut w_sec, &layer.gate_proj, i_dim, c, spec.quant_kind, 8)?;
-        push_quant_matrix(&mut w_sec, &layer.up_proj, i_dim, c, spec.quant_kind, 8)?;
-        push_quant_matrix(&mut w_sec, &layer.down_proj, c, i_dim, spec.quant_kind, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.gate_proj, i_dim, c, layer_qk, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.up_proj, i_dim, c, layer_qk, 8)?;
+        push_quant_matrix(&mut w_sec, &layer.down_proj, c, i_dim, layer_qk, 8)?;
     }
     push_f32_slice(&mut w_sec, &spec.norm_weight);
     push_pad(&mut w_sec, 8);
     if let Some(lm_head) = &spec.lm_head {
-        push_quant_matrix(&mut w_sec, lm_head, v, c, spec.quant_kind, 8)?;
+        push_quant_matrix(&mut w_sec, lm_head, v, c, head_qk, 8)?;
     }
 
     let mut out = vec![0u8; FIRST_SECTION_MIN_OFFSET_V2];
@@ -1511,7 +1825,7 @@ pub fn encode_sohlm_v2(spec: &LlamaModelSpec<'_>) -> Result<Vec<u8>, LmError> {
     let file_size = out.len() as u64;
 
     out[at::MAGIC..at::MAGIC + 8].copy_from_slice(&MAGIC);
-    out[at::VERSION..at::VERSION + 4].copy_from_slice(&FORMAT_VERSION_V2.to_le_bytes());
+    out[at::VERSION..at::VERSION + 4].copy_from_slice(&version.to_le_bytes());
     out[at::HEADER_SIZE..at::HEADER_SIZE + 4]
         .copy_from_slice(&(HEADER_SIZE_V2 as u32).to_le_bytes());
     out[at::FILE_SIZE..at::FILE_SIZE + 8].copy_from_slice(&file_size.to_le_bytes());
@@ -1543,6 +1857,17 @@ pub fn encode_sohlm_v2(spec: &LlamaModelSpec<'_>) -> Result<Vec<u8>, LmError> {
 
     parse_file(&out)?;
     Ok(out)
+}
+
+/// Encodes a [`LlamaModelSpec`] into a valid `.sohlm` v2 byte vector (`Q8_0` / `Q6_0`).
+pub fn encode_sohlm_v2(spec: &LlamaModelSpec<'_>) -> Result<Vec<u8>, LmError> {
+    encode_sohlm_llama_with_version(spec, FORMAT_VERSION_V2)
+}
+
+/// Encodes a [`LlamaModelSpec`] into a valid `.sohlm` v3 byte vector
+/// (`Q8_0` / `Q6_0` / `Q4_0` / `Q5_0` / `Q4_Q5_HEAD`).
+pub fn encode_sohlm_v3(spec: &LlamaModelSpec<'_>) -> Result<Vec<u8>, LmError> {
+    encode_sohlm_llama_with_version(spec, FORMAT_VERSION_V3)
 }
 
 /// Builds a tiny valid synthetic `.sohlm` v2 (Llama + byte-fallback Unigram)
@@ -1620,7 +1945,7 @@ pub fn tiny_synthetic_llama_sohlm(
         flags |= FLAG_UNTIED_LM_HEAD;
     }
 
-    encode_sohlm_v2(&LlamaModelSpec {
+    let spec = LlamaModelSpec {
         label,
         vocab_size,
         n_positions,
@@ -1642,8 +1967,12 @@ pub fn tiny_synthetic_llama_sohlm(
         layers,
         norm_weight,
         lm_head,
-    })
-    .expect("synthetic v2 llama model must encode cleanly")
+    };
+    if matches!(quant_kind, QUANT_Q8_0 | QUANT_Q6_0) {
+        encode_sohlm_v2(&spec).expect("synthetic v2 llama model must encode cleanly")
+    } else {
+        encode_sohlm_v3(&spec).expect("synthetic v3 llama model must encode cleanly")
+    }
 }
 
 /// Builds a tiny valid synthetic `.sohlm` v1 image for unit and FFI tests.
@@ -1766,13 +2095,16 @@ mod tests {
 
         // Unsupported version
         let mut bad = bytes.clone();
-        bad[at::VERSION..at::VERSION + 4].copy_from_slice(&3u32.to_le_bytes());
-        assert_eq!(parse_file(&bad).err(), Some(LmError::UnsupportedVersion(3)));
+        bad[at::VERSION..at::VERSION + 4].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(parse_file(&bad).err(), Some(LmError::UnsupportedVersion(4)));
 
-        // Version 2 with v1 header_size (64) rejected as BadHeader
+        // Version 2 or 3 with v1 header_size (64) rejected as BadHeader
         let mut bad = bytes.clone();
         bad[at::VERSION..at::VERSION + 4].copy_from_slice(&2u32.to_le_bytes());
         assert_eq!(parse_file(&bad).err(), Some(LmError::BadHeader));
+        let mut bad3 = bytes.clone();
+        bad3[at::VERSION..at::VERSION + 4].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(parse_file(&bad3).err(), Some(LmError::BadHeader));
 
         // Bad checksum (flip a byte in weights)
         let mut bad = bytes.clone();
@@ -1841,12 +2173,43 @@ mod tests {
             }
         }
 
-        // Invalid Q6_0 block f16 scale (NaN / negative) rejected as BadWeights
-        let mut bad = bytes.clone();
-        let w_off = u64_at(&bad, SECTION_TABLE_OFFSET_V2 + 32).unwrap() as usize;
-        bad[w_off..w_off + 2].copy_from_slice(&0xBC00u16.to_le_bytes()); // -1.0 in f16
-        let sum = checksum(&bad[at::CHECKSUM_START..]);
-        bad[at::CHECKSUM..at::CHECKSUM + 8].copy_from_slice(&sum.to_le_bytes());
-        assert_eq!(parse_file(&bad).err(), Some(LmError::BadWeights));
+        // Invalid Q6_0 block f16 scale (NaN / +Inf / -0.0 / negative) rejected as BadWeights
+        for bad_f16 in [0xBC00u16, 0x8000u16, 0x7C00u16, 0x7E00u16] {
+            let mut bad = bytes.clone();
+            let w_off = u64_at(&bad, SECTION_TABLE_OFFSET_V2 + 32).unwrap() as usize;
+            bad[w_off..w_off + 2].copy_from_slice(&bad_f16.to_le_bytes());
+            let sum = checksum(&bad[at::CHECKSUM_START..]);
+            bad[at::CHECKSUM..at::CHECKSUM + 8].copy_from_slice(&sum.to_le_bytes());
+            assert_eq!(parse_file(&bad).err(), Some(LmError::BadWeights));
+        }
+
+        // v3 Q4_0, Q5_0, and mixed Q4_Q5_HEAD roundtrip and reject v2 header version + -0.0 f16 scale
+        for &(qk, n_kv, untied) in &[
+            (QUANT_Q4_0, 4u16, true),
+            (QUANT_Q5_0, 4u16, true),
+            (QUANT_Q4_Q5_HEAD, 4u16, true),
+            (QUANT_Q4_0, 4u16, false),
+        ] {
+            let v3_bytes =
+                tiny_synthetic_llama_sohlm("synthetic-v3+000000000001", qk, n_kv, untied, 1.23);
+            let parsed = parse_file(&v3_bytes).expect("valid v3 llama image");
+            assert_eq!(parsed.header.version, FORMAT_VERSION_V3);
+            assert_eq!(parsed.header.quant_kind, qk);
+            assert_eq!(parsed.header.untied_lm_head(), untied);
+
+            // Reject `-0.0` (`0x8000`) f16 scale in v3 Q4_0 / Q5_0 weights
+            let mut neg_zero = v3_bytes.clone();
+            let w_off = u64_at(&neg_zero, SECTION_TABLE_OFFSET_V2 + 32).unwrap() as usize;
+            neg_zero[w_off..w_off + 2].copy_from_slice(&0x8000u16.to_le_bytes());
+            let sum = checksum(&neg_zero[at::CHECKSUM_START..]);
+            neg_zero[at::CHECKSUM..at::CHECKSUM + 8].copy_from_slice(&sum.to_le_bytes());
+            assert_eq!(parse_file(&neg_zero).err(), Some(LmError::BadWeights));
+
+            // Downgrading version field to v2 with v3 quant_kind must reject as BadHeader
+            let mut v2_downgraded = v3_bytes.clone();
+            v2_downgraded[at::VERSION..at::VERSION + 4]
+                .copy_from_slice(&FORMAT_VERSION_V2.to_le_bytes());
+            assert_eq!(parse_header(&v2_downgraded).err(), Some(LmError::BadHeader));
+        }
     }
 }

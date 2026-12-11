@@ -126,6 +126,13 @@
 //!   so `ほかでも`/`ほかです`/`ほかだけ`/`ほかこそ`/`ほかさえ`/`ほかばかり` do
 //!   not default to `外〜` via Mozc OSS's sparse backoff transitions while
 //!   preserving `思いの外`, `その他`, `そと -> 外`, and candidate-list `ほか -> 外`.
+//! - Verbal-noun compound `さいしんか -> 最新化` (`名詞,一般` ->
+//!   `名詞,接尾,サ変接続,*,*,*,化`) receives [`SAISHINKA_VERBAL_NOUN_COST_OFFSET`]
+//!   (`-2850`, moving raw `7764` to `4914`, in line with peer `-化` entries
+//!   `無効化 4553`, `有効化 5167`, and `自動化 5372`) so 1-token `最新化` beats
+//!   both its fragmented 2-segment split `最新 + 化` (`6635`) and compositional
+//!   `再 + 進化` (`3683`) on `最新化`/`最新化できる？` while preserving `これが最新か？`,
+//!   `最新かどうか`, `最新か調べる`, and `再進化` in candidates and biological contexts.
 
 use std::collections::{HashMap, HashSet};
 
@@ -186,6 +193,16 @@ const KINOSEI_IDIOM_COST_OFFSET: i32 = -2_750;
 /// `他(ほか)` (`4497`) so `ほかでも`/`ほかです`/`ほかだけ` default to `他〜`
 /// rather than `外〜` while preserving `思いの外`, `その他`, and `そと -> 外`.
 const HOKA_GAI_DEPENDENT_COST_OFFSET: i32 = 1_350;
+
+/// Cost calibration applied strictly to verbal-noun compound `さいしんか -> 最新化`
+/// (`left = 名詞,一般,*,*,*,*,*`, `right = 名詞,接尾,サ変接続,*,*,*,化`, raw Mozc
+/// cost `7764` -> `4914`, in line with peer `-化` entries `無効化 4553`,
+/// `有効化 5167`, and `自動化 5372`). Ensures lexical `最新化` beats both its
+/// fragmented 2-segment split `最新 (3570) + 化 (8) = 6635` and compositional
+/// `再 (0) + 進化 (3649) = 3683` on `最新化`/`最新化できる？` while leaving `再進化`
+/// untouched and preserving `これが最新か？`, `最新かどうか`, `最新か調べる`, and
+/// biological `生物が再進化する`.
+const SAISHINKA_VERBAL_NOUN_COST_OFFSET: i32 = -2_850;
 
 /// Halfwidth sentence-closing punctuation entries present in Mozc OSS whose
 /// fullwidth counterparts are emitted by Soh's romaji table
@@ -320,7 +337,7 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
         None => String::from("ranking: none\n"),
     };
     format!(
-        "soh from-mozc rules 14\n\
+        "soh from-mozc rules 15\n\
          boundary.def folded into the connection costs of the sentence edges\n\
          unknown kana: {UNKNOWN_FEATURE}, cost {UNKNOWN_KANA_COST} + {UNKNOWN_KANA_COST_PER_CHAR} per character, \
          at most {UNKNOWN_KANA_MAX_CHARS} characters in one word\n\
@@ -339,8 +356,9 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
          na-adj 平気 (へいき, 名詞,形容動詞語幹): cost offset {HEIKI_NA_ADJ_COST_OFFSET}\n\
          idiom 気のせい (きのせい, 名詞,一般,気 -> 名詞,非自立,一般,せい): cost offset {KINOSEI_IDIOM_COST_OFFSET}\n\
          dependent heteronym 外 (ほか, 名詞,非自立,副詞可能,外): cost offset +{HOKA_GAI_DEPENDENT_COST_OFFSET}\n\
+         verbal noun 最新化 (さいしんか, 名詞,一般 -> 名詞,接尾,サ変接続,化): cost offset {SAISHINKA_VERBAL_NOUN_COST_OFFSET}\n\
          adnominal-to-noun-prefix connection cap: 連体詞 -> productive 接頭詞,名詞接続 capped by は/が offset over 名詞,一般\n\
-         sudachi: collision-safe non-redundant OOV & kana-only brand nouns (Tier-1 7800..12000 length-scaled, Tier-2 +250)\n\
+         sudachi: collision-safe non-redundant OOV, kana-only brand & energy-guarded Tier-3 secondary homophones/readings/proper compounds (Tier-1 7800..12000, Tier-2 +250, Tier-3 +1100/+1000/+1500)\n\
          {ranking_line}"
     )
 }
@@ -1031,6 +1049,8 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
     let ki_lexical_noun_id = id_of.get("名詞,一般,*,*,*,*,気").copied();
     let sei_dep_noun_id = id_of.get("名詞,非自立,一般,*,*,*,せい").copied();
     let gai_dep_noun_id = id_of.get("名詞,非自立,副詞可能,*,*,*,外").copied();
+    let general_noun_id = id_of.get(GENERAL_NOUN_FEATURE).copied();
+    let ka_sahen_suffix_id = id_of.get("名詞,接尾,サ変接続,*,*,*,化").copied();
     let mut halfwidth_punct: Vec<(&'static str, u16, u16, i16)> = Vec::new();
     let mut existing_fullwidth_punct: HashSet<(String, String, u16, u16)> = HashSet::new();
     let mut entries: Vec<PartEntry> = Vec::new();
@@ -1130,6 +1150,13 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
                 && surface == "外"
             {
                 (i32::from(cost) + HOKA_GAI_DEPENDENT_COST_OFFSET).clamp(0, i32::from(i16::MAX))
+                    as i16
+            } else if Some(left) == general_noun_id
+                && Some(right) == ka_sahen_suffix_id
+                && reading == "さいしんか"
+                && surface == "最新化"
+            {
+                (i32::from(cost) + SAISHINKA_VERBAL_NOUN_COST_OFFSET).clamp(0, i32::from(i16::MAX))
                     as i16
             } else {
                 cost
@@ -1256,15 +1283,37 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
     }
 
     if let Some(sudachi) = &inputs.sudachi {
-        use crate::sudachi::{is_pure_kana, select_collision_safe_entries, ExistingReadingSummary};
+        use crate::sudachi::{
+            is_pure_kana, select_collision_safe_entries, ExistingReadingSummary,
+            ExistingSurfaceSummary, SudachiPos,
+        };
         let names = parse_user_pos(&sudachi.user_pos, &id_of);
+        let mut pos_boundary_overhead: HashMap<SudachiPos, i32> = HashMap::new();
+        for spos in [
+            SudachiPos::Noun,
+            SudachiPos::SahenNoun,
+            SudachiPos::NaAdjStem,
+            SudachiPos::ProperNoun,
+            SudachiPos::PlaceName,
+        ] {
+            let pos_name = spos.user_pos_name();
+            if let Some(&id) = names.get(pos_name).or_else(|| id_of.get(pos_name)) {
+                let uid = usize::from(id);
+                let overhead = i32::from(connection[uid]) + i32::from(connection[uid * ids]);
+                pos_boundary_overhead.insert(spos, overhead);
+            }
+        }
         let mut existing_readings: HashMap<String, ExistingReadingSummary> =
             HashMap::with_capacity(entries.len() / 2);
-        let mut existing_surfaces: HashSet<String> = HashSet::with_capacity(entries.len() / 2);
-        let mut common_mozc_pairs: HashSet<(String, String)> =
-            HashSet::with_capacity(entries.len() / 2);
+        let mut existing_surfaces: HashMap<String, ExistingSurfaceSummary> =
+            HashMap::with_capacity(entries.len() / 2);
+        let mut mozc_pair_costs: HashMap<(String, String), i16> =
+            HashMap::with_capacity(entries.len() / 2);
         for e in &entries {
             let pure = is_pure_kana(&e.surface);
+            let energy = i32::from(connection[usize::from(e.left)])
+                + i32::from(e.cost)
+                + i32::from(connection[usize::from(e.right) * ids]);
             existing_readings
                 .entry(e.reading.clone())
                 .and_modify(|sum| {
@@ -1272,21 +1321,44 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
                     if e.cost < sum.min_cost {
                         sum.min_cost = e.cost;
                     }
+                    if energy < sum.min_energy {
+                        sum.min_energy = energy;
+                    }
                 })
                 .or_insert(ExistingReadingSummary {
                     all_pure_kana: pure,
                     min_cost: e.cost,
+                    min_energy: energy,
                 });
-            existing_surfaces.insert(e.surface.clone());
-            if e.cost <= 9_500 {
-                common_mozc_pairs.insert((e.reading.clone(), e.surface.clone()));
-            }
+            existing_surfaces
+                .entry(e.surface.clone())
+                .and_modify(|sum| {
+                    if e.cost < sum.min_cost {
+                        sum.min_cost = e.cost;
+                    }
+                    if energy < sum.min_energy {
+                        sum.min_energy = energy;
+                    }
+                })
+                .or_insert(ExistingSurfaceSummary {
+                    min_cost: e.cost,
+                    min_energy: energy,
+                });
+            mozc_pair_costs
+                .entry((e.reading.clone(), e.surface.clone()))
+                .and_modify(|prev| {
+                    if e.cost < *prev {
+                        *prev = e.cost;
+                    }
+                })
+                .or_insert(e.cost);
         }
         let selected = select_collision_safe_entries(
             &sudachi.batches,
             &existing_readings,
             &existing_surfaces,
-            &common_mozc_pairs,
+            &mozc_pair_costs,
+            &pos_boundary_overhead,
         );
         for (reading, surface, spos, cost) in selected {
             if filters
@@ -2287,7 +2359,7 @@ mod tests {
         assert_eq!(shown, vec!["猫が", "犬を", "観る"]);
 
         let rules = own_rules_with_ranking(Some(RankingConfig::default()));
-        assert!(rules.contains("soh from-mozc rules 14"));
+        assert!(rules.contains("soh from-mozc rules 15"));
         assert!(rules.contains("rerank_n=30, pair_bonus=800, pref_bonus=50, window=3"));
         assert!(rules.contains("morphosyntax=true"));
     }
@@ -2606,16 +2678,18 @@ mod tests {
 3 名詞,一般,*,*,*,*,*
 4 名詞,一般,*,*,*,*,気
 5 名詞,形容動詞語幹,*,*,*,*,*
-6 名詞,数,アラビア数字,*,*,*,*
-7 名詞,非自立,一般,*,*,*,せい
-8 名詞,非自立,副詞可能,*,*,*,外
-9 記号,一般,*,*,*,*,*
-10 記号,句点,*,*,*,*,!
-11 記号,句点,*,*,*,*,?
-12 記号,括弧閉,*,*,*,*,*
-13 記号,括弧開,*,*,*,*,*
+6 名詞,接尾,サ変接続,*,*,*,化
+7 名詞,数,アラビア数字,*,*,*,*
+8 名詞,非自立,一般,*,*,*,せい
+9 名詞,非自立,副詞可能,*,*,*,外
+10 接頭詞,名詞接続,*,*,*,*,再
+11 記号,一般,*,*,*,*,*
+12 記号,句点,*,*,*,*,!
+13 記号,句点,*,*,*,*,?
+14 記号,括弧閉,*,*,*,*,*
+15 記号,括弧開,*,*,*,*,*
 ";
-        let ids = 14usize;
+        let ids = 16usize;
         let mut conn_text = format!("{ids}\n");
         for _ in 0..(ids * ids) {
             conn_text.push_str("1000\n");
@@ -2626,15 +2700,17 @@ mod tests {
 へいき\t5\t5\t4277\t平気
 へいき\t3\t3\t5097\t平気
 へいき\t3\t3\t4751\t兵器
-きのせい\t4\t7\t5599\t気のせい
+きのせい\t4\t8\t5599\t気のせい
 きのせい\t4\t3\t3964\t気の所為
-ほか\t8\t8\t20\t外
+ほか\t9\t9\t20\t外
 ほか\t3\t3\t5814\t外
 そと\t3\t3\t4212\t外
-!\t10\t10\t0\t!
-?\t11\t11\t0\t?
-)\t12\t12\t504\t)
-(\t13\t13\t492\t(
+さいしんか\t3\t6\t7764\t最新化
+さいしんか\t10\t2\t5274\t再進化
+!\t12\t12\t0\t!
+?\t13\t13\t0\t?
+)\t14\t14\t504\t)
+(\t15\t15\t492\t(
 ";
         let inp = Inputs {
             id_def: id_def.to_owned(),
@@ -2678,16 +2754,22 @@ mod tests {
         );
         assert_eq!(cost_of("きのせい", 4, "気の所為"), Some(3964));
         assert_eq!(
-            cost_of("ほか", 8, "外"),
+            cost_of("ほか", 9, "外"),
             Some(20 + HOKA_GAI_DEPENDENT_COST_OFFSET as i16)
         );
         assert_eq!(cost_of("ほか", 3, "外"), Some(5814));
         assert_eq!(cost_of("そと", 3, "外"), Some(4212));
+        assert_eq!(
+            cost_of("さいしんか", 3, "最新化"),
+            Some(7764 + SAISHINKA_VERBAL_NOUN_COST_OFFSET as i16)
+        );
+        // `再進化` remains completely untouched.
+        assert_eq!(cost_of("さいしんか", 10, "再進化"), Some(5274));
         // Fullwidth closing punctuation mirrored with exact POS and cost;
         // parentheses are intentionally left unmirrored.
-        assert_eq!(cost_of("！", 10, "！"), Some(0));
-        assert_eq!(cost_of("？", 11, "？"), Some(0));
-        assert_eq!(cost_of("）", 12, "）"), None);
-        assert_eq!(cost_of("（", 13, "（"), None);
+        assert_eq!(cost_of("！", 12, "！"), Some(0));
+        assert_eq!(cost_of("？", 13, "？"), Some(0));
+        assert_eq!(cost_of("）", 14, "）"), None);
+        assert_eq!(cost_of("（", 15, "（"), None);
     }
 }

@@ -46,8 +46,23 @@ pub(super) const MAX_LM_BIAS_VETO_CHECKS: usize = 2;
 
 /// Maximum LM-penalty cost points a purely passive `B2` work-context term
 /// (not `ephemeral`, `M3`, or `M4`) may overcome on top of pre-LM Mozc
-/// dictionary rarity compensation when `Soh-LM` scored both paths.
+/// dictionary rarity compensation when `Soh-LM` scored both paths and the
+/// overridden term appears inside the active unfinished left clause.
 pub(super) const B2_LM_OVERRIDE_BUDGET: i64 = 2_200;
+
+/// Tighter LM-penalty budget (`~3.1–4.5 nats`) for a purely passive `B2`
+/// work-context term absent from the current unfinished clause (e.g. a stale
+/// term from a completed prior sentence or prior paragraph).
+pub(super) const B2_PRIOR_CLAUSE_LM_OVERRIDE_BUDGET: i64 = 1_250;
+
+/// Maximum LM log-likelihood drop tolerated on clause-stripped evaluation for a
+/// purely passive `B2` override whose term is absent from the current clause.
+pub(super) const LM_B2_PRIOR_CLAUSE_VETO_NATS: f64 = 4.2;
+
+/// Context-conditioned drop threshold above which a purely passive `B2`
+/// override absent from the current clause is re-checked with prior sentences
+/// stripped to defeat cross-sentence induction-head compression.
+pub(super) const LM_B2_PRIOR_CLAUSE_SUSPECT_NATS: f64 = 0.5;
 
 /// Maximum LM log-likelihood drop tolerated for a purely passive `B2`
 /// work-context override that shifts segment POS IDs (e.g. `平気 1931 -> 兵器 1851`).
@@ -59,7 +74,12 @@ pub(super) const LM_B2_SAME_POS_VETO_NATS: f64 = 8.2;
 
 /// Context-conditioned drop threshold above which a purely passive cross-POS
 /// `B2` override is re-checked context-free to defeat induction-head masking.
-pub(super) const LM_B2_CROSS_POS_CTX_SUSPECT_NATS: f64 = 3.0;
+pub(super) const LM_B2_CROSS_POS_CTX_SUSPECT_NATS: f64 = 2.5;
+
+/// Context-conditioned drop threshold above which a purely passive same-POS
+/// `B2` override is re-checked context-free (preserving `<= 3.0`-nat single-pass
+/// fast path on legitimate intra-clause homophones).
+pub(super) const LM_B2_SAME_POS_CTX_SUSPECT_NATS: f64 = 3.5;
 
 /// Total wall-clock LM budget across all stages of a single conversion
 /// (primary Stage 4 rerank plus any secondary veto or multi-slot stray-consonant
@@ -260,24 +280,43 @@ pub(super) fn current_clause_left_context(left_context: Option<&str>) -> Option<
 
 /// Chooses the left context used for a secondary induction-head / out-of-top-K
 /// LM sanity re-check:
-/// - Single-segment continuations (`segments_len <= 1`) require `clause_left_ctx`
-///   because standalone words have no internal syntactic conflict.
-/// - Multi-segment conversions whose introduced word surface already appears in
-///   `clause_left_ctx` (`clause_repeats_override`, e.g. `"方針を確認した。沿う"`
-///   followed by `"そう感じましたか？"`) re-check context-free (`None`),
-///   defeating intra-clause induction-head repetition using the conversion's
-///   own multi-segment context.
-/// - Multi-segment conversions with a preceding completed sentence before an
+/// - Single-word continuations (`segments_len <= 1 && words_len <= 1`) require
+///   `clause_left_ctx` because standalone 1-word nouns have no internal
+///   syntactic conflict.
+/// - Multi-word conversions (`segments_len >= 2 || words_len >= 2`) whose
+///   introduced word surface already appears in `clause_left_ctx`
+///   (`clause_repeats_override`, e.g. `"方針を確認した。沿う"` followed by
+///   `"そう感じましたか？"`) re-check context-free (`None`), defeating
+///   intra-clause induction-head repetition using the conversion's own
+///   multi-word syntax.
+/// - Multi-word conversions with a preceding completed sentence before an
 ///   unfinished non-repeating clause (`"進めて生きたいです。進めて"` ->
 ///   `Some("進めて")`) strip the preceding sentence while preserving syntactic
 ///   clause attachment for both `B2` and `M3`/`M4`.
+#[cfg(test)]
 pub(super) fn veto_recheck_left_context<'a>(
     segments_len: usize,
     left_context: Option<&'a str>,
     clause_left_ctx: Option<&'a str>,
     clause_repeats_override: bool,
 ) -> Option<&'a str> {
-    if segments_len <= 1 {
+    veto_recheck_left_context_with_words(
+        segments_len,
+        segments_len,
+        left_context,
+        clause_left_ctx,
+        clause_repeats_override,
+    )
+}
+
+pub(super) fn veto_recheck_left_context_with_words<'a>(
+    segments_len: usize,
+    words_len: usize,
+    left_context: Option<&'a str>,
+    clause_left_ctx: Option<&'a str>,
+    clause_repeats_override: bool,
+) -> Option<&'a str> {
+    if segments_len <= 1 && words_len <= 1 {
         return clause_left_ctx;
     }
     if clause_repeats_override {
@@ -458,6 +497,7 @@ pub(super) fn select_stage5_bias_winner(
 ) -> (usize, i64) {
     let base_spans = segment_reading_spans(text, &paths[base_chosen]);
     let base_transitions = base_right_transitions(view, text, &paths[base_chosen]);
+    let clause_left_ctx = current_clause_left_context(lm_left_context);
     let lm_scores_ref = match lm_outcome {
         LmRerankOutcome::Scored { scores, .. } => Some(scores.as_slice()),
         _ => None,
@@ -502,9 +542,17 @@ pub(super) fn select_stage5_bias_winner(
                             .unwrap_or(paths[base_chosen].cost),
                     )
                     .max(0);
+                let in_active_clause = clause_left_ctx.is_some_and(|clause| {
+                    path_has_lexical_repetition_in_clause(&paths[base_chosen], path, clause)
+                });
+                let budget = if in_active_clause {
+                    B2_LM_OVERRIDE_BUDGET
+                } else {
+                    B2_PRIOR_CLAUSE_LM_OVERRIDE_BUDGET
+                };
                 breakdown
                     .b2_passive
-                    .min(pre_lm_gap.saturating_add(B2_LM_OVERRIDE_BUDGET))
+                    .min(pre_lm_gap.saturating_add(budget))
             } else {
                 breakdown.total
             };
@@ -515,7 +563,6 @@ pub(super) fn select_stage5_bias_winner(
 
     let mut best_index = base_chosen;
     let mut chosen_effective_cost = i64::MAX;
-    let clause_left_ctx = current_clause_left_context(lm_left_context);
 
     if let (
         Some(reranker),
@@ -525,7 +572,15 @@ pub(super) fn select_stage5_bias_winner(
         },
     ) = (lm, lm_outcome)
     {
-        if paths[base_chosen].segments.len() >= 2 || clause_left_ctx.is_some() {
+        let base_words_len = paths[base_chosen].words.len();
+        let has_passive_b2_contender = scored
+            .iter()
+            .any(|&(_, idx, is_b2)| idx != base_chosen && is_b2);
+        if paths[base_chosen].segments.len() >= 2
+            || clause_left_ctx.is_some()
+            || base_words_len >= 2
+            || has_passive_b2_contender
+        {
             let mut base_surface_cache: Option<(String, f64)> = None;
             let segments_len = paths[base_chosen].segments.len();
             let full_trimmed = lm_left_context.map(str::trim);
@@ -533,6 +588,15 @@ pub(super) fn select_stage5_bias_winner(
 
             for (effective, idx, is_passive_b2_only) in scored {
                 if idx == base_chosen {
+                    chosen_effective_cost = effective;
+                    best_index = idx;
+                    break;
+                }
+                // Preserve exact legacy 1-segment behavior for explicit `M3`/`M4`
+                // choices when no unfinished left clause is active; only check
+                // 1-bunsetsu multi-word (`words.len() >= 2`) syntax against
+                // purely passive `B2` overrides (e.g. stale `兵器` -> `兵器です`).
+                if segments_len < 2 && clause_left_ctx.is_none() && !is_passive_b2_only {
                     chosen_effective_cost = effective;
                     best_index = idx;
                     break;
@@ -554,15 +618,19 @@ pub(super) fn select_stage5_bias_winner(
                 let ctx_repeats_override = full_trimmed.is_some_and(|full| {
                     path_has_lexical_repetition_in_clause(&paths[base_chosen], &paths[idx], full)
                 });
-                let recheck_ctx = veto_recheck_left_context(
+                let recheck_ctx = veto_recheck_left_context_with_words(
                     segments_len,
+                    base_words_len,
                     lm_left_context,
                     clause_left_ctx,
                     clause_repeats_override,
                 );
                 let cross_pos = is_passive_b2_only
                     && path_changes_segment_pos(&paths[base_chosen], &paths[idx]);
-                let veto_nats = if is_passive_b2_only {
+                let is_prior_clause_passive_b2 = is_passive_b2_only && !clause_repeats_override;
+                let veto_nats = if is_prior_clause_passive_b2 {
+                    LM_B2_PRIOR_CLAUSE_VETO_NATS
+                } else if is_passive_b2_only {
                     if cross_pos {
                         LM_B2_CROSS_POS_VETO_NATS
                     } else {
@@ -574,10 +642,14 @@ pub(super) fn select_stage5_bias_winner(
                 let has_preceding_sentence = (clause_left_ctx.is_some()
                     && clause_left_ctx != full_trimmed)
                     || (left_ctx_active && clause_left_ctx.is_none() && ctx_repeats_override);
-                let suspect_nats = if has_preceding_sentence {
+                let suspect_nats = if is_prior_clause_passive_b2 {
+                    LM_B2_PRIOR_CLAUSE_SUSPECT_NATS
+                } else if has_preceding_sentence {
                     LM_PRECEDING_SENTENCE_VETO_SUSPECT_NATS
                 } else if is_passive_b2_only && cross_pos {
                     LM_B2_CROSS_POS_CTX_SUSPECT_NATS
+                } else if is_passive_b2_only {
+                    LM_B2_SAME_POS_CTX_SUSPECT_NATS
                 } else {
                     LM_CTX_VETO_SUSPECT_NATS
                 };

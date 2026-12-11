@@ -29,6 +29,7 @@ import numpy as np
 MAGIC = b"SOHLM\x00\x00\x00"
 FORMAT_VERSION_V1 = 1
 FORMAT_VERSION_V2 = 2
+FORMAT_VERSION_V3 = 3
 HEADER_SIZE_V1 = 64
 HEADER_SIZE_V2 = 80
 SECTION_TABLE_OFFSET_V1 = 64
@@ -40,6 +41,9 @@ SECTION_ALIGNMENT = 8
 
 QUANT_Q8_0 = 1
 QUANT_Q6_0 = 2
+QUANT_Q4_0 = 3
+QUANT_Q5_0 = 4
+QUANT_Q4_Q5_HEAD = 5
 
 ARCH_GPT2 = 0
 ARCH_LLAMA = 1
@@ -67,6 +71,10 @@ COMPILER_RULES_V1 = (
 COMPILER_RULES_V2 = (
     "sohlm v2 rules 1: llama rmsnorm+rope+gqa+swiglu, "
     "q8_0/q6_0 8-byte aligned, unigram byte_fallback, score_scale"
+)
+COMPILER_RULES_V3 = (
+    "sohlm v3 rules 1: llama rmsnorm+rope+gqa+swiglu, "
+    "q4_0/q5_0/q4_q5_head block-32 mse-scale 8-byte aligned, unigram byte_fallback, score_scale"
 )
 
 
@@ -196,6 +204,96 @@ def append_q6_matrix(buf: bytearray, mat: np.ndarray, pad_align: int = 8) -> Non
     pad_to(buf, pad_align)
 
 
+def _optimal_block32_scales_f16(wb: np.ndarray, qmin: int, qmax: int) -> np.ndarray:
+    """Finds MSE-minimizing f16 block-32 scales over shrinkage multipliers and exact integer peaks
+    (guaranteeing zero-loss round-trip of GPTQ-compensated safetensors weights)."""
+    pos_max = np.maximum(np.max(wb, axis=2), 0.0).astype(np.float32)
+    neg_max = np.maximum(np.max(-wb, axis=2), 0.0).astype(np.float32)
+    base = np.maximum(pos_max / float(qmax), neg_max / float(-qmin)).astype(np.float32)
+    best_s16 = base.astype("<f2")
+    best_err = np.full(base.shape, np.inf, dtype=np.float32)
+
+    candidates = [base * np.float32(mult) for mult in (0.82, 0.86, 0.90, 0.94, 0.97, 1.00, 1.03, 1.06)]
+    for m in range(1, qmax + 1):
+        candidates.append(pos_max / np.float32(m))
+    for m in range(1, (-qmin) + 1):
+        candidates.append(neg_max / np.float32(m))
+
+    for cand_raw in candidates:
+        cand_s16 = cand_raw.astype("<f2")
+        cand_s32 = cand_s16.astype(np.float32)
+        valid = np.isfinite(cand_s32) & (cand_s32 >= 0.0)
+        safe = np.where(cand_s32 > 0.0, cand_s32, np.float32(1.0))
+        q = np.clip(np.rint(wb / safe[:, :, None]), float(qmin), float(qmax))
+        q = np.where(cand_s32[:, :, None] > 0.0, q, np.float32(0.0))
+        recon = q * cand_s32[:, :, None]
+        err = np.sum((wb - recon) ** 2, axis=2)
+        improve = valid & (err < best_err)
+        best_err = np.where(improve, err, best_err)
+        best_s16 = np.where(improve, cand_s16, best_s16)
+    return best_s16
+
+
+def append_q4_matrix(buf: bytearray, mat: np.ndarray, pad_align: int = 8) -> None:
+    """Vectorized block-32 symmetric Q4_0 ([-8, 7], f16 scale, 18 B/block) encoder."""
+    if mat.ndim != 2:
+        raise ValueError(f"expected 2D matrix, got shape {mat.shape}")
+    rows, cols = mat.shape
+    if cols == 0 or cols % 32 != 0:
+        raise ValueError(f"Q4_0 requires cols > 0 and cols % 32 == 0, got {cols}")
+    a = np.ascontiguousarray(mat, dtype=np.float32)
+    if not np.all(np.isfinite(a)):
+        raise ValueError("non-finite weight in Q4_0 matrix")
+    n_blocks = cols // 32
+    wb = a.reshape(rows, n_blocks, 32)
+    scales_f16 = _optimal_block32_scales_f16(wb, -8, 7)
+    scales_f32 = scales_f16.astype(np.float32)
+    if not np.all(np.isfinite(scales_f32)) or np.any(scales_f32 < 0.0):
+        raise ValueError("invalid f16 scale in Q4_0 matrix")
+    safe_scales = np.where(scales_f32 == 0.0, 1.0, scales_f32)
+    q = np.clip(np.rint(wb / safe_scales[:, :, None]), -8.0, 7.0).astype(np.int16)
+    q = np.where(scales_f32[:, :, None] == 0.0, np.int16(0), q)
+    u = (q + 8).astype(np.uint8)
+    packed = (u[:, :, :16] & 0x0F) | ((u[:, :, 16:] & 0x0F) << 4)
+    out_blocks = np.empty((rows, n_blocks, 18), dtype=np.uint8)
+    out_blocks[:, :, 0:2] = scales_f16.view(np.uint8).reshape(rows, n_blocks, 2)
+    out_blocks[:, :, 2:18] = packed
+    buf.extend(out_blocks.tobytes())
+    pad_to(buf, pad_align)
+
+
+def append_q5_matrix(buf: bytearray, mat: np.ndarray, pad_align: int = 8) -> None:
+    """Vectorized block-32 symmetric Q5_0 ([-16, 15], f16 scale + u32 qh, 22 B/block) encoder."""
+    if mat.ndim != 2:
+        raise ValueError(f"expected 2D matrix, got shape {mat.shape}")
+    rows, cols = mat.shape
+    if cols == 0 or cols % 32 != 0:
+        raise ValueError(f"Q5_0 requires cols > 0 and cols % 32 == 0, got {cols}")
+    a = np.ascontiguousarray(mat, dtype=np.float32)
+    if not np.all(np.isfinite(a)):
+        raise ValueError("non-finite weight in Q5_0 matrix")
+    n_blocks = cols // 32
+    wb = a.reshape(rows, n_blocks, 32)
+    scales_f16 = _optimal_block32_scales_f16(wb, -16, 15)
+    scales_f32 = scales_f16.astype(np.float32)
+    if not np.all(np.isfinite(scales_f32)) or np.any(scales_f32 < 0.0):
+        raise ValueError("invalid f16 scale in Q5_0 matrix")
+    safe_scales = np.where(scales_f32 == 0.0, 1.0, scales_f32)
+    q = np.clip(np.rint(wb / safe_scales[:, :, None]), -16.0, 15.0).astype(np.int16)
+    q = np.where(scales_f32[:, :, None] == 0.0, np.int16(0), q)
+    u = (q + 16).astype(np.uint8)
+    packed = (u[:, :, :16] & 0x0F) | ((u[:, :, 16:] & 0x0F) << 4)
+    bit_weights = (np.uint32(1) << np.arange(32, dtype=np.uint32))[None, None, :]
+    hi_bits = ((u >> 4) & 0x01).astype(np.uint32)
+    qh = np.sum(hi_bits * bit_weights, axis=2, dtype=np.uint32).astype("<u4")
+    out_blocks = np.empty((rows, n_blocks, 22), dtype=np.uint8)
+    out_blocks[:, :, 0:2] = scales_f16.view(np.uint8).reshape(rows, n_blocks, 2)
+    out_blocks[:, :, 2:6] = qh.view(np.uint8).reshape(rows, n_blocks, 4)
+    out_blocks[:, :, 6:22] = packed
+    buf.extend(out_blocks.tobytes())
+    pad_to(buf, pad_align)
+
+
 def append_quant_matrix(
     buf: bytearray, mat: np.ndarray, quant_kind: int, expected_shape: Tuple[int, int], pad_align: int
 ) -> None:
@@ -205,6 +303,10 @@ def append_quant_matrix(
         append_q8_matrix(buf, mat, pad_align=pad_align)
     elif quant_kind == QUANT_Q6_0:
         append_q6_matrix(buf, mat, pad_align=pad_align)
+    elif quant_kind == QUANT_Q4_0:
+        append_q4_matrix(buf, mat, pad_align=pad_align)
+    elif quant_kind == QUANT_Q5_0:
+        append_q5_matrix(buf, mat, pad_align=pad_align)
     else:
         raise ValueError(f"unsupported quant_kind: {quant_kind}")
 
@@ -489,7 +591,19 @@ def compile_sohlm_llama(
     if not (math.isfinite(score_scale) and score_scale > 0.0):
         raise ValueError(f"score_scale must be finite and > 0, got {score_scale}")
 
-    quant_kind = {"q8_0": QUANT_Q8_0, "q6_0": QUANT_Q6_0}[quant]
+    quant_kind = {
+        "q8_0": QUANT_Q8_0,
+        "q6_0": QUANT_Q6_0,
+        "q4_0": QUANT_Q4_0,
+        "q5_0": QUANT_Q5_0,
+        "q4_q5_head": QUANT_Q4_Q5_HEAD,
+    }[quant]
+    is_v3 = quant_kind in (QUANT_Q4_0, QUANT_Q5_0, QUANT_Q4_Q5_HEAD)
+    format_version = FORMAT_VERSION_V3 if is_v3 else FORMAT_VERSION_V2
+    compiler_rules = COMPILER_RULES_V3 if is_v3 else COMPILER_RULES_V2
+    head_qk, layer_qk = (
+        (QUANT_Q5_0, QUANT_Q4_0) if quant_kind == QUANT_Q4_Q5_HEAD else (quant_kind, quant_kind)
+    )
 
     vocab_size = int(cfg["vocab_size"])
     n_positions = int(cfg["max_position_embeddings"])
@@ -524,7 +638,7 @@ def compile_sohlm_llama(
     label_hasher.update(f"quant={quant} score_scale={score_scale:.8g}\n".encode("utf-8"))
     if reading_conditioned:
         label_hasher.update(b"reading_conditioned=1\n")
-    label_hasher.update(COMPILER_RULES_V2.encode("utf-8"))
+    label_hasher.update(compiler_rules.encode("utf-8"))
     label = f"{label_prefix}+{label_hasher.hexdigest()[:12]}"
     label_bytes = label.encode("ascii")
     if not (1 <= len(label_bytes) <= 128) or any(not (0x20 <= b <= 0x7E) for b in label_bytes):
@@ -554,21 +668,21 @@ def compile_sohlm_llama(
         append_f32(w_sec, t, pad_align=8)
 
     w_sec = bytearray()
-    append_quant_matrix(w_sec, sd["model.embed_tokens.weight"], quant_kind, (vocab_size, n_embd), 8)
+    append_quant_matrix(w_sec, sd["model.embed_tokens.weight"], head_qk, (vocab_size, n_embd), 8)
     for i in range(n_layer):
         p = f"model.layers.{i}."
         append_norm(p + "input_layernorm.weight")
-        append_quant_matrix(w_sec, sd[p + "self_attn.q_proj.weight"], quant_kind, (n_embd, n_embd), 8)
-        append_quant_matrix(w_sec, sd[p + "self_attn.k_proj.weight"], quant_kind, (kv_dim, n_embd), 8)
-        append_quant_matrix(w_sec, sd[p + "self_attn.v_proj.weight"], quant_kind, (kv_dim, n_embd), 8)
-        append_quant_matrix(w_sec, sd[p + "self_attn.o_proj.weight"], quant_kind, (n_embd, n_embd), 8)
+        append_quant_matrix(w_sec, sd[p + "self_attn.q_proj.weight"], layer_qk, (n_embd, n_embd), 8)
+        append_quant_matrix(w_sec, sd[p + "self_attn.k_proj.weight"], layer_qk, (kv_dim, n_embd), 8)
+        append_quant_matrix(w_sec, sd[p + "self_attn.v_proj.weight"], layer_qk, (kv_dim, n_embd), 8)
+        append_quant_matrix(w_sec, sd[p + "self_attn.o_proj.weight"], layer_qk, (n_embd, n_embd), 8)
         append_norm(p + "post_attention_layernorm.weight")
-        append_quant_matrix(w_sec, sd[p + "mlp.gate_proj.weight"], quant_kind, (n_inner, n_embd), 8)
-        append_quant_matrix(w_sec, sd[p + "mlp.up_proj.weight"], quant_kind, (n_inner, n_embd), 8)
-        append_quant_matrix(w_sec, sd[p + "mlp.down_proj.weight"], quant_kind, (n_embd, n_inner), 8)
+        append_quant_matrix(w_sec, sd[p + "mlp.gate_proj.weight"], layer_qk, (n_inner, n_embd), 8)
+        append_quant_matrix(w_sec, sd[p + "mlp.up_proj.weight"], layer_qk, (n_inner, n_embd), 8)
+        append_quant_matrix(w_sec, sd[p + "mlp.down_proj.weight"], layer_qk, (n_embd, n_inner), 8)
     append_norm("model.norm.weight")
     if untied:
-        append_quant_matrix(w_sec, sd["lm_head.weight"], quant_kind, (vocab_size, n_embd), 8)
+        append_quant_matrix(w_sec, sd["lm_head.weight"], head_qk, (vocab_size, n_embd), 8)
 
     out = bytearray(FIRST_SECTION_MIN_OFFSET_V2)
 
@@ -586,13 +700,13 @@ def compile_sohlm_llama(
 
     file_size = len(out)
 
-    # Fill 80-byte v2 header (bytes 24..32 checksum filled below).
+    # Fill 80-byte v2/v3 header (bytes 24..32 checksum filled below).
     struct.pack_into(
         "<8sIIQQIIIHHIHHIIHHfff",
         out,
         0,
         MAGIC,
-        FORMAT_VERSION_V2,
+        format_version,
         HEADER_SIZE_V2,
         file_size,
         0,
@@ -732,9 +846,15 @@ def verify_against_pytorch(source_dir: Path, sohlm_path: Path, bench_bin: Path) 
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Compile GPT-2 (.sohlm v1) or Llama (.sohlm v2)")
+    ap = argparse.ArgumentParser(
+        description="Compile GPT-2 (.sohlm v1) or Llama (.sohlm v2 / v3)"
+    )
     ap.add_argument("--arch", choices=("gpt2", "llama"), default="gpt2")
-    ap.add_argument("--quant", choices=("q8_0", "q6_0"), default="q8_0")
+    ap.add_argument(
+        "--quant",
+        choices=("q8_0", "q6_0", "q4_0", "q5_0", "q4_q5_head"),
+        default="q8_0",
+    )
     ap.add_argument("--score-scale", type=float, default=1.0)
     ap.add_argument(
         "--reading-conditioned",

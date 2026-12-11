@@ -1,4 +1,4 @@
-//! Local small Japanese GPT-2 / Llama language model reranker (`.sohlm` v1 / v2) for Soh.
+//! Local small Japanese GPT-2 / Llama language model reranker (`.sohlm` v1 / v2 / v3) for Soh.
 //!
 //! Zero external crate dependencies (`std` + `soh-core` only; Apple's system
 //! `Accelerate` framework is linked on macOS for AMX-accelerated `cblas_sgemm`,
@@ -29,15 +29,15 @@ use std::time::{Duration, Instant};
 use soh_core::SentenceReranker;
 
 pub use format::{
-    checksum, encode_sohlm, encode_sohlm_v2, f16_to_f32, f32_to_f16, parse_header,
+    checksum, encode_sohlm, encode_sohlm_v2, encode_sohlm_v3, f16_to_f32, f32_to_f16, parse_header,
     tiny_synthetic_llama_sohlm, tiny_synthetic_sohlm, Header, LayerSpec, LlamaLayerSpec,
     LlamaModelSpec, LmError, LmInfo, ModelSpec, ARCH_GPT2, ARCH_LLAMA, FLAG_ADD_DUMMY_PREFIX,
     FLAG_BYTE_FALLBACK, FLAG_DO_LOWER_CASE, FLAG_ESCAPE_WHITESPACES, FLAG_READING_CONDITIONED,
     FLAG_REMOVE_EXTRA_WHITESPACES, FLAG_UNTIED_LM_HEAD, FLAG_WPE_F16, FORMAT_VERSION,
-    FORMAT_VERSION_V2, HEADER_SIZE, HEADER_SIZE_V2, MAGIC, MAX_LABEL_BYTES, MAX_MODEL_BYTES,
-    PIECE_TYPE_BYTE, PIECE_TYPE_CONTROL, PIECE_TYPE_NORMAL, PIECE_TYPE_UNKNOWN, PIECE_TYPE_UNUSED,
-    PIECE_TYPE_USER_DEFINED, QUANT_Q6_0, QUANT_Q8_0, READING_PREFIX_END_ID,
-    READING_PREFIX_START_ID,
+    FORMAT_VERSION_V2, FORMAT_VERSION_V3, HEADER_SIZE, HEADER_SIZE_V2, HEADER_SIZE_V3, MAGIC,
+    MAX_LABEL_BYTES, MAX_MODEL_BYTES, PIECE_TYPE_BYTE, PIECE_TYPE_CONTROL, PIECE_TYPE_NORMAL,
+    PIECE_TYPE_UNKNOWN, PIECE_TYPE_UNUSED, PIECE_TYPE_USER_DEFINED, QUANT_Q4_0, QUANT_Q4_Q5_HEAD,
+    QUANT_Q5_0, QUANT_Q6_0, QUANT_Q8_0, READING_PREFIX_END_ID, READING_PREFIX_START_ID,
 };
 use format::{inspect_header_prefix, parse_file, ModelWeights};
 
@@ -1428,17 +1428,20 @@ mod tests {
 
     #[test]
     fn synthetic_v2_llama_q8_and_q6_score_scale_context_gqa_and_open_checks() {
-        for &(qk, n_kv, untied) in &[
-            (QUANT_Q8_0, 4u16, true),
-            (QUANT_Q6_0, 4u16, true),
-            (QUANT_Q6_0, 2u16, false),
+        for &(qk, n_kv, untied, expected_ver) in &[
+            (QUANT_Q8_0, 4u16, true, FORMAT_VERSION_V2),
+            (QUANT_Q6_0, 4u16, true, FORMAT_VERSION_V2),
+            (QUANT_Q6_0, 2u16, false, FORMAT_VERSION_V2),
+            (QUANT_Q4_0, 4u16, true, FORMAT_VERSION_V3),
+            (QUANT_Q5_0, 2u16, false, FORMAT_VERSION_V3),
+            (QUANT_Q4_Q5_HEAD, 4u16, true, FORMAT_VERSION_V3),
         ] {
             let bytes_s1 = tiny_synthetic_llama_sohlm("v2-llama-s1+0001", qk, n_kv, untied, 1.0);
             let bytes_s2 = tiny_synthetic_llama_sohlm("v2-llama-s2+0001", qk, n_kv, untied, 1.19);
-            let lm1 = SohLm::from_bytes(bytes_s1).expect("open v2 scale=1.0");
-            let lm2 = SohLm::from_bytes(bytes_s2.clone()).expect("open v2 scale=1.19");
+            let lm1 = SohLm::from_bytes(bytes_s1).expect("open v2/v3 scale=1.0");
+            let lm2 = SohLm::from_bytes(bytes_s2.clone()).expect("open v2/v3 scale=1.19");
 
-            assert_eq!(lm2.info().version, FORMAT_VERSION_V2);
+            assert_eq!(lm2.info().version, expected_ver);
             assert_eq!(lm2.info().arch_kind, ARCH_LLAMA);
             assert_eq!(lm2.info().quant_kind, qk);
             assert_eq!(lm2.info().n_kv_head, n_kv);
@@ -1522,7 +1525,13 @@ mod tests {
 
     #[test]
     fn score_candidates_relative_matches_exact_deltas_and_skips_shared_prefix() {
-        for qk in [QUANT_Q8_0, QUANT_Q6_0] {
+        for qk in [
+            QUANT_Q8_0,
+            QUANT_Q6_0,
+            QUANT_Q4_0,
+            QUANT_Q5_0,
+            QUANT_Q4_Q5_HEAD,
+        ] {
             let lm = SohLm::from_bytes(tiny_synthetic_llama_sohlm("test-rel", qk, 2, true, 1.19))
                 .expect("load synthetic llama v2");
 
@@ -2469,7 +2478,13 @@ mod tests {
 
     #[test]
     fn conversion_scoped_prefix_kv_cache_matches_uncached_deltas_and_zeroizes_on_exit() {
-        for quant in [QUANT_Q8_0, QUANT_Q6_0] {
+        for quant in [
+            QUANT_Q8_0,
+            QUANT_Q6_0,
+            QUANT_Q4_0,
+            QUANT_Q5_0,
+            QUANT_Q4_Q5_HEAD,
+        ] {
             let bytes =
                 tiny_synthetic_llama_sohlm("test-kv-cache+123456789abc", quant, 1, true, 1.19);
             let lm = SohLm::from_bytes(bytes).expect("open synthetic llama");

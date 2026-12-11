@@ -14,14 +14,50 @@
 //!   before the closure borrows can return or unwind, and [`Drop`] cleanly
 //!   joins every worker thread when [`crate::SohLm`] is freed.
 
-use std::cell::Cell;
+use std::cell::{Cell, UnsafeCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    fn sysctlbyname(
+        name: *const core::ffi::c_char,
+        oldp: *mut core::ffi::c_void,
+        oldlenp: *mut usize,
+        newp: *const core::ffi::c_void,
+        newlen: usize,
+    ) -> i32;
+}
+
+/// Queries Apple Silicon Performance-core (`perflevel0`) count once via Darwin
+/// `sysctlbyname("hw.perflevel0.physicalcpu")`. Returns `None` on Intel Macs.
+#[cfg(target_os = "macos")]
+fn macos_perf_core_count() -> Option<usize> {
+    use std::sync::OnceLock;
+    static P_CORES: OnceLock<Option<usize>> = OnceLock::new();
+    *P_CORES.get_or_init(|| {
+        let mut count: i32 = 0;
+        let mut size = core::mem::size_of::<i32>();
+        // SAFETY: `"hw.perflevel0.physicalcpu\0"` is NUL-terminated, `count` and
+        // `size` are valid stack pointers matching `sizeof(i32)`, and `newp` is null.
+        let rc = unsafe {
+            sysctlbyname(
+                c"hw.perflevel0.physicalcpu".as_ptr(),
+                (&mut count as *mut i32).cast::<core::ffi::c_void>(),
+                &mut size,
+                core::ptr::null(),
+                0,
+            )
+        };
+        if rc == 0 && count >= 2 {
+            Some(count as usize)
+        } else {
+            None
+        }
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -78,8 +114,9 @@ fn ensure_interactive_thread_qos() {
     }
 }
 
-/// Maximum cached capacity per per-worker tile scratch vector.
-const MAX_WORKER_TILE_FLOATS: usize = 1024 * 1024 + 65_536;
+/// Maximum cached capacity per per-worker tile scratch vector (~8.25 MiB so
+/// `d = 1024, n_inner = 3584` stripes never reallocate across conversions).
+const MAX_WORKER_TILE_FLOATS: usize = 2 * 1024 * 1024 + 65_536;
 
 /// Reusable per-thread tile buffers owned privately by each worker thread (and
 /// by the caller thread for task 0). Never holds user text.
@@ -87,6 +124,9 @@ const MAX_WORKER_TILE_FLOATS: usize = 1024 * 1024 + 65_536;
 pub(crate) struct WorkerScratch {
     pub w_tile: Vec<f32>,
     pub y_tile: Vec<f32>,
+    pub row_max: Vec<f32>,
+    pub row_sum_exp: Vec<f32>,
+    pub target_hits: Vec<(usize, f32)>,
 }
 
 impl WorkerScratch {
@@ -98,6 +138,18 @@ impl WorkerScratch {
         if self.y_tile.capacity() > MAX_WORKER_TILE_FLOATS {
             self.y_tile.clear();
             self.y_tile.shrink_to(MAX_WORKER_TILE_FLOATS);
+        }
+        if self.row_max.capacity() > 4096 {
+            self.row_max.clear();
+            self.row_max.shrink_to(4096);
+        }
+        if self.row_sum_exp.capacity() > 4096 {
+            self.row_sum_exp.clear();
+            self.row_sum_exp.shrink_to(4096);
+        }
+        if self.target_hits.capacity() > 4096 {
+            self.target_hits.clear();
+            self.target_hits.shrink_to(4096);
         }
     }
 }
@@ -113,19 +165,77 @@ struct RawJob {
 // can dereference `data` after `execute` returns or unwinds.
 unsafe impl Send for RawJob {}
 
-struct PoolState {
-    generation: u64,
-    active_workers: usize,
-    done_count: usize,
-    panicked: bool,
-    shutdown: bool,
-    job: Option<RawJob>,
+/// Zero busy-spin on macOS XNU so `QOS_CLASS_USER_INTERACTIVE` worker threads
+/// never trigger XNU CPU-budget demotion onto Efficiency (E) cores; bounded
+/// micro-spin (`4,096` iters) only on non-macOS OSes without XNU QoS demotion.
+#[cfg(target_os = "macos")]
+const WORKER_BATCH_SPIN_ITERS: usize = 0;
+#[cfg(not(target_os = "macos"))]
+const WORKER_BATCH_SPIN_ITERS: usize = 4_096;
+
+#[cfg(target_os = "macos")]
+const CALLER_SPIN_ITERS: usize = 0;
+#[cfg(not(target_os = "macos"))]
+const CALLER_SPIN_ITERS: usize = 4_096;
+
+#[repr(align(64))]
+struct WorkerPark {
+    parked: AtomicBool,
+    mutex: Mutex<()>,
+    cv: Condvar,
+}
+
+impl WorkerPark {
+    fn new() -> Self {
+        Self {
+            parked: AtomicBool::new(false),
+            mutex: Mutex::new(()),
+            cv: Condvar::new(),
+        }
+    }
+}
+
+#[repr(align(64))]
+struct CallerPark {
+    waiting: AtomicBool,
+    mutex: Mutex<()>,
+    cv: Condvar,
 }
 
 struct SharedPool {
-    state: Mutex<PoolState>,
-    work_cv: Condvar,
-    done_cv: Condvar,
+    /// Packed `(generation << 8) | (active_workers & 0xFF)` so every worker
+    /// observes `(generation, active_workers)` atomically in a single 64-bit load.
+    gen_and_active: AtomicU64,
+    atomic_done: AtomicUsize,
+    atomic_panicked: AtomicBool,
+    shutdown: AtomicBool,
+    batch_depth: AtomicUsize,
+    job_slot: UnsafeCell<Option<RawJob>>,
+    worker_parks: Vec<WorkerPark>,
+    caller_park: CallerPark,
+}
+
+// SAFETY: Every field except `job_slot` is `Sync`. `job_slot` is written solely
+// by the exclusive `&mut LmPool` owner (`execute` / `Drop`) while zero active
+// workers are reading it (`JoinGuard` waits until all `active_workers` in
+// `0..active_workers` complete and increment `atomic_done` before returning;
+// workers with `worker_idx >= active_workers` inspect the packed `gen_and_active`
+// word and never touch `job_slot`). Publication uses `Ordering::SeqCst`.
+unsafe impl Sync for SharedPool {}
+
+/// Stack-scoped guard keeping persistent LM workers hot in bounded userspace
+/// spin between consecutive layer projections of a single forward pass, then
+/// immediately returning them to `Condvar` sleep (`0%` idle CPU) on drop.
+pub(crate) struct BatchSpinGuard {
+    shared: Option<Arc<SharedPool>>,
+}
+
+impl Drop for BatchSpinGuard {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.take() {
+            shared.batch_depth.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -146,6 +256,7 @@ fn wait_unpoisoned<'a, T>(cv: &Condvar, g: MutexGuard<'a, T>) -> MutexGuard<'a, 
 pub(crate) struct LmPool {
     shared: Arc<SharedPool>,
     workers: Vec<JoinHandle<()>>,
+    next_gen: u64,
 }
 
 impl LmPool {
@@ -153,20 +264,22 @@ impl LmPool {
     /// `total_threads.saturating_sub(1)` persistent background workers).
     /// Passing `0` or `1` spawns zero background threads.
     pub(crate) fn new(total_threads: usize) -> LmPool {
+        let bg_count = total_threads.saturating_sub(1).min(255);
         let shared = Arc::new(SharedPool {
-            state: Mutex::new(PoolState {
-                generation: 0,
-                active_workers: 0,
-                done_count: 0,
-                panicked: false,
-                shutdown: false,
-                job: None,
-            }),
-            work_cv: Condvar::new(),
-            done_cv: Condvar::new(),
+            gen_and_active: AtomicU64::new(0),
+            atomic_done: AtomicUsize::new(0),
+            atomic_panicked: AtomicBool::new(false),
+            shutdown: AtomicBool::new(false),
+            batch_depth: AtomicUsize::new(0),
+            job_slot: UnsafeCell::new(None),
+            worker_parks: (0..bg_count).map(|_| WorkerPark::new()).collect(),
+            caller_park: CallerPark {
+                waiting: AtomicBool::new(false),
+                mutex: Mutex::new(()),
+                cv: Condvar::new(),
+            },
         });
 
-        let bg_count = total_threads.saturating_sub(1);
         let mut workers = Vec::with_capacity(bg_count);
         for worker_idx in 0..bg_count {
             let shared_clone = Arc::clone(&shared);
@@ -176,7 +289,11 @@ impl LmPool {
                 Err(_) => break,
             }
         }
-        LmPool { shared, workers }
+        LmPool {
+            shared,
+            workers,
+            next_gen: 0,
+        }
     }
 
     /// Creates a single-threaded no-op pool (zero background threads).
@@ -189,6 +306,29 @@ impl LmPool {
     #[inline]
     pub(crate) fn total_threads(&self) -> usize {
         1 + self.workers.len()
+    }
+
+    /// Enters a stack-scoped forward-pass batch: wakes parked workers once up
+    /// front so they overlap thread wakeup with trie/embedding setup, keeps
+    /// intra-pass projections lock-free, and parks workers immediately on drop.
+    #[inline]
+    pub(crate) fn enter_batch(&self) -> BatchSpinGuard {
+        ensure_interactive_thread_qos();
+        if self.workers.is_empty() {
+            return BatchSpinGuard { shared: None };
+        }
+        let prev = self.shared.batch_depth.fetch_add(1, Ordering::SeqCst);
+        if prev == 0 && WORKER_BATCH_SPIN_ITERS > 0 {
+            for wp in &self.shared.worker_parks {
+                if wp.parked.load(Ordering::SeqCst) {
+                    let _g = lock_unpoisoned(&wp.mutex);
+                    wp.cv.notify_one();
+                }
+            }
+        }
+        BatchSpinGuard {
+            shared: Some(Arc::clone(&self.shared)),
+        }
     }
 
     /// Executes `f(task_idx, scratch)` for every `task_idx in 0..total_tasks`,
@@ -225,17 +365,29 @@ impl LmPool {
         }
 
         let active_workers = (total_tasks - 1).min(self.workers.len());
-        {
-            let mut st = lock_unpoisoned(&self.shared.state);
-            st.job = Some(RawJob {
+        self.next_gen = self.next_gen.wrapping_add(1) & 0x00FF_FFFF_FFFF_FFFF;
+        if self.next_gen == 0 {
+            self.next_gen = 1;
+        }
+
+        // SAFETY: `&mut self` guarantees exclusive writer access, and any prior
+        // `JoinGuard` has already observed all prior active workers complete.
+        unsafe {
+            *self.shared.job_slot.get() = Some(RawJob {
                 data: (&f as *const F).cast::<()>(),
                 call: invoke::<F>,
             });
-            st.active_workers = active_workers;
-            st.done_count = 0;
-            st.panicked = false;
-            st.generation = st.generation.wrapping_add(1);
-            self.shared.work_cv.notify_all();
+        }
+        self.shared.atomic_done.store(0, Ordering::Relaxed);
+        self.shared.atomic_panicked.store(false, Ordering::Relaxed);
+        let packed = (self.next_gen << 8) | (active_workers as u64);
+        self.shared.gen_and_active.store(packed, Ordering::SeqCst);
+
+        for wp in &self.shared.worker_parks[..active_workers] {
+            if wp.parked.load(Ordering::SeqCst) {
+                let _g = lock_unpoisoned(&wp.mutex);
+                wp.cv.notify_one();
+            }
         }
 
         // Stack-bound guard ensures workers always finish before `&f` leaves
@@ -269,13 +421,27 @@ impl JoinGuard<'_> {
         if self.finished {
             return false;
         }
-        let mut st = lock_unpoisoned(&self.shared.state);
-        while st.done_count < self.active_workers {
-            st = wait_unpoisoned(&self.shared.done_cv, st);
+        let mut spins = 0usize;
+        while self.shared.atomic_done.load(Ordering::Acquire) < self.active_workers {
+            if spins < CALLER_SPIN_ITERS {
+                core::hint::spin_loop();
+                spins += 1;
+            } else {
+                let mut g = lock_unpoisoned(&self.shared.caller_park.mutex);
+                self.shared.caller_park.waiting.store(true, Ordering::SeqCst);
+                while self.shared.atomic_done.load(Ordering::SeqCst) < self.active_workers {
+                    g = wait_unpoisoned(&self.shared.caller_park.cv, g);
+                }
+                self.shared.caller_park.waiting.store(false, Ordering::Relaxed);
+                break;
+            }
         }
-        let panicked = st.panicked;
-        st.job = None;
-        st.active_workers = 0;
+        let panicked = self.shared.atomic_panicked.load(Ordering::Acquire);
+        // SAFETY: All `active_workers` in `0..self.active_workers` have reached
+        // `atomic_done`, so zero workers are reading `job_slot`.
+        unsafe {
+            *self.shared.job_slot.get() = None;
+        }
         self.finished = true;
         panicked
     }
@@ -296,12 +462,11 @@ impl Drop for LmPool {
         if self.workers.is_empty() {
             return;
         }
-        {
-            let mut st = lock_unpoisoned(&self.shared.state);
-            st.shutdown = true;
-            st.job = None;
-            st.active_workers = 0;
-            self.shared.work_cv.notify_all();
+        self.shared.batch_depth.store(0, Ordering::SeqCst);
+        self.shared.shutdown.store(true, Ordering::SeqCst);
+        for wp in &self.shared.worker_parks {
+            let _g = lock_unpoisoned(&wp.mutex);
+            wp.cv.notify_one();
         }
         for handle in self.workers.drain(..) {
             let _ = handle.join();
@@ -314,24 +479,55 @@ fn worker_loop(worker_idx: usize, shared: Arc<SharedPool>) {
     let mut local_scratch = WorkerScratch::default();
     let mut seen_gen = 0u64;
     loop {
-        let (job, active_workers) = {
-            let mut st = lock_unpoisoned(&shared.state);
-            while !st.shutdown && st.generation == seen_gen {
-                st = wait_unpoisoned(&shared.work_cv, st);
+        let mut spun = 0usize;
+        let (cur_gen, active_workers) = loop {
+            if shared.shutdown.load(Ordering::Acquire) {
+                return;
             }
-            if st.shutdown {
-                break;
+            let ga = shared.gen_and_active.load(Ordering::SeqCst);
+            let g = ga >> 8;
+            if g != seen_gen {
+                break (g, (ga & 0xFF) as usize);
             }
-            seen_gen = st.generation;
-            (st.job, st.active_workers)
+            if shared.batch_depth.load(Ordering::Relaxed) > 0 && spun < WORKER_BATCH_SPIN_ITERS {
+                core::hint::spin_loop();
+                spun += 1;
+                continue;
+            }
+            let spun_out_in_batch = spun >= WORKER_BATCH_SPIN_ITERS;
+            let wp = &shared.worker_parks[worker_idx];
+            let mut guard = lock_unpoisoned(&wp.mutex);
+            wp.parked.store(true, Ordering::SeqCst);
+            loop {
+                if shared.shutdown.load(Ordering::SeqCst) {
+                    wp.parked.store(false, Ordering::Relaxed);
+                    return;
+                }
+                let ga_now = shared.gen_and_active.load(Ordering::SeqCst);
+                if (ga_now >> 8) != seen_gen {
+                    wp.parked.store(false, Ordering::Relaxed);
+                    break;
+                }
+                if !spun_out_in_batch && shared.batch_depth.load(Ordering::SeqCst) > 0 {
+                    wp.parked.store(false, Ordering::Relaxed);
+                    break;
+                }
+                guard = wait_unpoisoned(&wp.cv, guard);
+            }
+            spun = 0;
         };
 
+        seen_gen = cur_gen;
         if worker_idx < active_workers {
+            // SAFETY: `worker_idx < active_workers` for generation `cur_gen`,
+            // so `JoinGuard` cannot finish or mutate `job_slot` until this
+            // worker increments `atomic_done` below.
+            let job = unsafe { *shared.job_slot.get() };
             let mut did_panic = false;
             if let Some(job) = job {
                 let res = catch_unwind(AssertUnwindSafe(|| {
                     // SAFETY: `JoinGuard` in `LmPool::execute` waits until
-                    // `done_count == active_workers` before returning or
+                    // `atomic_done == active_workers` before returning or
                     // unwinding, so `job.data` is valid throughout this call.
                     unsafe {
                         (job.call)(job.data, worker_idx + 1, &mut local_scratch);
@@ -342,13 +538,13 @@ fn worker_loop(worker_idx: usize, shared: Arc<SharedPool>) {
                 }
                 local_scratch.shrink_if_oversized();
             }
-            let mut st = lock_unpoisoned(&shared.state);
             if did_panic {
-                st.panicked = true;
+                shared.atomic_panicked.store(true, Ordering::Release);
             }
-            st.done_count += 1;
-            if st.done_count == st.active_workers {
-                shared.done_cv.notify_one();
+            let done = shared.atomic_done.fetch_add(1, Ordering::SeqCst) + 1;
+            if done == active_workers && shared.caller_park.waiting.load(Ordering::SeqCst) {
+                let _g = lock_unpoisoned(&shared.caller_park.mutex);
+                shared.caller_park.cv.notify_one();
             }
         }
     }
@@ -362,10 +558,11 @@ fn worker_loop(worker_idx: usize, shared: Arc<SharedPool>) {
 /// - Respects optional `SOH_LM_THREADS` (`1..=8`) when explicitly set.
 /// - In unoptimized debug builds (`cfg!(debug_assertions)`), defaults to `1` so
 ///   concurrent `cargo test` harnesses do not oversubscribe cores.
-/// - On macOS (`Accelerate`), activates `(cpus / 3).clamp(2, 4)` P-core workers
-///   when `VECLIB_MAXIMUM_THREADS=1` is set (as `Soh.app` / `SohDev.app` set at
-///   startup), falling back to `1` otherwise so `Accelerate`'s internal thread
-///   pool is never nested `N × M`.
+/// - On macOS (`Accelerate`), keeps `n_embd < 768` (`d = 384 / 512`) on a single
+///   hot P-core (`1` thread, zero `Condvar` barrier overhead on Apple AMX), and
+///   activates `p_cores.clamp(2, 6)` P-core workers for wide `n_embd >= 768`
+///   models when `VECLIB_MAXIMUM_THREADS=1` is set (falling back to `1` otherwise
+///   so `Accelerate`'s internal thread pool is never nested `N × M`).
 /// - On non-macOS `--no-cblas` release targets, uses `cpus` on 2..=4 logical-CPU
 ///   hosts (4-core desktops / 4-vCPU VMs) and `(cpus / 2).clamp(4, 6)` on >4-CPU
 ///   SMT systems.
@@ -389,11 +586,17 @@ pub(crate) fn recommended_threads(n_embd: usize) -> usize {
         }
         #[cfg(target_os = "macos")]
         {
+            if n_embd < 768 {
+                return 1;
+            }
             let veclib_single = std::env::var("VECLIB_MAXIMUM_THREADS")
                 .ok()
                 .is_some_and(|v| v.trim() == "1");
             if !veclib_single {
                 return 1;
+            }
+            if let Some(p_cores) = macos_perf_core_count() {
+                return p_cores.clamp(2, 6);
             }
             let cpus = thread::available_parallelism()
                 .map(usize::from)
@@ -482,5 +685,29 @@ mod tests {
             ok.fetch_add(1, Ordering::Relaxed);
         });
         assert_eq!(ok.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn batch_spin_guard_dispatches_varying_stripes_and_parks_on_drop() {
+        let mut pool = LmPool::new(6);
+        let mut caller_scratch = WorkerScratch::default();
+        {
+            let _batch = pool.enter_batch();
+            for tasks in [6usize, 2, 5, 3, 8, 4, 6] {
+                let acc = AtomicUsize::new(0);
+                pool.execute(tasks, &mut caller_scratch, |tid, _| {
+                    acc.fetch_add(tid + 1, Ordering::Relaxed);
+                });
+                assert_eq!(acc.load(Ordering::Relaxed), tasks * (tasks + 1) / 2);
+            }
+        }
+        assert_eq!(pool.shared.batch_depth.load(Ordering::SeqCst), 0);
+
+        // After BatchSpinGuard drops, standalone execute wakes parked workers cleanly.
+        let acc = AtomicUsize::new(0);
+        pool.execute(6, &mut caller_scratch, |tid, _| {
+            acc.fetch_add(tid + 1, Ordering::Relaxed);
+        });
+        assert_eq!(acc.load(Ordering::Relaxed), 21);
     }
 }

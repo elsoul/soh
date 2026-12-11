@@ -27,11 +27,11 @@ source "$HOME/.cargo/env"
 ## 2. Build Dictionary, Local LM, and `ibus-engine-soh`
 
 ```bash
-# 1. Fetch & compile pinned open-source system dictionary (~95 MB)
+# 1. Fetch & compile pinned open-source system dictionary (~109 MB, rules 15)
 ./scripts/build-dictionary.sh --fetch
 
-# 2. Fetch SHA-256 verified Soh-LM v2 (102.4 MB Q8_0, 100% Apache-2.0; no Python required)
-#    (or pass `--v1` for the compact 39.2 MB Soh-LM v1 model)
+# 2. Fetch SHA-256 verified Soh-LM v5 (102.4 MB Q8_0, 100% Apache-2.0; no Python required)
+#    (or pass `--v4`, `--v2`, or `--v1` for the compact 39.2 MB Soh-LM v1 model)
 ./scripts/build-lm.sh --fetch
 
 # 3. Build libsoh_ffi.a + ibus-engine-soh + stage notices (zero-dep AVX2+FMA default)

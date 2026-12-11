@@ -1278,7 +1278,7 @@ fn main() {
     let total_prot_ok = prot0_ok + protm_ok + protvc_ok;
     let total_prot_n = prot0_n + protm_n + protvc_n;
 
-    println!("\n=== Stray Consonant Recovery Summary (Soh-LM v2) ===");
+    println!("\n=== Stray Consonant & V-C Transposition Recovery Summary ===");
     println!(
         "Intra-word typos:      {intra_ok}/{intra_n} ({:.1}%)",
         100.0 * intra_ok as f64 / intra_n as f64

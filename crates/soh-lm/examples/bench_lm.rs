@@ -478,6 +478,10 @@ impl SentenceReranker for TimedLm {
         self.inner.end_conversion_scope();
     }
 
+    fn conversion_deadline_override_ms(&self) -> Option<u32> {
+        self.inner.conversion_deadline_override_ms()
+    }
+
     fn label(&self) -> &str {
         self.inner.label()
     }

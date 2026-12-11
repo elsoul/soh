@@ -1,6 +1,6 @@
 # Linux IBus Host Architecture (`ibus-engine-soh`)
 
-Updated: 2026-12-07. ABI: `SOH_ABI_VERSION = 6` ([`include/soh_core.h`](../../include/soh_core.h)).
+Updated: 2026-12-11. ABI: `SOH_ABI_VERSION = 6` ([`include/soh_core.h`](../../include/soh_core.h)).
 
 ## 1. Design Principles
 
@@ -29,6 +29,6 @@ Updated: 2026-12-07. ABI: `SOH_ABI_VERSION = 6` ([`include/soh_core.h`](../../in
 
 ## 3. Linux CPU Acceleration (`crates/soh-lm/src/gemm/`)
 
-- **Default (`--no-cblas`, zero external library)**: runtime-dispatched x86_64 **AVX2+FMA** L1-tiled `3×4` Q8 GEMM and parallel `lm_head` kernels (`crates/soh-lm/src/gemm/{mod,avx2}.rs`: `sgemm_nt`, `sgemm_nt_q8`, `unpack_i8_to_f32`, `vma_f32`, `lm_head_tile_lse_row`) driven by Soh's bounded worker pool (`LmPool`, default up to 4 threads), cleanly falling back to scalar Rust on non-AVX2 CPUs.
+- **Default (`--no-cblas`, zero external library)**: runtime-dispatched x86_64 **AVX2+FMA** L1-tiled `3×4` `Q8_0`/`Q6_0`/`Q5_0`/`Q4_0` GEMM (and `aarch64` NEON on ARM64 Linux) plus parallel `lm_head` kernels (`crates/soh-lm/src/gemm/{mod,avx2,neon}.rs`: `sgemm_nt`, `sgemm_nt_q8`, `sgemm_nt_q6`, `sgemm_nt_q5`, `sgemm_nt_q4`, `unpack_i8_to_f32`, `vma_f32`, `lm_head_tile_lse_row`) driven by Soh's bounded worker pool (`LmPool`, default up to 4 threads), cleanly falling back to scalar Rust on non-AVX2 CPUs.
 - **Optional `--features cblas` (`./linux/scripts/build.sh --cblas`)**: links system `libopenblas` for `cblas_sgemm` while keeping AVX2+FMA unpack/VMA/LSE kernels.
 - macOS `Accelerate` paths (`#[cfg(target_os = "macos")]`) remain completely unchanged.

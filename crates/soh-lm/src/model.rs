@@ -12,18 +12,21 @@
 //! each node attends only to its ancestors, producing mathematically identical
 //! activations while cutting FLOPs by 1.5–2.5x on realistic Japanese sentences.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 
 use crate::format::{
     f16_to_f32, f32_at, u16_at, Gpt2Weights, Header, LlamaWeights, ModelWeights, QuantMatrixRef,
 };
 use crate::gemm::{
+    add_inplace_parallel, apply_rope_split_half_parallel, causal_attention_tree_gqa_parallel,
     fast_exp_neg, linear_quant_group, lm_head_tile_lse_row, lm_head_tile_lse_row_unscaled,
-    sgemm_nt, sgemm_nt_q8, swiglu_inplace_fast, tile_rows_for_lm_head, unpack_q6_0_to_f32,
+    rms_norm_parallel, sgemm_nt_q4, sgemm_nt_q5, sgemm_nt_q6, sgemm_nt_q8, swiglu_inplace_parallel,
+    tile_rows_for_lm_head, unpack_q4_0_to_f32, unpack_q5_0_to_f32, unpack_q6_0_to_f32,
     LinearTarget,
 };
+#[cfg(test)]
+use crate::gemm::swiglu_inplace_fast;
 use crate::pool::{LmPool, WorkerScratch};
 
 const LAYER_NORM_EPS: f32 = 1e-5;
@@ -281,6 +284,10 @@ pub(crate) struct ScratchBuffers {
     attn_scores: Vec<f32>,
     rope_cos: Vec<f32>,
     rope_sin: Vec<f32>,
+    lm_shard_max_bits: Vec<AtomicU32>,
+    lm_shard_sum_bits: Vec<AtomicU32>,
+    lm_shard_ok: Vec<AtomicBool>,
+    lm_target_bits: Vec<AtomicU32>,
     pub(crate) kv_cache: PrefixKvCache,
     worker_scratch: WorkerScratch,
     pool: LmPool,
@@ -305,6 +312,10 @@ impl ScratchBuffers {
             attn_scores: Vec::new(),
             rope_cos: Vec::new(),
             rope_sin: Vec::new(),
+            lm_shard_max_bits: Vec::new(),
+            lm_shard_sum_bits: Vec::new(),
+            lm_shard_ok: Vec::new(),
+            lm_target_bits: Vec::new(),
             kv_cache: PrefixKvCache::default(),
             worker_scratch: WorkerScratch::default(),
             pool: LmPool::new(total_threads),
@@ -546,6 +557,11 @@ pub(crate) fn score_sequences_with_stats_cached(
             },
         ));
     }
+
+    // Wake persistent P-core workers once up front so thread wakeup overlaps
+    // KV-cache/embedding setup and all intra-pass projections stay lock-free;
+    // drops automatically on return so workers sleep at 0% idle CPU.
+    let _batch_guard = scratch.pool.enter_batch();
 
     // Match local prefix-tree nodes against the intra-conversion Llama trie
     // cache (`0..hit_count`) and stably partition hits before misses so every
@@ -816,13 +832,6 @@ pub(crate) fn score_sequences_with_stats_cached(
                 target_logits[slot_idx] = val;
             }
         } else {
-            struct ShardOut {
-                row_max: Vec<f32>,
-                row_sum_exp: Vec<f32>,
-                target_hits: Vec<(usize, f32)>,
-                ok: bool,
-            }
-
             let blocks = vocab_size.div_ceil(4);
             let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
             for tid in 0..threads {
@@ -836,17 +845,51 @@ pub(crate) fn score_sequences_with_stats_cached(
             }
 
             let task_count = ranges.len();
-            let shard_slots: Vec<Mutex<Option<ShardOut>>> =
-                (0..task_count).map(|_| Mutex::new(None)).collect();
+            let total_shard_rows = task_count * unswept_count;
+            if scratch.lm_shard_max_bits.len() < total_shard_rows {
+                scratch
+                    .lm_shard_max_bits
+                    .resize_with(total_shard_rows, || AtomicU32::new(0));
+            }
+            if scratch.lm_shard_sum_bits.len() < total_shard_rows {
+                scratch
+                    .lm_shard_sum_bits
+                    .resize_with(total_shard_rows, || AtomicU32::new(0));
+            }
+            if scratch.lm_shard_ok.len() < task_count {
+                scratch
+                    .lm_shard_ok
+                    .resize_with(task_count, || AtomicBool::new(false));
+            }
+            if scratch.lm_target_bits.len() < targets.len() {
+                scratch
+                    .lm_target_bits
+                    .resize_with(targets.len(), || AtomicU32::new(0));
+            }
+            for (slot_idx, &v) in target_logits.iter().enumerate() {
+                scratch.lm_target_bits[slot_idx].store(v.to_bits(), Ordering::Relaxed);
+            }
+
+            let shard_max_bits = &scratch.lm_shard_max_bits[..total_shard_rows];
+            let shard_sum_bits = &scratch.lm_shard_sum_bits[..total_shard_rows];
+            let shard_ok = &scratch.lm_shard_ok[..task_count];
+            let target_bits = &scratch.lm_target_bits[..targets.len()];
+            let slot_map_ref: &[usize] = &filtered_slot_map;
             let aborted = AtomicBool::new(false);
 
             scratch
                 .pool
                 .execute(task_count, &mut scratch.worker_scratch, |tid, ws| {
                     let (v0, v1) = ranges[tid];
-                    let mut local_max = vec![f32::NEG_INFINITY; unswept_count];
-                    let mut local_sum = vec![0.0f32; unswept_count];
-                    let mut local_hits = Vec::new();
+                    let mut local_max = core::mem::take(&mut ws.row_max);
+                    let mut local_sum = core::mem::take(&mut ws.row_sum_exp);
+                    let mut local_hits = core::mem::take(&mut ws.target_hits);
+                    local_max.clear();
+                    local_max.resize(unswept_count, f32::NEG_INFINITY);
+                    local_sum.clear();
+                    local_sum.resize(unswept_count, 0.0);
+                    local_hits.clear();
+
                     let ok = sweep_lm_head_shard(
                         buf,
                         lm_head_weight,
@@ -866,39 +909,41 @@ pub(crate) fn score_sequences_with_stats_cached(
                     );
                     if !ok {
                         aborted.store(true, Ordering::Relaxed);
+                    } else {
+                        let base = tid * unswept_count;
+                        for r in 0..unswept_count {
+                            shard_max_bits[base + r]
+                                .store(local_max[r].to_bits(), Ordering::Relaxed);
+                            shard_sum_bits[base + r]
+                                .store(local_sum[r].to_bits(), Ordering::Relaxed);
+                        }
+                        for &(hit_idx, val) in &local_hits {
+                            let slot_idx = if cached_lse_nodes > 0 {
+                                slot_map_ref[hit_idx]
+                            } else {
+                                hit_idx
+                            };
+                            target_bits[slot_idx].store(val.to_bits(), Ordering::Relaxed);
+                        }
                     }
-                    if let Ok(mut slot) = shard_slots[tid].lock() {
-                        *slot = Some(ShardOut {
-                            row_max: local_max,
-                            row_sum_exp: local_sum,
-                            target_hits: local_hits,
-                            ok,
-                        });
-                    }
+                    shard_ok[tid].store(ok, Ordering::Relaxed);
+
+                    ws.row_max = local_max;
+                    ws.row_sum_exp = local_sum;
+                    ws.target_hits = local_hits;
                 });
 
             if aborted.load(Ordering::Relaxed) {
                 return None;
             }
-            for slot in &shard_slots {
-                let Ok(mut guard) = slot.lock() else {
-                    return None;
-                };
-                let shard = guard.take()?;
-                if !shard.ok {
+            for tid in 0..task_count {
+                if !shard_ok[tid].load(Ordering::Relaxed) {
                     return None;
                 }
-                for (hit_idx, val) in shard.target_hits {
-                    let slot_idx = if cached_lse_nodes > 0 {
-                        filtered_slot_map[hit_idx]
-                    } else {
-                        hit_idx
-                    };
-                    target_logits[slot_idx] = val;
-                }
+                let base = tid * unswept_count;
                 for r in 0..unswept_count {
-                    let m_s = shard.row_max[r];
-                    let s_s = shard.row_sum_exp[r];
+                    let m_s = f32::from_bits(shard_max_bits[base + r].load(Ordering::Relaxed));
+                    let s_s = f32::from_bits(shard_sum_bits[base + r].load(Ordering::Relaxed));
                     if !m_s.is_finite() {
                         continue;
                     }
@@ -912,6 +957,9 @@ pub(crate) fn score_sequences_with_stats_cached(
                     row_max[r] = new_max;
                     row_sum_exp[r] = carry + s_s * fast_exp_neg(m_s - new_max);
                 }
+            }
+            for (slot_idx, dst) in target_logits.iter_mut().enumerate() {
+                *dst = f32::from_bits(target_bits[slot_idx].load(Ordering::Relaxed));
             }
         }
     }
@@ -992,11 +1040,17 @@ fn sweep_lm_head_shard(
 ) -> bool {
     let span = vocab_end - vocab_start;
     let max_tn = tile_n.min(span);
-    let q8_neon_direct = cfg!(all(target_arch = "aarch64", target_endian = "little"))
-        && (cfg!(all(not(target_os = "macos"), not(feature = "cblas"))) || lm_u_count <= 3)
-        && matches!(lm_head_weight, QuantMatrixRef::Q8(_));
+    let neon_direct = cfg!(all(target_arch = "aarch64", target_endian = "little"))
+        && (cfg!(all(not(target_os = "macos"), not(feature = "cblas")))
+            || (matches!(lm_head_weight, QuantMatrixRef::Q8(_)) && lm_u_count <= 3)
+            || (matches!(lm_head_weight, QuantMatrixRef::Q6(_))
+                && lm_u_count <= crate::gemm::MACOS_FUSED_NEON_Q6_MAX_M)
+            || (matches!(lm_head_weight, QuantMatrixRef::Q4(_))
+                && lm_u_count <= crate::gemm::MACOS_FUSED_NEON_MAX_M)
+            || (matches!(lm_head_weight, QuantMatrixRef::Q5(_))
+                && lm_u_count <= crate::gemm::MACOS_FUSED_NEON_Q5_MAX_M));
 
-    if !q8_neon_direct && ws.w_tile.len() < max_tn * c {
+    if !neon_direct && ws.w_tile.len() < max_tn * c {
         ws.w_tile.resize(max_tn * c, 0.0);
     }
     if ws.y_tile.len() < lm_u_count * max_tn {
@@ -1055,18 +1109,78 @@ fn sweep_lm_head_shard(
             }
             QuantMatrixRef::Q6(w) => {
                 let raw = w.row_bytes(buf, tile_start, tile_end);
-                unpack_q6_0_to_f32(raw, &mut ws.w_tile[..tn * c], tn, c);
-                sgemm_nt(
+                sgemm_nt_q6(
                     lm_u_count,
                     tn,
                     c,
                     lm_norm,
-                    &ws.w_tile[..tn * c],
+                    raw,
+                    &mut ws.w_tile,
                     &mut ws.y_tile[..lm_u_count * tn],
                 );
                 let y_tile = &mut ws.y_tile;
 
                 // Q6_0 unpacking already applied per-block scales.
+                for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
+                    let tid = target_id as usize;
+                    if tid >= tile_start && tid < tile_end {
+                        let local = tid - tile_start;
+                        target_hits.push((slot_idx, y_tile[lm_u * tn + local]));
+                    }
+                }
+                for lm_u in 0..lm_u_count {
+                    let row = &mut y_tile[lm_u * tn..(lm_u + 1) * tn];
+                    if !lm_head_tile_lse_row_unscaled(
+                        row,
+                        &mut row_max[lm_u],
+                        &mut row_sum_exp[lm_u],
+                    ) {
+                        return false;
+                    }
+                }
+            }
+            QuantMatrixRef::Q4(w) => {
+                let raw = w.row_bytes(buf, tile_start, tile_end);
+                sgemm_nt_q4(
+                    lm_u_count,
+                    tn,
+                    c,
+                    lm_norm,
+                    raw,
+                    &mut ws.w_tile,
+                    &mut ws.y_tile[..lm_u_count * tn],
+                );
+                let y_tile = &mut ws.y_tile;
+                for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
+                    let tid = target_id as usize;
+                    if tid >= tile_start && tid < tile_end {
+                        let local = tid - tile_start;
+                        target_hits.push((slot_idx, y_tile[lm_u * tn + local]));
+                    }
+                }
+                for lm_u in 0..lm_u_count {
+                    let row = &mut y_tile[lm_u * tn..(lm_u + 1) * tn];
+                    if !lm_head_tile_lse_row_unscaled(
+                        row,
+                        &mut row_max[lm_u],
+                        &mut row_sum_exp[lm_u],
+                    ) {
+                        return false;
+                    }
+                }
+            }
+            QuantMatrixRef::Q5(w) => {
+                let raw = w.row_bytes(buf, tile_start, tile_end);
+                sgemm_nt_q5(
+                    lm_u_count,
+                    tn,
+                    c,
+                    lm_norm,
+                    raw,
+                    &mut ws.w_tile,
+                    &mut ws.y_tile[..lm_u_count * tn],
+                );
+                let y_tile = &mut ws.y_tile;
                 for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
                     let tid = target_id as usize;
                     if tid >= tile_start && tid < tile_end {
@@ -1123,8 +1237,21 @@ fn dot_quant_row(
         }
         QuantMatrixRef::Q6(w) => {
             let raw = w.row_bytes(buf, row_id, row_id + 1);
-            unpack_q6_0_to_f32(raw, &mut q6_tmp[..w.cols], 1, w.cols);
-            dot_f32_unrolled(x_norm_row, &q6_tmp[..w.cols])
+            let mut out = [0.0f32; 1];
+            sgemm_nt_q6(1, 1, w.cols, x_norm_row, raw, q6_tmp, &mut out);
+            out[0]
+        }
+        QuantMatrixRef::Q4(w) => {
+            let raw = w.row_bytes(buf, row_id, row_id + 1);
+            let mut out = [0.0f32; 1];
+            sgemm_nt_q4(1, 1, w.cols, x_norm_row, raw, q6_tmp, &mut out);
+            out[0]
+        }
+        QuantMatrixRef::Q5(w) => {
+            let raw = w.row_bytes(buf, row_id, row_id + 1);
+            let mut out = [0.0f32; 1];
+            sgemm_nt_q5(1, 1, w.cols, x_norm_row, raw, q6_tmp, &mut out);
+            out[0]
         }
     }
 }
@@ -1142,6 +1269,14 @@ fn embed_row(buf: &[u8], mat: &QuantMatrixRef, tok_id: usize, dst: &mut [f32]) {
         QuantMatrixRef::Q6(w) => {
             let raw = w.row_bytes(buf, tok_id, tok_id + 1);
             unpack_q6_0_to_f32(raw, dst, 1, w.cols);
+        }
+        QuantMatrixRef::Q4(w) => {
+            let raw = w.row_bytes(buf, tok_id, tok_id + 1);
+            unpack_q4_0_to_f32(raw, dst, 1, w.cols);
+        }
+        QuantMatrixRef::Q5(w) => {
+            let raw = w.row_bytes(buf, tok_id, tok_id + 1);
+            unpack_q5_0_to_f32(raw, dst, 1, w.cols);
         }
     }
 }
@@ -1424,13 +1559,15 @@ fn forward_llama(
             }
         }
 
-        rms_norm(
+        rms_norm_parallel(
             &x[hit_count * c..u_count * c],
             delta,
             c,
             &layer.input_layernorm_weight,
             eps,
             norm_buf,
+            pool,
+            worker_scratch,
         );
 
         if hit_count > 0 {
@@ -1470,21 +1607,25 @@ fn forward_llama(
             return None;
         }
 
-        apply_rope_split_half(
+        apply_rope_split_half_parallel(
             q,
             &node_pos[hit_count..u_count],
             n_head,
             head_dim,
             rope_cos,
             rope_sin,
+            pool,
+            worker_scratch,
         );
-        apply_rope_split_half(
+        apply_rope_split_half_parallel(
             &mut k[hit_count * kv_dim..u_count * kv_dim],
             &node_pos[hit_count..u_count],
             n_kv_head,
             head_dim,
             rope_cos,
             rope_sin,
+            pool,
+            worker_scratch,
         );
 
         if store_delta > 0 {
@@ -1496,15 +1637,18 @@ fn forward_llama(
             kv_cache.mark_dirty(prev_cache_count + store_delta);
         }
 
-        causal_attention_tree_gqa(
+        causal_attention_tree_gqa_parallel(
             q,
             k,
             v,
             anc_flat,
             &anc_ranges[hit_count..u_count],
+            max_active_len,
             n_head,
             n_kv_head,
             head_dim,
+            pool,
+            worker_scratch,
             attn_scores,
             attn_out,
         );
@@ -1524,15 +1668,22 @@ fn forward_llama(
         ) {
             return None;
         }
-        add_inplace(&mut x[hit_count * c..u_count * c], proj_out);
+        add_inplace_parallel(
+            &mut x[hit_count * c..u_count * c],
+            proj_out,
+            pool,
+            worker_scratch,
+        );
 
-        rms_norm(
+        rms_norm_parallel(
             &x[hit_count * c..u_count * c],
             delta,
             c,
             &layer.post_attention_layernorm_weight,
             eps,
             norm_buf,
+            pool,
+            worker_scratch,
         );
         if !linear_quant_group(
             buf,
@@ -1556,7 +1707,7 @@ fn forward_llama(
         ) {
             return None;
         }
-        swiglu_inplace(mlp_mid, mlp_up);
+        swiglu_inplace_parallel(mlp_mid, mlp_up, pool, worker_scratch);
 
         if !linear_quant_group(
             buf,
@@ -1573,7 +1724,12 @@ fn forward_llama(
         ) {
             return None;
         }
-        add_inplace(&mut x[hit_count * c..u_count * c], proj_out);
+        add_inplace_parallel(
+            &mut x[hit_count * c..u_count * c],
+            proj_out,
+            pool,
+            worker_scratch,
+        );
     }
 
     let mut local_cid = vec![u32::MAX; u_count];
@@ -1783,6 +1939,7 @@ fn sum_sq_f32_unrolled(row: &[f32]) -> f32 {
     total
 }
 
+#[cfg(test)]
 #[inline]
 fn rms_norm(x: &[f32], rows: usize, cols: usize, weight: &[f32], eps: f32, out: &mut [f32]) {
     let inv_cols = 1.0f32 / (cols as f32);
@@ -1842,6 +1999,7 @@ fn fill_rope_tables(
 
 /// Applies HuggingFace Llama split-half RoPE in-place to `tensor` of shape
 /// `[u_count, n_heads * head_dim]`.
+#[cfg(test)]
 fn apply_rope_split_half(
     tensor: &mut [f32],
     node_pos: &[usize],
@@ -1871,6 +2029,7 @@ fn apply_rope_split_half(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn causal_attention_tree_gqa(
     q: &[f32],
@@ -1930,6 +2089,7 @@ fn causal_attention_tree_gqa(
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn swiglu_inplace(gate: &mut [f32], up: &[f32]) {
     swiglu_inplace_fast(gate, up);
@@ -2037,6 +2197,109 @@ mod tests {
                 "swiglu mismatch: got={got} exp={exp}"
             );
         }
+    }
+
+    #[test]
+    fn parallel_attention_rmsnorm_rope_swiglu_and_add_are_bit_exact() {
+        let mut pool = LmPool::new(4);
+        let mut ws = WorkerScratch::default();
+
+        // 1. RMSNorm parallel == single-threaded
+        let rows = 128usize;
+        let cols = 1024usize;
+        let x: Vec<f32> = (0..rows * cols)
+            .map(|i| ((i % 97) as f32 - 48.0) * 0.05)
+            .collect();
+        let w: Vec<f32> = (0..cols).map(|i| 0.5 + (i % 19) as f32 * 0.05).collect();
+        let mut out_ref = vec![0.0f32; rows * cols];
+        let mut out_par = vec![0.0f32; rows * cols];
+        rms_norm(&x, rows, cols, &w, 1e-5, &mut out_ref);
+        rms_norm_parallel(&x, rows, cols, &w, 1e-5, &mut out_par, &mut pool, &mut ws);
+        assert_eq!(out_ref, out_par);
+
+        // 2. RoPE split-half parallel == single-threaded
+        let n_head = 16usize;
+        let head_dim = 64usize;
+        let mut cos = vec![0.0f32; rows * (head_dim / 2)];
+        let mut sin = vec![0.0f32; rows * (head_dim / 2)];
+        fill_rope_tables(rows, head_dim, 10_000.0, &mut cos, &mut sin);
+        let node_pos: Vec<usize> = (0..rows).map(|u| u % 37).collect();
+        let mut rope_ref = x.clone();
+        let mut rope_par = x.clone();
+        apply_rope_split_half(&mut rope_ref, &node_pos, n_head, head_dim, &cos, &sin);
+        apply_rope_split_half_parallel(
+            &mut rope_par,
+            &node_pos,
+            n_head,
+            head_dim,
+            &cos,
+            &sin,
+            &mut pool,
+            &mut ws,
+        );
+        assert_eq!(rope_ref, rope_par);
+
+        // 3. Tree GQA causal attention parallel == single-threaded
+        let n_kv = 8usize;
+        let kv_dim = n_kv * head_dim;
+        let k: Vec<f32> = (0..rows * kv_dim)
+            .map(|i| ((i % 53) as f32 - 26.0) * 0.04)
+            .collect();
+        let v: Vec<f32> = (0..rows * kv_dim)
+            .map(|i| ((i % 41) as f32 - 20.0) * 0.06)
+            .collect();
+        let mut anc_flat = Vec::new();
+        let mut anc_ranges = Vec::with_capacity(rows);
+        for u in 0..rows {
+            let s = anc_flat.len();
+            for a in 0..=u {
+                anc_flat.push(a);
+            }
+            anc_ranges.push((s, anc_flat.len()));
+        }
+        let mut scores_buf = vec![0.0f32; rows];
+        let mut attn_ref = vec![0.0f32; rows * cols];
+        let mut attn_par = vec![0.0f32; rows * cols];
+        causal_attention_tree_gqa(
+            &rope_ref,
+            &k,
+            &v,
+            &anc_flat,
+            &anc_ranges,
+            n_head,
+            n_kv,
+            head_dim,
+            &mut scores_buf,
+            &mut attn_ref,
+        );
+        causal_attention_tree_gqa_parallel(
+            &rope_par,
+            &k,
+            &v,
+            &anc_flat,
+            &anc_ranges,
+            rows,
+            n_head,
+            n_kv,
+            head_dim,
+            &mut pool,
+            &mut ws,
+            &mut scores_buf,
+            &mut attn_par,
+        );
+        assert_eq!(attn_ref, attn_par);
+
+        // 4. SwiGLU & residual add parallel == single-threaded
+        let mut gate_ref: Vec<f32> = (0..110_000).map(|i| ((i % 61) as f32 - 30.0) * 0.1).collect();
+        let mut gate_par = gate_ref.clone();
+        let up_vec: Vec<f32> = (0..110_000).map(|i| ((i % 29) as f32 - 14.0) * 0.2).collect();
+        swiglu_inplace(&mut gate_ref, &up_vec);
+        swiglu_inplace_parallel(&mut gate_par, &up_vec, &mut pool, &mut ws);
+        assert_eq!(gate_ref, gate_par);
+
+        add_inplace(&mut gate_ref, &up_vec);
+        add_inplace_parallel(&mut gate_par, &up_vec, &mut pool, &mut ws);
+        assert_eq!(gate_ref, gate_par);
     }
 
     #[test]

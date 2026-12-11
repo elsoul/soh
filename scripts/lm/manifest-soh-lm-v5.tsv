@@ -1,0 +1,22 @@
+# Soh のローカル言語モデル（Soh-LM v5）の配布マニフェスト。scripts/build-lm.sh が検証・取得する。タブ区切り。
+# 採用モデル: Soh-LM v5（100.7M パラメータ Q8_0 102.4 MB、.sohlm v2 Llama、49,152 日本語優先語彙、score_scale=1.23、100% Apache-2.0）。
+# ベース初期化: llm-jp/llm-jp-3-150m -> Soh-LM v2 / v4 (Apache-2.0)。教師モデル（4教師 Pure-Base PoE + r=17 活性共分散 Null-Space WiSE-FT）: llm-jp/llm-jp-4-33b-base + llm-jp/llm-jp-3.1-13b + llm-jp/llm-jp-4-8b-base + tokyotech-llm/Qwen3-Swallow-8B-CPT-v0.2 (すべて Apache-2.0)。
+# @source	<base URL>	<release tag>
+# @arch	<gpt2|llama>
+# @quant	<q8_0|q6_0|q5_0|q4_0>
+# @score_scale	<float>
+# @label	<compile_sohlm.py --label value>
+# @prebuilt	<asset filename>	<bytes>	<sha256>
+# <asset filename>	<bytes>	<sha256>	<use: data|notice>
+@source	https://github.com/elsoul/soh/releases/download	soh-lm-v5
+@arch	llama
+@quant	q8_0
+@score_scale	1.23
+@label	soh-lm-v5
+@prebuilt	soh-lm-v5.sohlm	102394192	44cc40ece0bf714c971f4214fcaa8ff574ee234264310c7a94ff6055e8026dfd
+llm-jp-3-Apache-2.0-LICENSE	11358	cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30	notice
+soh-lm-v5-NOTICE.txt	1405	8596e3e0cc81ba7ac907ddb5f37f1c0f11f95af4d7bac1dc10f5812aba543062	notice
+config.json	721	21a6db225bd69eeec7c14156f24c2e8afd9dd7a60225922b609383dff2853aa5	data
+tokenizer_config.json	494	1b457c73c2b6b683cbea24d883f7e5fa56fdd70b7cbf2fc8f42c0fd8de54c7a9	data
+tokenizer.json	1683661	1206d3fbb4033f947784bb2a4d0c0f7a25dcd414a8aed8c8b6a682c4b8498c35	data
+model.safetensors	402716672	46c309edfc2d3585e4f03da030169bdc5a31f3867ef385077099084b11b48e67	data
