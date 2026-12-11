@@ -2,7 +2,7 @@
  * soh_server.cpp — Single-instance per-user Soh IME engine & UI server for Windows.
  *
  * Links `soh_ffi.lib` via `include/soh_core.h` (ABI v6).
- * - Loads `system.sohdict` once; opens `system.sohlm` (Soh-LM v2) asynchronously.
+ * - Loads `system.sohdict` once; opens `system.sohlm` (Soh-LM v5 default) asynchronously.
  * - Serves thin in-process `soh_tsf.dll` clients over user-private Named Pipe
  *   `\\.\pipe\soh-ime-<SID>` (with AppContainer-accessible SDDL DACL).
  * - Renders HiDPI native candidate popup (`CandidateWindow`) and System Tray menu.
@@ -37,7 +37,7 @@
 #define SOH_VERSION_STR SOH_WIDEN(SOH_STR(SOH_VERSION))
 #endif
 #ifndef SOH_VERSION_STR
-#define SOH_VERSION_STR L"0.6.0"
+#define SOH_VERSION_STR L"0.7.0"
 #endif
 
 namespace {

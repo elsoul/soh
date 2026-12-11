@@ -14,8 +14,8 @@
 #   macos/scripts/package-pkg.sh [options]
 #
 # Options:
-#   --version <ver>        Release version string (default: 0.6.0)
-#   --build-number <num>   Numeric CFBundleVersion (default: 60)
+#   --version <ver>        Release version string (default: 0.7.0)
+#   --build-number <num>   Numeric CFBundleVersion (default: 70)
 #   --skip-core            Reuse target/release/libsoh_ffi.a
 #   --allow-minimal        Allow building without target/dict or target/lm (testing only)
 #   --sign-app <identity>  Developer ID Application signing identity (default: ad-hoc `-`)
@@ -26,7 +26,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 version="$SOH_VERSION"
-build_number="60"
+build_number="70"
 build_core=1
 allow_minimal=0
 sign_app="-"
@@ -387,10 +387,10 @@ cat >"$PKG_WORK/resources/en.lproj/welcome.html" <<EOF
 <head><meta charset="utf-8"><style>${SHARED_HTML_STYLE}</style></head>
 <body>
 <h1>Soh ${version} &mdash; Japanese input that reads intent.</h1>
-<p>Local-first Japanese Input Method for macOS powered by a memory-safe Rust core and an on-device 100% Apache-2.0 language model (<strong>Soh-LM v2</strong>).</p>
+<p>Local-first Japanese Input Method for macOS powered by a memory-safe Rust core and an on-device 100% Apache-2.0 language model (<strong>Soh-LM v5</strong>).</p>
 <ul>
   <li><strong>100% On-Device Privacy:</strong> Zero network calls, zero telemetry, and no screen-capture or Accessibility permissions required.</li>
-  <li><strong>Context-Aware &amp; Fast:</strong> Sub-millisecond keystroke response (&lt; 1 ms) and ~20 ms contextual conversion with pollution-free personal learning.</li>
+  <li><strong>Context-Aware &amp; Fast:</strong> Sub-millisecond keystroke response (&lt; 1 ms) and ~12&ndash;20 ms contextual conversion with pollution-free personal learning.</li>
   <li><strong>Install Location:</strong> <code>/Library/Input Methods/Soh.app</code></li>
   <li><strong>System Requirements:</strong> macOS ${SOH_DEPLOYMENT_TARGET} or later (Apple Silicon arm64)</li>
 </ul>
@@ -403,10 +403,10 @@ cat >"$PKG_WORK/resources/ja.lproj/welcome.html" <<EOF
 <head><meta charset="utf-8"><style>${SHARED_HTML_STYLE}</style></head>
 <body>
 <h1>Soh ${version} &mdash; 意図を読む、日本語入力。</h1>
-<p>メモリ安全な Rust 変換コアと 100% Apache-2.0 のオンデバイス言語モデル（<strong>Soh-LM v2</strong>）を搭載した、完全オフラインの macOS 用日本語入力メソッドです。</p>
+<p>メモリ安全な Rust 変換コアと 100% Apache-2.0 のオンデバイス言語モデル（<strong>Soh-LM v5</strong>）を搭載した、完全オフラインの macOS 用日本語入力メソッドです。</p>
 <ul>
   <li><strong>完全オンデバイス（通信 0 バイト）：</strong>入力内容やテレメトリの外部送信は一切なく、画面収録・アクセシビリティ権限も不要です。</li>
-  <li><strong>文脈を読む高速変換：</strong>毎打鍵 1 ms 未満・変換約 20 ms で直前の文脈に沿った自然な候補を選び、誤学習で普段の変換を壊しません。</li>
+  <li><strong>文脈を読む高速変換：</strong>毎打鍵 1 ms 未満・変換約 12〜20 ms で直前の文脈に沿った自然な候補を選び、誤学習で普段の変換を壊しません。</li>
   <li><strong>インストール先：</strong><code>/Library/Input Methods/Soh.app</code></li>
   <li><strong>動作環境：</strong>macOS ${SOH_DEPLOYMENT_TARGET} 以降（Apple Silicon arm64）</li>
 </ul>

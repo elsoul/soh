@@ -6,8 +6,8 @@
   <project_license>Apache-2.0</project_license>
   <name>Soh</name>
   <name xml:lang="ja">Soh（ソウ）</name>
-  <summary>Japanese input that reads intent (100% on-device Rust IME + 102.4 MB LM)</summary>
-  <summary xml:lang="ja">意図を読む、完全オンデバイス日本語入力（Rust コア ＋ 102.4 MB Soh-LM v2）</summary>
+  <summary>Japanese input that reads intent (100% on-device Rust IME + 102.4 MB Soh-LM v5)</summary>
+  <summary xml:lang="ja">意図を読む、完全オンデバイス日本語入力（Rust コア ＋ 102.4 MB Soh-LM v5）</summary>
   <developer id="nl.elsoul">
     <name>ELSOUL LABO B.V.</name>
   </developer>
@@ -16,12 +16,12 @@
     <p>
       Soh is a local-first, zero-network Japanese input method for Ubuntu / IBus
       powered by a memory-safe Rust conversion core and an on-device 100% Apache-2.0
-      quantized language model (Soh-LM v2, 102.4 MB) that scores reading-exact
+      quantized language model (Soh-LM v5, 102.4 MB) that scores reading-exact
       candidates conditioned on your preceding paragraph context in ~14-24 ms.
     </p>
     <p xml:lang="ja">
       Soh（ソウ）は、メモリ安全な Rust 変換コアと 100% Apache-2.0 のオンデバイス量子化言語モデル
-      （Soh-LM v2、102.4 MB）で動作する Ubuntu / IBus 向け完全オフライン日本語入力メソッドです。
+      （Soh-LM v5、102.4 MB）で動作する Ubuntu / IBus 向け完全オフライン日本語入力メソッドです。
       外部通信ゼロで直前段落の文脈を読み取り、誤学習で普段の変換を壊しません。
     </p>
     <p>

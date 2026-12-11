@@ -245,7 +245,7 @@ if has_gui; then
       --width=460 \
       --ok-label="はい、Soh を有効にする" \
       --cancel-label="キャンセル" \
-      --text="<b>Soh（ソウ）— 意図を読む、日本語入力。</b>\n\n完全オンデバイス（外部通信 0 バイト・102.4 MB Soh-LM v2）の日本語入力を、Ubuntu の入力ソースへ自動で追加して今すぐ使えるようにしますか？" || exit 0
+      --text="<b>Soh（ソウ）— 意図を読む、日本語入力。</b>\n\n完全オンデバイス（外部通信 0 バイト・102.4 MB Soh-LM v5）の日本語入力を、Ubuntu の入力ソースへ自動で追加して今すぐ使えるようにしますか？" || exit 0
   else
     zenity --question \
       --title="Soh Easy Setup" \
@@ -253,7 +253,7 @@ if has_gui; then
       --width=460 \
       --ok-label="Yes, Enable Soh Now" \
       --cancel-label="Cancel" \
-      --text="<b>Soh — Japanese input that reads intent.</b>\n\nAdd Soh (100% on-device, 0 network bytes, 102.4 MB Soh-LM v2) to your Ubuntu Input Sources and make it ready to type now?" || exit 0
+      --text="<b>Soh — Japanese input that reads intent.</b>\n\nAdd Soh (100% on-device, 0 network bytes, 102.4 MB Soh-LM v5) to your Ubuntu Input Sources and make it ready to type now?" || exit 0
   fi
 
   activate_soh

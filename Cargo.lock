@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "soh-core"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "soh-dict"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "soh-core",
 ]
 
 [[package]]
 name = "soh-ffi"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "soh-core",
  "soh-lm",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "soh-lm"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "soh-core",
 ]

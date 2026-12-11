@@ -1,6 +1,6 @@
 # Soh for Windows 10 / 11 (x64)
 
-Native Windows Text Services Framework (TSF) Japanese IME powered by Soh's zero-network Rust core and 102.4 MB on-device `Soh-LM v2` language model (AVX2+FMA accelerated, zero external BLAS/runtime DLLs).
+Native Windows Text Services Framework (TSF) Japanese IME powered by Soh's zero-network Rust core and 102.4 MB on-device `Soh-LM v5` language model (AVX2+FMA accelerated, zero external BLAS/runtime DLLs).
 
 ## Quick Install
 
@@ -21,7 +21,7 @@ Prerequisites:
 - Inno Setup 6 (`ISCC.exe`, optional — required only for `.exe` installer packaging)
 
 ```powershell
-# 1. Fetch/build dictionary and verified Soh-LM v2 (Git Bash or WSL, or copy target/dict & target/lm)
+# 1. Fetch/build dictionary and verified Soh-LM v5 (Git Bash or WSL, or copy target/dict & target/lm)
 bash ./scripts/fetch-dictionary.sh
 bash ./scripts/build-dictionary.sh
 bash ./scripts/build-lm.sh --fetch
@@ -29,8 +29,8 @@ bash ./scripts/build-lm.sh --fetch
 # 2. Build soh_ffi.lib, soh-server.exe, soh_tsf.dll, and run headless verification harness
 pwsh -File windows/scripts/build.ps1
 
-# 3. Package one-click installer (target/packages/Soh-0.6.0-x64-setup.exe)
-pwsh -File windows/scripts/package-installer.ps1 -Version 0.6.0
+# 3. Package one-click installer (target/packages/Soh-0.7.0-x64-setup.exe)
+pwsh -File windows/scripts/package-installer.ps1 -Version 0.7.0
 ```
 
 ## Architecture & Signing

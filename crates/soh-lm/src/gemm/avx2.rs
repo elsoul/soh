@@ -4,11 +4,18 @@
 //! operation.
 
 use core::arch::x86_64::{
-    __m128i, _mm256_add_epi32, _mm256_castsi256_ps, _mm256_cvtepi32_ps, _mm256_cvtepi8_epi32,
-    _mm256_cvtps_epi32, _mm256_fmadd_ps, _mm256_fnmadd_ps, _mm256_loadu_ps, _mm256_max_ps,
-    _mm256_mul_ps, _mm256_round_ps, _mm256_set1_epi32, _mm256_set1_ps, _mm256_setzero_ps,
-    _mm256_slli_epi32, _mm256_storeu_ps, _mm256_sub_ps, _mm_loadl_epi64, _MM_FROUND_NO_EXC,
+    __m128i, _mm256_add_epi32, _mm256_and_si256, _mm256_broadcastsi128_si256, _mm256_castsi256_ps,
+    _mm256_cvtepi32_ps, _mm256_cvtepi8_epi32, _mm256_cvtps_epi32, _mm256_fmadd_ps,
+    _mm256_fnmadd_ps, _mm256_loadu_ps, _mm256_max_ps, _mm256_mul_ps, _mm256_round_ps,
+    _mm256_set1_epi32, _mm256_set1_ps, _mm256_setr_epi32, _mm256_setr_epi8, _mm256_setzero_ps,
+    _mm256_shuffle_epi8, _mm256_slli_epi32, _mm256_srlv_epi32, _mm256_storeu_ps, _mm256_sub_ps,
+    _mm_and_si128, _mm_cmpeq_epi8, _mm_loadl_epi64, _mm_loadu_si128, _mm_or_si128, _mm_set1_epi8,
+    _mm_set_epi64x, _mm_setr_epi8, _mm_srli_epi16, _mm_srli_si128, _mm_sub_epi8, _MM_FROUND_NO_EXC,
     _MM_FROUND_TO_NEAREST_INT,
+};
+
+use crate::format::{
+    Q4_BLOCK_BYTES, Q4_BLOCK_ELEMS, Q5_BLOCK_BYTES, Q5_BLOCK_ELEMS, Q6_BLOCK_BYTES, Q6_BLOCK_ELEMS,
 };
 
 #[cfg(not(feature = "cblas"))]
@@ -798,6 +805,304 @@ pub(super) unsafe fn lm_head_tile_lse_row_avx2(
     true
 }
 
+/// AVX2+FMA vectorized Q4_0 block-32 unpacker (`18` bytes -> `32` `f32`s).
+#[target_feature(enable = "avx2,fma")]
+pub(super) unsafe fn unpack_q4_0_to_f32_avx2(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+    assert!(cols > 0 && cols.is_multiple_of(Q4_BLOCK_ELEMS));
+    let total_blocks = rows * (cols / Q4_BLOCK_ELEMS);
+    assert_eq!(src.len(), total_blocks * Q4_BLOCK_BYTES);
+    assert_eq!(dst.len(), rows * cols);
+
+    let (src_blocks, _) = src.as_chunks::<Q4_BLOCK_BYTES>();
+    let (dst_blocks, _) = dst.as_chunks_mut::<Q4_BLOCK_ELEMS>();
+
+    // SAFETY: `avx2` + `fma` verified by caller; every block is fixed-size
+    // `[u8; 18]` -> `[f32; 32]`.
+    unsafe {
+        let mask_0f = _mm_set1_epi8(0x0F);
+        let eight = _mm_set1_epi8(8);
+        for (blk_src, blk_dst) in src_blocks.iter().zip(dst_blocks.iter_mut()) {
+            let scale = super::fast_f16_scale_to_f32(u16::from_le_bytes([blk_src[0], blk_src[1]]));
+            let vscale = _mm256_set1_ps(scale);
+            let raw = _mm_loadu_si128(blk_src.as_ptr().add(2).cast::<__m128i>());
+            let lo_s8 = _mm_sub_epi8(_mm_and_si128(raw, mask_0f), eight);
+            let hi_s8 = _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16::<4>(raw), mask_0f), eight);
+
+            let dptr = blk_dst.as_mut_ptr();
+            _mm256_storeu_ps(
+                dptr,
+                _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(lo_s8)), vscale),
+            );
+            _mm256_storeu_ps(
+                dptr.add(8),
+                _mm256_mul_ps(
+                    _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(lo_s8))),
+                    vscale,
+                ),
+            );
+            _mm256_storeu_ps(
+                dptr.add(16),
+                _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(hi_s8)), vscale),
+            );
+            _mm256_storeu_ps(
+                dptr.add(24),
+                _mm256_mul_ps(
+                    _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(hi_s8))),
+                    vscale,
+                ),
+            );
+        }
+    }
+}
+
+/// AVX2+FMA vectorized Q5_0 block-32 unpacker (`22` bytes -> `32` `f32`s).
+#[target_feature(enable = "avx2,fma")]
+pub(super) unsafe fn unpack_q5_0_to_f32_avx2(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+    assert!(cols > 0 && cols.is_multiple_of(Q5_BLOCK_ELEMS));
+    let total_blocks = rows * (cols / Q5_BLOCK_ELEMS);
+    assert_eq!(src.len(), total_blocks * Q5_BLOCK_BYTES);
+    assert_eq!(dst.len(), rows * cols);
+
+    let (src_blocks, _) = src.as_chunks::<Q5_BLOCK_BYTES>();
+    let (dst_blocks, _) = dst.as_chunks_mut::<Q5_BLOCK_ELEMS>();
+
+    // SAFETY: `avx2` + `fma` verified by caller; every block is fixed-size
+    // `[u8; 22]` -> `[f32; 32]`.
+    unsafe {
+        let mask_0f = _mm_set1_epi8(0x0F);
+        let bit4 = _mm_set1_epi8(0x10);
+        let sixteen = _mm_set1_epi8(16);
+        let bit_mask = _mm_setr_epi8(
+            1, 2, 4, 8, 16, 32, 64, -128i8, 1, 2, 4, 8, 16, 32, 64, -128i8,
+        );
+        for (blk_src, blk_dst) in src_blocks.iter().zip(dst_blocks.iter_mut()) {
+            let scale = super::fast_f16_scale_to_f32(u16::from_le_bytes([blk_src[0], blk_src[1]]));
+            let vscale = _mm256_set1_ps(scale);
+            let qh_lo = _mm_set_epi64x(
+                0x0101_0101_0101_0101u64.wrapping_mul(u64::from(blk_src[3])) as i64,
+                0x0101_0101_0101_0101u64.wrapping_mul(u64::from(blk_src[2])) as i64,
+            );
+            let qh_hi = _mm_set_epi64x(
+                0x0101_0101_0101_0101u64.wrapping_mul(u64::from(blk_src[5])) as i64,
+                0x0101_0101_0101_0101u64.wrapping_mul(u64::from(blk_src[4])) as i64,
+            );
+            let hi_lo = _mm_and_si128(
+                _mm_cmpeq_epi8(_mm_and_si128(qh_lo, bit_mask), bit_mask),
+                bit4,
+            );
+            let hi_hi = _mm_and_si128(
+                _mm_cmpeq_epi8(_mm_and_si128(qh_hi, bit_mask), bit_mask),
+                bit4,
+            );
+
+            let raw = _mm_loadu_si128(blk_src.as_ptr().add(6).cast::<__m128i>());
+            let lo_s8 = _mm_sub_epi8(_mm_or_si128(_mm_and_si128(raw, mask_0f), hi_lo), sixteen);
+            let hi_s8 = _mm_sub_epi8(
+                _mm_or_si128(_mm_and_si128(_mm_srli_epi16::<4>(raw), mask_0f), hi_hi),
+                sixteen,
+            );
+
+            let dptr = blk_dst.as_mut_ptr();
+            _mm256_storeu_ps(
+                dptr,
+                _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(lo_s8)), vscale),
+            );
+            _mm256_storeu_ps(
+                dptr.add(8),
+                _mm256_mul_ps(
+                    _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(lo_s8))),
+                    vscale,
+                ),
+            );
+            _mm256_storeu_ps(
+                dptr.add(16),
+                _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(hi_s8)), vscale),
+            );
+            _mm256_storeu_ps(
+                dptr.add(24),
+                _mm256_mul_ps(
+                    _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(hi_s8))),
+                    vscale,
+                ),
+            );
+        }
+    }
+}
+
+/// L1d-resident Q4_0 fused unpack + `3×4` register-blocked AVX2+FMA GEMM.
+#[cfg(not(feature = "cblas"))]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn sgemm_nt_q4_cols_avx2(
+    m: usize,
+    col_start: usize,
+    col_end: usize,
+    ldc: usize,
+    k: usize,
+    a: &[f32],
+    b_raw: &[u8],
+    w_tile: &mut [f32],
+    c_ptr: *mut f32,
+) {
+    let cols = col_end - col_start;
+    if m == 0 || cols == 0 {
+        return;
+    }
+    assert!(col_end <= ldc && k > 0 && k.is_multiple_of(Q4_BLOCK_ELEMS));
+    let row_bytes = (k / Q4_BLOCK_ELEMS) * Q4_BLOCK_BYTES;
+    assert!(a.len() >= m * k);
+    assert_eq!(b_raw.len(), cols * row_bytes);
+    assert!(w_tile.len() >= cols.min(4) * k);
+
+    let a_ptr = a.as_ptr();
+    let mut local_j = 0usize;
+    while local_j + 4 <= cols {
+        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 4) * row_bytes];
+        let dst_slice = &mut w_tile[..4 * k];
+        // SAFETY: `avx2` + `fma` active; bounds verified above.
+        unsafe {
+            unpack_q4_0_to_f32_avx2(raw_slice, dst_slice, 4, k);
+            let b_ptr = dst_slice.as_ptr();
+            sgemm_4rows_avx2(
+                m,
+                ldc,
+                col_start + local_j,
+                k,
+                a_ptr,
+                b_ptr,
+                b_ptr.add(k),
+                b_ptr.add(2 * k),
+                b_ptr.add(3 * k),
+                c_ptr,
+            );
+        }
+        local_j += 4;
+    }
+    while local_j < cols {
+        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 1) * row_bytes];
+        let dst_slice = &mut w_tile[..k];
+        // SAFETY: `avx2` + `fma` active; bounds verified above.
+        unsafe {
+            unpack_q4_0_to_f32_avx2(raw_slice, dst_slice, 1, k);
+            sgemm_1row_avx2(
+                m,
+                ldc,
+                col_start + local_j,
+                k,
+                a_ptr,
+                dst_slice.as_ptr(),
+                c_ptr,
+            );
+        }
+        local_j += 1;
+    }
+}
+
+#[cfg(not(feature = "cblas"))]
+#[target_feature(enable = "avx2,fma")]
+pub(super) unsafe fn sgemm_nt_q4_avx2(
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &[f32],
+    b_raw: &[u8],
+    w_tile: &mut [f32],
+    c: &mut [f32],
+) {
+    assert!(c.len() >= m * n);
+    // SAFETY: `c` holds at least `m * n` elements.
+    unsafe {
+        sgemm_nt_q4_cols_avx2(m, 0, n, n, k, a, b_raw, w_tile, c.as_mut_ptr());
+    }
+}
+
+/// L1d-resident Q5_0 fused unpack + `3×4` register-blocked AVX2+FMA GEMM.
+#[cfg(not(feature = "cblas"))]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn sgemm_nt_q5_cols_avx2(
+    m: usize,
+    col_start: usize,
+    col_end: usize,
+    ldc: usize,
+    k: usize,
+    a: &[f32],
+    b_raw: &[u8],
+    w_tile: &mut [f32],
+    c_ptr: *mut f32,
+) {
+    let cols = col_end - col_start;
+    if m == 0 || cols == 0 {
+        return;
+    }
+    assert!(col_end <= ldc && k > 0 && k.is_multiple_of(Q5_BLOCK_ELEMS));
+    let row_bytes = (k / Q5_BLOCK_ELEMS) * Q5_BLOCK_BYTES;
+    assert!(a.len() >= m * k);
+    assert_eq!(b_raw.len(), cols * row_bytes);
+    assert!(w_tile.len() >= cols.min(4) * k);
+
+    let a_ptr = a.as_ptr();
+    let mut local_j = 0usize;
+    while local_j + 4 <= cols {
+        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 4) * row_bytes];
+        let dst_slice = &mut w_tile[..4 * k];
+        // SAFETY: `avx2` + `fma` active; bounds verified above.
+        unsafe {
+            unpack_q5_0_to_f32_avx2(raw_slice, dst_slice, 4, k);
+            let b_ptr = dst_slice.as_ptr();
+            sgemm_4rows_avx2(
+                m,
+                ldc,
+                col_start + local_j,
+                k,
+                a_ptr,
+                b_ptr,
+                b_ptr.add(k),
+                b_ptr.add(2 * k),
+                b_ptr.add(3 * k),
+                c_ptr,
+            );
+        }
+        local_j += 4;
+    }
+    while local_j < cols {
+        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 1) * row_bytes];
+        let dst_slice = &mut w_tile[..k];
+        // SAFETY: `avx2` + `fma` active; bounds verified above.
+        unsafe {
+            unpack_q5_0_to_f32_avx2(raw_slice, dst_slice, 1, k);
+            sgemm_1row_avx2(
+                m,
+                ldc,
+                col_start + local_j,
+                k,
+                a_ptr,
+                dst_slice.as_ptr(),
+                c_ptr,
+            );
+        }
+        local_j += 1;
+    }
+}
+
+#[cfg(not(feature = "cblas"))]
+#[target_feature(enable = "avx2,fma")]
+pub(super) unsafe fn sgemm_nt_q5_avx2(
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &[f32],
+    b_raw: &[u8],
+    w_tile: &mut [f32],
+    c: &mut [f32],
+) {
+    assert!(c.len() >= m * n);
+    // SAFETY: `c` holds at least `m * n` elements.
+    unsafe {
+        sgemm_nt_q5_cols_avx2(m, 0, n, n, k, a, b_raw, w_tile, c.as_mut_ptr());
+    }
+}
+
 /// 8-wide AVX2+FMA online log-sum-exp tile update on an already-scaled row.
 #[target_feature(enable = "avx2,fma")]
 pub(super) unsafe fn lm_head_tile_lse_row_unscaled_avx2(
@@ -902,4 +1207,144 @@ pub(super) unsafe fn lm_head_tile_lse_row_unscaled_avx2(
     *row_max = new_max;
     *row_sum_exp = carry + tile_sum;
     true
+}
+
+/// AVX2+FMA vectorized Q6_0 block-32 unpacker (`26` bytes -> `32` `f32`s).
+#[target_feature(enable = "avx2,fma")]
+pub(super) unsafe fn unpack_q6_0_to_f32_avx2(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+    assert!(cols > 0 && cols.is_multiple_of(Q6_BLOCK_ELEMS));
+    let total_blocks = rows * (cols / Q6_BLOCK_ELEMS);
+    assert_eq!(src.len(), total_blocks * Q6_BLOCK_BYTES);
+    assert_eq!(dst.len(), rows * cols);
+
+    let (src_blocks, _) = src.as_chunks::<Q6_BLOCK_BYTES>();
+    let (dst_blocks, _) = dst.as_chunks_mut::<Q6_BLOCK_ELEMS>();
+
+    // SAFETY: `avx2` + `fma` verified by caller; every 8-byte `_mm_loadl_epi64`
+    // read (`2..10`, `8..16`, `14..22`, `18..26`) stays strictly inside each
+    // 26-byte block `[u8; 26]` and writes 32 `f32`s into `[f32; 32]`.
+    unsafe {
+        let shuf012 = _mm256_setr_epi8(
+            0, 1, 2, -1, 0, 1, 2, -1, 0, 1, 2, -1, 0, 1, 2, -1, // weights 0..4
+            3, 4, 5, -1, 3, 4, 5, -1, 3, 4, 5, -1, 3, 4, 5, -1, // weights 4..8
+        );
+        let shuf_last = _mm256_setr_epi8(
+            2, 3, 4, -1, 2, 3, 4, -1, 2, 3, 4, -1, 2, 3, 4, -1, // weights 24..28
+            5, 6, 7, -1, 5, 6, 7, -1, 5, 6, 7, -1, 5, 6, 7, -1, // weights 28..32
+        );
+        let shifts = _mm256_setr_epi32(0, 6, 12, 18, 0, 6, 12, 18);
+        let mask_3f = _mm256_set1_epi32(0x3F);
+
+        for (blk_src, blk_dst) in src_blocks.iter().zip(dst_blocks.iter_mut()) {
+            let scale = super::fast_f16_scale_to_f32(u16::from_le_bytes([blk_src[0], blk_src[1]]));
+            let vscale = _mm256_set1_ps(scale);
+            let vbias = _mm256_set1_ps(-32.0 * scale);
+            let sptr = blk_src.as_ptr();
+            let dptr = blk_dst.as_mut_ptr();
+
+            macro_rules! unpack_8_q6 {
+                ($byte_off:expr, $shuf:ident, $dst_off:expr) => {{
+                    let b64 = _mm_loadl_epi64(sptr.add($byte_off).cast::<__m128i>());
+                    let words = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(b64), $shuf);
+                    let u6 = _mm256_and_si256(_mm256_srlv_epi32(words, shifts), mask_3f);
+                    _mm256_storeu_ps(
+                        dptr.add($dst_off),
+                        _mm256_fmadd_ps(_mm256_cvtepi32_ps(u6), vscale, vbias),
+                    );
+                }};
+            }
+
+            unpack_8_q6!(2, shuf012, 0);
+            unpack_8_q6!(8, shuf012, 8);
+            unpack_8_q6!(14, shuf012, 16);
+            unpack_8_q6!(18, shuf_last, 24);
+        }
+    }
+}
+
+/// L1d-resident Q6_0 fused unpack + `3×4` register-blocked AVX2+FMA GEMM.
+#[cfg(not(feature = "cblas"))]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn sgemm_nt_q6_cols_avx2(
+    m: usize,
+    col_start: usize,
+    col_end: usize,
+    ldc: usize,
+    k: usize,
+    a: &[f32],
+    b_raw: &[u8],
+    w_tile: &mut [f32],
+    c_ptr: *mut f32,
+) {
+    let cols = col_end - col_start;
+    if m == 0 || cols == 0 {
+        return;
+    }
+    assert!(col_end <= ldc && k > 0 && k.is_multiple_of(Q6_BLOCK_ELEMS));
+    let row_bytes = (k / Q6_BLOCK_ELEMS) * Q6_BLOCK_BYTES;
+    assert!(a.len() >= m * k);
+    assert_eq!(b_raw.len(), cols * row_bytes);
+    assert!(w_tile.len() >= cols.min(4) * k);
+
+    let a_ptr = a.as_ptr();
+    let mut local_j = 0usize;
+    while local_j + 4 <= cols {
+        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 4) * row_bytes];
+        let dst_slice = &mut w_tile[..4 * k];
+        // SAFETY: `avx2` + `fma` active; bounds verified above.
+        unsafe {
+            unpack_q6_0_to_f32_avx2(raw_slice, dst_slice, 4, k);
+            let b_ptr = dst_slice.as_ptr();
+            sgemm_4rows_avx2(
+                m,
+                ldc,
+                col_start + local_j,
+                k,
+                a_ptr,
+                b_ptr,
+                b_ptr.add(k),
+                b_ptr.add(2 * k),
+                b_ptr.add(3 * k),
+                c_ptr,
+            );
+        }
+        local_j += 4;
+    }
+    while local_j < cols {
+        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 1) * row_bytes];
+        let dst_slice = &mut w_tile[..k];
+        // SAFETY: `avx2` + `fma` active; bounds verified above.
+        unsafe {
+            unpack_q6_0_to_f32_avx2(raw_slice, dst_slice, 1, k);
+            sgemm_1row_avx2(
+                m,
+                ldc,
+                col_start + local_j,
+                k,
+                a_ptr,
+                dst_slice.as_ptr(),
+                c_ptr,
+            );
+        }
+        local_j += 1;
+    }
+}
+
+#[cfg(not(feature = "cblas"))]
+#[target_feature(enable = "avx2,fma")]
+pub(super) unsafe fn sgemm_nt_q6_avx2(
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &[f32],
+    b_raw: &[u8],
+    w_tile: &mut [f32],
+    c: &mut [f32],
+) {
+    assert!(c.len() >= m * n);
+    // SAFETY: `c` holds at least `m * n` elements.
+    unsafe {
+        sgemm_nt_q6_cols_avx2(m, 0, n, n, k, a, b_raw, w_tile, c.as_mut_ptr());
+    }
 }

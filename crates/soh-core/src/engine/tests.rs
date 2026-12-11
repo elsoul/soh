@@ -4955,3 +4955,138 @@ fn heteronym_reading_prior_isolates_common_1char_nominals_from_proper_nanori_ent
         "1-kanji proper-noun nanori `佐[たすく]` must still be penalized relative to common nominal `佐[さ]`"
     );
 }
+
+#[test]
+fn prior_clause_passive_b2_guard_vetoes_compressed_stale_context_while_allowing_active_clause_and_m4()
+{
+    use crate::dict::compile::{compile, Source};
+    use crate::{Image, Key, KeyEvent, PersonalLearner, Session, SessionFeatures};
+
+    let meta = "label\tprior-clause-passive-b2-test\nbos_right_id\t0\neos_left_id\t0\n\
+        path_cost_margin\t5000\n\
+        unknown_kana\t1\t1\t5000\t1000\nnumber\t1\t1\t900\nliteral\t1\t1\t900\nsymbol\t1\t1\t900\n";
+    let connection = "3 3\n* * 100\n1 2 0\n2 1 100\n";
+    let boundary = "* * 1\n* 2 0\n";
+    let entries = "\
+しよう\t使用\t1\t1\t1000
+しよう\t仕様\t1\t1\t1400
+を\tを\t2\t2\t200
+かくにん\t確認\t1\t1\t900
+へいき\t平気\t1\t1\t1000
+へいき\t兵器\t1\t1\t1400
+";
+    let bytes = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .expect("compile prior-clause passive-b2 dict")
+    .image;
+    let dict = Dictionary::from_image(Image::new(bytes)).expect("open prior-clause passive-b2 dict");
+    let engine = Arc::new(Engine::with_dictionary(dict));
+
+    struct PriorClausePassiveB2Lm;
+    impl SentenceReranker for PriorClausePassiveB2Lm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| {
+                        let s = s.trim_end_matches('。');
+                        match s {
+                            "使用を確認" => -10.0,
+                            "仕様を確認" => -15.2,
+                            "平気" => -10.0,
+                            "兵器" => -15.5,
+                            _ => -18.0,
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        fn score_candidates_with_context(
+            &self,
+            left_context: &str,
+            surfaces: &[&str],
+            _budget_ms: u32,
+        ) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| {
+                        let s = s.trim_end_matches('。');
+                        match s {
+                            "使用を確認" => -10.0,
+                            // Induction head compresses cross-sentence drop to -1.6 nats
+                            // whenever prior sentence contains `仕様`, while stripped clause
+                            // `"今朝は道具の"` drops to -5.2 nats (< -4.2 prior-clause veto).
+                            "仕様を確認" if left_context.contains("仕様") => -11.6,
+                            "仕様を確認" => -15.2,
+                            "平気" => -10.0,
+                            "兵器" if left_context.contains("兵器") => -11.5,
+                            "兵器" => -15.5,
+                            _ => -18.0,
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "prior-clause-passive-b2-mock"
+        }
+    }
+
+    let lm: Arc<dyn SentenceReranker> = Arc::new(PriorClausePassiveB2Lm);
+
+    let convert_with_ctx = |ctx: &str, typed: &str, learner: Option<&Arc<PersonalLearner>>| {
+        let mut s = Session::new(Arc::clone(&engine));
+        s.set_lm(Some(Arc::clone(&lm)));
+        if let Some(l) = learner {
+            s.set_learner(Some(Arc::clone(l)));
+            s.set_features(
+                SessionFeatures::WORK_CONTEXT
+                    | SessionFeatures::LM_RERANK
+                    | SessionFeatures::PERSONAL_LEARNING,
+            );
+        } else {
+            s.set_features(SessionFeatures::WORK_CONTEXT | SessionFeatures::LM_RERANK);
+        }
+        s.set_context(1, ctx);
+        for ch in typed.chars() {
+            s.handle_key(KeyEvent::plain(Key::Char(ch)));
+        }
+        s.handle_key(KeyEvent::plain(Key::Space)).preedit.to_owned()
+    };
+
+    // 1. Stale prior sentence + new topic clause (`"昨夜は仕様書を整理した。今朝は道具の"`):
+    //    must trigger clause-stripped recheck even at -1.6 nats and veto at -5.2 < -4.2 nats.
+    assert_eq!(
+        convert_with_ctx("昨夜は仕様書を整理した。今朝は道具の", "shiyouwokakunin", None),
+        "使用を確認"
+    );
+
+    // 2. Active intra-clause domain repetition (`"今回の仕様書に合わせて"`):
+    //    `clause_repeats_override == true` keeps full active-clause B2 budget/threshold (-1.6 >= -7.2).
+    assert_eq!(
+        convert_with_ctx("今回の仕様書に合わせて", "shiyouwokakunin", None),
+        "仕様を確認"
+    );
+
+    // 3. Post-newline 1-segment 1-word stale passive B2 (`"昨夜は兵器の歴史を調べた。\n"`):
+    //    `has_passive_b2_contender` enters veto loop, strips to `None`, and vetoes -5.5 < -4.2 nats.
+    assert_eq!(
+        convert_with_ctx("昨夜は兵器の歴史を調べた。\n", "heiki", None),
+        "平気"
+    );
+
+    // 4. Explicit M4 personal learning on 1-segment 1-word post-newline conversion is preserved.
+    let learner = Arc::new(PersonalLearner::new());
+    learner
+        .record_explicit_choice(None, "へいき", "兵器")
+        .expect("record explicit M4 unigram");
+    assert_eq!(
+        convert_with_ctx("昨夜は歴史を調べた。\n", "heiki", Some(&learner)),
+        "兵器"
+    );
+}
