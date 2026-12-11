@@ -22,9 +22,33 @@ permissions:
   contents: read
 
 jobs:
+  # Code from this repository builds and tests on the elsoul self-hosted Windows
+  # runners when the repository variable CI_SELF_HOSTED_WINDOWS names their label.
+  # A fork's pull request stays on windows-2022. This routing is not a guard: the
+  # runners refuse a fork's jobs themselves, in a job-started hook. Clearing the
+  # variable sends the job back to windows-2022.
   windows-x64:
-    runs-on: windows-2022
+    runs-on: >-
+      ${{
+        vars.CI_SELF_HOSTED_WINDOWS != ''
+        && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        && vars.CI_SELF_HOSTED_WINDOWS
+        || 'windows-2022'
+      }}
+    outputs:
+      runner-environment: ${{ steps.runner.outputs.environment }}
     steps:
+      # On a self-hosted runner the "global" Git config below goes to a file under
+      # RUNNER_TEMP, so it does not outlive the job or reach other repositories' jobs.
+      - name: Record where this job runs
+        id: runner
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "environment=$env:RUNNER_ENVIRONMENT"
+          if ($env:RUNNER_ENVIRONMENT -eq 'self-hosted') {
+            Add-Content -Path $env:GITHUB_ENV -Value "GIT_CONFIG_GLOBAL=$env:RUNNER_TEMP\gitconfig"
+          }
+
       - name: Configure Git LF line endings and long paths
         shell: pwsh
         run: |
@@ -83,22 +107,22 @@ jobs:
         run: |
           & .\windows\scripts\build.ps1
 
+      # Registering a COM server under HKEY_CLASSES_ROOT needs administrator rights and
+      # changes the machine's input methods, so on a self-hosted runner the DLL goes to
+      # the windows-tsf-com job below, which runs this check on windows-2022.
       - name: Verify TSF COM DLL registration & clean unregistration
+        if: runner.environment == 'github-hosted'
         shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $dll = (Resolve-Path "target\windows\soh_tsf.dll").Path
-          $reg = Start-Process -FilePath "regsvr32.exe" -ArgumentList "/s `"$dll`"" -Wait -PassThru
-          if ($reg.ExitCode -ne 0) { throw "regsvr32 /s failed with exit code $($reg.ExitCode)" }
-          $clsidPath = "Registry::HKEY_CLASSES_ROOT\CLSID\{CFC74F58-1A45-440F-98A9-0026F1D0A428}\InprocServer32"
-          if (-not (Test-Path $clsidPath)) { throw "CLSID not registered at $clsidPath" }
-          Write-Host "Registered CLSID InprocServer32: $((Get-ItemProperty $clsidPath).'(default)')"
-          $act = Start-Process -FilePath "rundll32.exe" -ArgumentList "`"$dll`",ActivateSohImeW" -Wait -PassThru
-          if ($act.ExitCode -ne 0) { throw "rundll32 ActivateSohImeW failed with exit code $($act.ExitCode)" }
-          $unreg = Start-Process -FilePath "regsvr32.exe" -ArgumentList "/u /s `"$dll`"" -Wait -PassThru
-          if ($unreg.ExitCode -ne 0) { throw "regsvr32 /u /s failed with exit code $($unreg.ExitCode)" }
-          if (Test-Path $clsidPath) { throw "CLSID was not cleaned up by DllUnregisterServer" }
-          Write-Host "TSF COM register + ActivateSohImeW + unregister verified cleanly."
+        run: '& .\windows\scripts\verify-tsf-com.ps1'
+
+      - name: Upload soh_tsf.dll for the COM registration check
+        if: runner.environment == 'self-hosted'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-x64-tsf-dll
+          path: target/windows/soh_tsf.dll
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Package Inno Setup one-click installer
         shell: pwsh
@@ -112,3 +136,22 @@ jobs:
           path: |
             target/packages/Soh-*-x64-setup.exe
             target/packages/Soh-*-x64-setup.exe.sha256
+
+  windows-tsf-com:
+    needs: windows-x64
+    if: needs.windows-x64.outputs.runner-environment == 'self-hosted'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: windows/scripts
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-x64-tsf-dll
+          path: target/windows
+
+      - name: Verify TSF COM DLL registration & clean unregistration
+        shell: pwsh
+        run: '& .\windows\scripts\verify-tsf-com.ps1'
