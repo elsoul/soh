@@ -10,11 +10,11 @@
 > **Website:** https://soh.elsoul.nl &nbsp;·&nbsp; **ロードマップ:** [ROADMAP.md](ROADMAP.md) &nbsp;·&nbsp; **ライセンス:** [Apache-2.0](LICENSE)（[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
 
 **意図を読む、日本語入力。**  
-単一のメモリ安全な Rust 変換コア（`#![forbid(unsafe_code)]`）、`1,378,772` エントリの読み厳密一致辞書（`rules 15`）、オンデバイス量子化ローカル言語モデル（既定 **102.4 MB・100% Apache-2.0 `Soh-LM v5`**、軽量版 **39.2 MB `Soh-LM v1`** も `--v1` で選択可）、誤学習で他文脈を壊さない個人学習を統合した、**完全オフライン・オープンソースの日本語 IME**（**macOS Apple Silicon / InputMethodKit** ・ **Ubuntu 26.04 / IBus** ・ **Windows 10/11 x64 / TSF** 対応）。
+単一のメモリ安全な Rust 変換コア（`#![forbid(unsafe_code)]`）、`1,378,699` エントリの読み厳密一致辞書（`rules 15`）、オンデバイス量子化ローカル言語モデル（既定 **102.4 MB・100% Apache-2.0 `Soh-LM v5`**、軽量版 **39.2 MB `Soh-LM v1`** も `--v1` で選択可）、誤学習で他文脈を壊さない個人学習を統合した、**完全オフライン・オープンソースの日本語 IME**（**macOS Apple Silicon / InputMethodKit** ・ **Ubuntu 26.04 / IBus** ・ **Windows 10/11 x64 / TSF** 対応）。
 
 ---
 
-## Soh の特長（`v0.7.0`）
+## Soh の特長（`v0.7.1`）
 
 1. **公開ベンチマーク [`AJIMEE-Bench`](https://github.com/azooKey/AJIMEE-Bench) で全公開システム中 1 位の変換精度・最小文字誤り率を純 CPU・100% Apache-2.0 で達成**:
    - 個人学習ゼロ基準で **`Acc@1 87.0%`（`174/200`；無文脈 `91.0%`、左文脈あり `83.0%`）**・**`Micro CER 1.36%`（`MinCER 0.0134`、Mozc OSS 比 `−80.2%`）** に到達し、再現 OSS エンジン群（`17.5%–52.0%`）、Google CGI API（`54.0%`）、クラウド `GPT-4o`（`56.0%`）・`gpt-4.5-preview`（`80.5%`, `2.8%` CER）、GPU `Zenzai small L=∞`（`80.0%`, `2.6%` CER）、さらに `237.2 MB` Wikipedia 直接学習 GPU `Zenzai medium`（`86.5%`, `1.7%` CER）を **`< 44%` のモデル容量・純 CPU 推論のまま完全一致率・文字誤り率（相対 `−20.0%`）の両指標で凌駕**。
@@ -23,7 +23,7 @@
    - ローマ字→かな入力中は LM を一切呼ばず `< 1 ms` で追従。
    - `Space` 変換は日常文（実効 20 文字以下）を人間工学の即時応答閾値（100 ms key-to-glass）の内側に収まる **80 ms コア予算**（長文段落では長さに応じ最大 `900 ms` まで自動拡張）で実行し、Apple Silicon（P コア `QOS_CLASS_USER_INTERACTIVE` ＋ `aarch64` NEON / Apple `Accelerate` AMX）で **アイドル `conv_p50` 約 `11.7 ms`**、Linux / Windows のゼロ依存マルチスレッド `x86_64` AVX2+FMA・`aarch64` NEON でも **アイドル約 `13.7 ms`（16 スレッド飽和時でも `23.5 ms` p50、タイムアウト `0`）** で完了（超過時は `< 1 ms` 辞書へ即時フォールバック）。
 3. **ハルシネーションゼロの読み厳密一致ラティス（`rules 15`）＋ 多段 `K ≤ 40 → 28 → 24` プレフィックス木ビーム**:
-   - 正当な語の禁止ゼロのまま `1,378,772` エントリ（Mozc OSS ＋ 衝突安全・境界エネルギー保護付き `SudachiDict 20261015` Tier-1/2/3 現代・専門・施設地名語彙 `147,038` 語［`AJIMEE-Bench` 辞書 DP Recall `99.0%`］＋ 通貨・矢印・数学記号 `4,827` 件［`€`, `→`, `±` を絵文字より上位提示］＋ Apache-2.0 補助語彙 `283` 語 ＋ `PairRanker` 共起 `835` 組 / `22,013` ペア）を統合。
+   - 正当な語の禁止ゼロのまま `1,378,699` エントリ（Mozc OSS ＋ 衝突安全・境界エネルギー保護付き `SudachiDict 20261015` Tier-1/2/3 現代・専門・施設地名語彙 `147,038` 語［`AJIMEE-Bench` 辞書 DP Recall `99.0%`］＋ 通貨・矢印・数学記号 `4,827` 件［`€`, `→`, `±` を絵文字より上位提示］＋ Apache-2.0 補助語彙 `283` 語 ＋ `PairRanker` 共起 `835` 組 / `22,013` ペア）を統合。
    - `BOS`/`EOS` 境界接続を折り込んだゲージ不変 CRF 名詞（`POS 12`）・単漢字固有名詞（`POS 13`）事前分布、単語境界跨ぎ複合語を列挙する 2 状態前後向き DP、非重複スパン接合、共有接頭辞の Final Norm / `lm_head` スキップと RAII 変換スコープ 1,536 ノード KV+LSE キャッシュ（`Drop` 時に即時ゼロ化、変換間保持 `0 B`）、および無句点文末の仮想句点識別（`Skeetと同じにしよう` 対 `使用`、`状況下`・`スポーツ化` 保護）を備えます。
 4. **192 文字段落文脈 ＋ `Soh 英数` 連携 ＋ 反実仮想タイポ自動救済**:
    - **`Soh-LM v5`**（活性共分散 rank-`17` Null-Space 4 教師 `33B+13.7B+2×8B` Pure-Base PoE 蒸留 Llama）が直前段落の最大 `192` 文字を参照。**英数入力に `Soh 英数`（Direct モード）を使うことで直前の英語・コード文脈（`main に追いついて` 等）が保持**される一方、前文からの古い話題引きずりは受動 `B2` 前節ガードで遮断（ブラインド誤文脈非汚染 **`100%` [`30/30`]**）。
@@ -65,7 +65,7 @@
 
 #### macOS（Apple Silicon / macOS 12+）
 
-`Soh-0.7.0-arm64.dmg` 内の **`Install Soh.pkg`** をダブルクリックすると、旧版からの上書き時も個人学習データを保持したまま更新され、完了と同時に **`Soh かんたん初期設定` ウィザード**が自動起動します。導入済み環境では `./scripts/upgrade-soh.sh --install`（SHA-256・Apple Team ID `WQKVF95A8W` 公証・導入前ゼロ通信バイナリ監査の 3 層検証、詳細は [docs/architecture/secure-updates.md](docs/architecture/secure-updates.md)）でも更新できます。
+`Soh-0.7.1-arm64.dmg` 内の **`Install Soh.pkg`** をダブルクリックすると、旧版からの上書き時も個人学習データを保持したまま更新され、完了と同時に **`Soh かんたん初期設定` ウィザード**が自動起動します。導入済み環境では `./scripts/upgrade-soh.sh --install`（SHA-256・Apple Team ID `WQKVF95A8W` 公証・導入前ゼロ通信バイナリ監査の 3 層検証、詳細は [docs/architecture/secure-updates.md](docs/architecture/secure-updates.md)）でも更新できます。
 
 **ソースからのビルドと導入**（`./scripts/build-lm.sh --fetch` は SHA-256 検証済みの **102.4 MB・100% Apache-2.0 `Soh-LM v5`** を既定取得［`soh-lm-v5` タグ公開前は `Soh-LM v4` / `Soh-LM v2` へ自動フォールバック］するため Python 不要；FP32 `safetensors` からのビット一致再ビルド検証は `--from-fp32`、`Soh-LM v4` は `--v4`、`Soh-LM v2` は `--v2`、軽量 39.2 MB 版は `--v1`、初期 `rinna` ベースラインは `--baseline-rinna`）：
 
@@ -77,11 +77,11 @@
 ./macos/scripts/install.sh
 ```
 
-導入後、**システム設定 → キーボード → テキスト入力 → 入力ソース → 編集… → + → 日本語** から **`Soh` と `Soh 英数` の両方** を追加してください。配布用パッケージ（`target/packages/Soh-0.7.0-arm64.{pkg,dmg}`）は `./macos/scripts/package-pkg.sh && ./macos/scripts/package-dmg.sh` で生成できます。
+導入後、**システム設定 → キーボード → テキスト入力 → 入力ソース → 編集… → + → 日本語** から **`Soh` と `Soh 英数` の両方** を追加してください。配布用パッケージ（`target/packages/Soh-0.7.1-arm64.{pkg,dmg}`）は `./macos/scripts/package-pkg.sh && ./macos/scripts/package-dmg.sh` で生成できます。
 
 #### Linux（Ubuntu 26.04 / IBus）
 
-`soh-ibus_0.7.0_amd64.deb` の導入後、アプリ一覧の **「Soh かんたん初期設定」** を開くか、通常ユーザーで `soh-setup --yes` を実行するだけで有効化が完了します。ソースビルド手順（`sudo apt install build-essential pkg-config libibus-1.0-dev libglib2.0-dev`）：
+`soh-ibus_0.7.1_amd64.deb` の導入後、アプリ一覧の **「Soh かんたん初期設定」** を開くか、通常ユーザーで `soh-setup --yes` を実行するだけで有効化が完了します。ソースビルド手順（`sudo apt install build-essential pkg-config libibus-1.0-dev libglib2.0-dev`）：
 
 ```bash
 ./scripts/fetch-dictionary.sh && ./scripts/build-dictionary.sh
@@ -96,12 +96,12 @@ soh-setup --yes
 
 #### Windows 10/11（x64 / TSF）
 
-> **公開状況（`v0.7.0`）:** Windows 10/11（x64）ネイティブ TSF 実装・CI 検証・HiDPI Inno Setup 梱包・完了画面でのワンクリック既定 IME 切り替え（`ActivateSohImeW`）一式は `v0.7.0` に収録済みです。ビルド済みの **`ELSOUL LABO B.V.` 公式 Authenticode 署名版 `Soh-0.7.0-x64-setup.exe`** は Microsoft Azure Artifact Signing 審査完了次第 GitHub Release へ添付します（ソースからのローカルビルドは今すぐ利用可能です）。
+> **公開状況（`v0.7.1`）:** Windows 10/11（x64）ネイティブ TSF 実装・CI 検証・HiDPI Inno Setup 梱包・完了画面でのワンクリック既定 IME 切り替え（`ActivateSohImeW`）一式は `v0.7.1` に収録済みです。ビルド済みの **`ELSOUL LABO B.V.` 公式 Authenticode 署名版 `Soh-0.7.1-x64-setup.exe`** は Microsoft Azure Artifact Signing 審査完了次第 GitHub Release へ添付します（ソースからのローカルビルドは今すぐ利用可能です）。
 
 ```powershell
 bash -lc "./scripts/fetch-dictionary.sh && ./scripts/build-dictionary.sh && ./scripts/build-lm.sh --fetch"
 pwsh -File windows/scripts/build.ps1
-pwsh -File windows/scripts/package-installer.ps1 -Version 0.7.0
+pwsh -File windows/scripts/package-installer.ps1 -Version 0.7.1
 ```
 
 詳細は [windows/README.md](windows/README.md) と [docs/architecture/windows-tsf.md](docs/architecture/windows-tsf.md) を参照してください。
@@ -134,16 +134,16 @@ pwsh -File windows/scripts/package-installer.ps1 -Version 0.7.0
 | Soh `v0.5.0`（＋ ゲージ CRF ＆ 2 段階ビーム, `v2`） | 100% Apache-2.0 · CPU `K≤16/9` | 83.5% (167/200) | 86.0% | 81.0% | `0.0177` (`1.93%`) | `42.41 / 65.85 ms` |
 | Soh `v0.6.0`（`Soh-LM v2` ＋ `K≤40/28/24` ビーム） | 100% Apache-2.0 · CPU Beam | 86.0% (172/200) | 89.0% | 83.0% | `0.0148` (`1.51%`) | `63.12 / 283.65 ms` |
 | Soh `v0.6.0`（`Soh-LM v4` 33B-PoE ＋ `rules 14`） | 100% Apache-2.0 · CPU Beam | 86.5% (173/200) | 90.0% | 83.0% | `0.0138` (`1.46%`) | `58.18 / 244.02 ms` |
-| Soh `v0.7.0`（`Soh-LM v5` ＋ `rules 15`, `+B3` 無文脈） | 100% Apache-2.0 · CPU Beam | 79.0% (158/200) | **91.0%** | 67.0% | `0.0306` (`2.07%`) | `57.1 / 238.4 ms` |
-| **Soh `v0.7.0`（`Soh-LM v5` 102.4 MB ＋ `rules 15`・フル）** | **100% Apache-2.0 · CPU Beam** | **87.0% (174/200)** | **91.0%** | **83.0%** | **`0.0134` (`1.36%`)** | **`58.9 / 248.6 ms`** |
+| Soh `v0.7.1`（`Soh-LM v5` ＋ `rules 15`, `+B3` 無文脈） | 100% Apache-2.0 · CPU Beam | 79.0% (158/200) | **91.0%** | 67.0% | `0.0306` (`2.07%`) | `57.1 / 238.4 ms` |
+| **Soh `v0.7.1`（`Soh-LM v5` 102.4 MB ＋ `rules 15`・フル）** | **100% Apache-2.0 · CPU Beam** | **87.0% (174/200)** | **91.0%** | **83.0%** | **`0.0134` (`1.36%`)** | **`58.9 / 248.6 ms`** |
 
 > **同一 `AJIMEE-Bench`（`JWTD_v2/v1`、200 件、`Micro CER = sum(EditDistance) / sum(Length)`）における外部公開システムとの比較:**  
 > 三輪・高橋（[NLP2025 `P1-19`](https://www.anlp.jp/proceedings/annual_meeting/2025/pdf_dir/P1-19.pdf)・[さくらのナレッジ 2025](https://knowledge.sakura.ad.jp/42901/)）の報告値は `gpt-4o-mini`（`19.0%` Acc@1, `21.8%` Micro CER）、`Google 日本語入力` Web CGI API（`54.0%`, `6.7%`）、`gpt-4o-2024-08-06`（`56.0%`, `7.7%`）、`Zenzai xsmall` 19.9 MB GPU CC BY-SA 4.0（`66.5%`, `4.6%`）、`Zenzai small` 72.3 MB GPU CC BY-SA 4.0（`L=1/2/3`: `69.5% / 75.5% / 77.0%`, `3.9–3.3%` CER；反復無制限 `L=∞`: `80.0%`, `2.6%` CER, `6.0 ms/文字`, 日本語 Wikipedia 直接学習込み）、クラウド `gpt-4.5-preview`（`80.5%`, `2.8%`）、`237.2 MB` GPU `Zenzai medium L=∞`（`86.5%`, `1.7%` CER）。Elvez（[IXV-LM 2026](https://github.com/elvezjp/ixv-lm), 91.6M CC BY-SA 4.0）の自己報告値は `73.0%`。  
-> **100% Apache-2.0・純 CPU 推論・通信 `0 B`・蒸留データへの Wikipedia 混入ゼロ**の条件下で、**`Soh v0.7.0`**（`102.4 MB` `Soh-LM v5` ＋ `rules 15`）は **`Acc@1 87.0%`（`174/200`、95% CI `81.6–91.0%`；無文脈 `91.0%`［`0.0104`］・左文脈 `83.0%`［`0.0164`］）**・**`Micro CER 1.36%`（`MinCER 0.0134`、Mozc OSS 比 `−80.2%`）** に到達し、**`237.2 MB` GPU `Zenzai medium`（`86.5%`, `1.7%` CER；相対 `−20.0%` CER）を `< 44%` のモデル容量で完全一致率・文字誤り率の双方で上回り、公開全評価システム中の単独 1 位**を記録しています（`n = 200` の二項信頼区間、Apache-2.0 CPU ラティス推論と CC BY-SA 4.0 GPU 生成推論の前提条件差、および初期事前学習モデルの Wikipedia 含有を明記）。
+> **100% Apache-2.0・純 CPU 推論・通信 `0 B`・蒸留データへの Wikipedia 混入ゼロ**の条件下で、**`Soh v0.7.1`**（`102.4 MB` `Soh-LM v5` ＋ `rules 15`）は **`Acc@1 87.0%`（`174/200`、95% CI `81.6–91.0%`；無文脈 `91.0%`［`0.0104`］・左文脈 `83.0%`［`0.0164`］）**・**`Micro CER 1.36%`（`MinCER 0.0134`、Mozc OSS 比 `−80.2%`）** に到達し、**`237.2 MB` GPU `Zenzai medium`（`86.5%`, `1.7%` CER；相対 `−20.0%` CER）を `< 44%` のモデル容量で完全一致率・文字誤り率の双方で上回り、公開全評価システム中の単独 1 位**を記録しています（`n = 200` の二項信頼区間、Apache-2.0 CPU ラティス推論と CC BY-SA 4.0 GPU 生成推論の前提条件差、および初期事前学習モデルの Wikipedia 含有を明記）。
 
-### 2. 非退行・タイポ保護・ブラインド検証ゲート一覧（`v0.7.0`, `Soh-LM v5`）
+### 2. 非退行・タイポ保護・ブラインド検証ゲート一覧（`v0.7.1`, `Soh-LM v5`）
 
-| 評価スイート（`C ABI v6`, Apple M2 Max） | `v0.7.0` 実測値 | 検証済み不変条件 |
+| 評価スイート（`C ABI v6`, Apple M2 Max） | `v0.7.1` 実測値 | 検証済み不変条件 |
 | --- | ---: | --- |
 | `required` 基本文法回帰ゲート（`n = 98`） | **`98/98` (`100.0%`)** | LM タイムアウト `0`、アイドル `conv_p50` 約 `11.7 ms` |
 | `measured` 未知一般日本語（`n = 610`） | **`602/610` (`98.7%`)** | 静的ベース（`572/610`）比 `+31/-1`、タイムアウト `0`、約 `11.7 ms` p50 |
@@ -166,7 +166,7 @@ pwsh -File windows/scripts/package-installer.ps1 -Version 0.7.0
 Soh はユーザー価値の高い順に段階的に出荷しています：
 - **`v0.1.0`–`v0.5.0`（出荷済み）**: メモリ安全な Rust コア＋`39.2 MB` `Soh-LM v1`（`AJIMEE 73.0%`）、`102.4 MB` 100% Apache-2.0 `Soh-LM v2`＋Apple 公証 `.dmg`/`.pkg`・Ubuntu `.deb`・孤立子音救済（`77.5%`）、Windows 10/11 ネイティブ TSF IME・無句点文末識別・3 OS セキュリティ／UX 刷新（`v0.3.x`）、多様 `K ≤ 13` 競合集合デコーダ＋3 OS かんたん初期設定ウィザード（`80.5%`, `v0.4.0`）、ゲージ不変 CRF 事前分布＋2 段階連動ビーム＋逆順タイポ救済＋ゼロ通信アップデート基盤（`83.5%`, `v0.5.0`）。
 - **`v0.6.0`（出荷済み）**: NEON/AMX＋AVX2+FMA ハイブリッド `LmPool`（`11.7 ms` p50）、192 文字 `K ≤ 40 → 28 → 24` 多段ビーム、境界跨ぎ DP、部分語幹／姉妹熟語 `WorkContext`、1,536 ノード KV+LSE キャッシュ、`rules 14`、および 4 教師 33B-PoE `Soh-LM v4`（`86.5%` / `1.46%` CER）。
-- **`v0.7.0`（現行）**: `rules 15` 境界エネルギー保護付き `SudachiDict` Tier-3 拡張（`137.9` 万語、DP Recall `99.0%`）、`.sohlm v3` サブバイト融合 SIMD、受動 `B2` 前節ガード、および rank-`17` 活性共分散 Null-Space **`Soh-LM v5`**（**`AJIMEE-Bench 87.0%`［無文脈 `91.0%`］・`Micro CER 1.36%` — 公開全システム中単独 1 位**）。
+- **`v0.7.0` / `v0.7.1`（現行）**: `rules 15` 境界エネルギー保護付き `SudachiDict` Tier-3 拡張（`137.9` 万語、DP Recall `99.0%`）、`.sohlm v3` サブバイト融合 SIMD、受動 `B2` 前節ガード、rank-`17` 活性共分散 Null-Space **`Soh-LM v5`**（**`AJIMEE-Bench 87.0%`［無文脈 `91.0%`］・`Micro CER 1.36%` — 公開全システム中単独 1 位**）、および `v0.7.1` 候補衛生強化（未策定 `E18.0` 豆腐絵文字除外、ボーナス適用時の通常同音異義語 Tier-0 基準保護、1 文節ひらがなフィラー文脈 α 較正）。
 - **今後の展開（`v0.7.x+` → `v0.8` → `v0.9+`）**: 次世代 Apache-2.0 日本語 CPT Pure-Base 教師蒸留＋QAT 4–5 bit `d = 1024` 器による `AJIMEE-Bench` 総合 `90%+` 研究（`v0.7.x+`）、**ローカル音声 N-best 再順位付け `Soh Voice` ＆ 組み込み SDK（`v0.8`）**、**iOS キーボード（`v0.9+`）**。詳細は **[ROADMAP.md](ROADMAP.md)** を参照してください。
 
 ---

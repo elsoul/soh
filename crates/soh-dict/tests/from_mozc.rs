@@ -958,3 +958,50 @@ fn symbol_tsv_imports_euro_and_symbols_ahead_of_emoji_without_prose_takeover() {
     assert!(out_no.status.success(), "{}", stderr(&out_no));
     assert!(stdout(&out_no).contains("added from symbol.tsv: 0"));
 }
+
+#[test]
+fn emoji_data_tsv_skips_unreleased_e18_draft_codepoints_while_keeping_e17_and_unversioned() {
+    let directory = scratch("from-mozc-emoji-ver");
+    let source = directory.join("mozc");
+    write_source(&source);
+    std::fs::write(
+        source.join("src/data/dictionary_oss/dictionary01.txt"),
+        "へんしん\t5\t5\t3500\t返信\nへんしん\t5\t5\t3900\t変身\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("src/data/emoji/emoji_data.tsv"),
+        "# codepoint\tsurface\treadings\tname\tpos\tkeywords\tversion\n\
+         1F431\t🐱\tねこ\n\
+         1FA8A\t\u{1FA8A}\tねこ\ttrombone\t名詞\t\tE17.0\n\
+         1FACC\t\u{1FACC}\tへんしん ちょう\tdraft1\t名詞\t\tE18.0\n\
+         1FAEB\t\u{1FAEB}\tへんしん\tdraft2\t名詞\t\tE18.0\n",
+    )
+    .unwrap();
+
+    let file = directory.join("emoji-ver.sohdict");
+    let out = from_mozc(&source, &file, "emojiver@test", &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report = stdout(&out);
+    assert!(report.contains("added from emoji_data.tsv: 2"), "{report}");
+    assert!(
+        report.contains("emoji readings skipped by filter: 3"),
+        "{report}"
+    );
+
+    let dictionary = Dictionary::from_image(Image::new(std::fs::read(&file).unwrap())).unwrap();
+    let engine = Engine::with_dictionary(dictionary);
+
+    let r_henshin = Reading::untyped("へんしん");
+    let c_henshin: Vec<String> = engine
+        .convert_as_one(&r_henshin, 0..r_henshin.len())
+        .candidates
+        .into_iter()
+        .map(|c| c.surface)
+        .collect();
+    assert_eq!(c_henshin[0], "返信");
+    assert_eq!(c_henshin[1], "変身");
+    assert!(!c_henshin
+        .iter()
+        .any(|s| s == "\u{1FACC}" || s == "\u{1FAEB}"));
+}

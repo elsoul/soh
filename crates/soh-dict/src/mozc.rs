@@ -72,7 +72,10 @@
 //!   while exact-reading lookup still offers every emoji for its reading.
 //!   Only readings made solely of hiragana (`ぁ..=ゖ`, `ゝ`, `ゞ`) and `ー`
 //!   (U+30FC) after U+FF5E normalization are kept, so digits and ASCII
-//!   symbols are never polluted.
+//!   symbols are never polluted. Rows tagged with an unreleased future
+//!   Unicode Emoji major version above [`MAX_SUPPORTED_EMOJI_MAJOR_VERSION`]
+//!   (`E18.0`+) are skipped so unrenderable draft codepoints never appear as
+//!   `[?]` tofu in candidate lists.
 //! - Productive noun suffix `待ち` (`名詞,接尾,一般`) receives a small cost
 //!   offset ([`MACHI_SUFFIX_COST_OFFSET`], `-700`) so verbal/general noun
 //!   compounds (`アクティベーション待ち`, `起動待ち`, `デプロイ待ち`) outrank
@@ -265,6 +268,10 @@ pub const EMOJI_COST: i16 = 31_000;
 /// Cost of a ZWJ-joined emoji entry (contains U+200D, e.g. `❤️‍🔥`), placed
 /// after non-ZWJ emoji for the same reading. Provisional.
 pub const EMOJI_ZWJ_COST: i16 = 31_500;
+/// Maximum finalized Unicode Emoji major version (`E<major>.<minor>`) imported
+/// from column 7 of `emoji_data.tsv`. Unreleased future draft versions (`E18.0`+)
+/// lack glyphs in OS emoji fonts and render as `[?]` tofu boxes.
+pub const MAX_SUPPORTED_EMOJI_MAJOR_VERSION: u32 = 17;
 
 /// Cost of a word made up from a run of kana no entry covers: this much for
 /// the word, plus [`UNKNOWN_KANA_COST_PER_CHAR`] for every character.
@@ -349,7 +356,7 @@ pub fn own_rules_with_ranking(ranking: Option<RankingConfig>) -> String {
          U+FF5E in a reading is written as U+301C\n\
          fullwidth romaji punctuation mirrored from ASCII: ?->？, !->！\n\
          symbol_tsv: {SYMBOL_FEATURE}, cost {SYMBOL_DICT_PRIMARY_COST}/{SYMBOL_DICT_COST}, hiragana and U+30FC readings only\n\
-         emoji: {SYMBOL_FEATURE}, cost {EMOJI_COST} (ZWJ {EMOJI_ZWJ_COST}), hiragana and U+30FC readings only\n\
+         emoji: {SYMBOL_FEATURE}, cost {EMOJI_COST} (ZWJ {EMOJI_ZWJ_COST}), hiragana and U+30FC readings only, max version E{MAX_SUPPORTED_EMOJI_MAJOR_VERSION}.x\n\
          suffix 待ち (名詞,接尾,一般): cost offset {MACHI_SUFFIX_COST_OFFSET}\n\
          suffix 編 (名詞,接尾,一般): cost offset +{HEN_SUFFIX_COST_OFFSET}\n\
          verb 担っ (になっ, 動詞,自立,五段・ワ行促音便,連用タ接続): cost offset +{NINATTE_VERB_COST_OFFSET}\n\
@@ -785,6 +792,22 @@ fn is_emoji_reading(reading: &str) -> bool {
         && reading
             .chars()
             .all(|c| matches!(c, 'ぁ'..='ゖ' | 'ゝ' | 'ゞ' | 'ー'))
+}
+
+/// Own rule: accept unversioned `emoji_data.tsv` rows and finalized Unicode
+/// Emoji versions up to `E{MAX_SUPPORTED_EMOJI_MAJOR_VERSION}.x`, rejecting
+/// unreleased future draft tags (e.g. `E18.0`) that render as `[?]` tofu.
+fn is_supported_emoji_version(version_field: Option<&str>) -> bool {
+    let Some(raw) = version_field.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let Some(rest) = raw.strip_prefix('E') else {
+        return true;
+    };
+    let major_str = rest.split('.').next().unwrap_or(rest);
+    major_str
+        .parse::<u32>()
+        .is_ok_and(|major| major <= MAX_SUPPORTED_EMOJI_MAJOR_VERSION)
 }
 
 /// Own rule: productive descriptive/negative/degree/polite noun-forming
@@ -1456,8 +1479,13 @@ pub fn convert(inputs: &Inputs, label: &str) -> Result<(Parts, Report), MozcErro
             else {
                 return fail(InputFile::Emoji, index + 1, FieldCount);
             };
+            let unicode_version = fields.nth(3);
             let surface = surface.trim();
             if surface.is_empty() {
+                continue;
+            }
+            if !is_supported_emoji_version(unicode_version) {
+                report.emoji_readings_skipped += readings.split_whitespace().count();
                 continue;
             }
             let cost = if surface.contains(ZWJ) {
