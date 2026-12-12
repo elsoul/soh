@@ -1,30 +1,30 @@
 {
   "schema_version": 1,
   "product": "Soh",
-  "version": "0.7.0",
-  "tag": "v0.7.0",
+  "version": "0.7.1",
+  "tag": "v0.7.1",
   "repository": "https://github.com/elsoul/soh",
   "platforms": {
     "macos-arm64": {
-      "artifact": "Soh-0.7.0-arm64.pkg",
-      "url": "https://github.com/elsoul/soh/releases/download/v0.7.0/Soh-0.7.0-arm64.pkg",
-      "sha256": "9a7eca0ba54805c616059f4296cbac38871cf9a6b294789a794a028cf22af5fa",
+      "artifact": "Soh-0.7.1-arm64.pkg",
+      "url": "https://github.com/elsoul/soh/releases/download/v0.7.1/Soh-0.7.1-arm64.pkg",
+      "sha256": "4ba15fe42712a24297b19ff7d8cc086cfbf1d553318a3586c4223664ddd2f625",
       "bundle_id": "com.elsoullabo.inputmethod.Soh",
       "team_id": "WQKVF95A8W",
       "notarized": true,
       "zero_network_binary_gate": true
     },
     "macos-arm64-dmg": {
-      "artifact": "Soh-0.7.0-arm64.dmg",
-      "url": "https://github.com/elsoul/soh/releases/download/v0.7.0/Soh-0.7.0-arm64.dmg",
-      "sha256": "a5544185afd129f70d91dfbc60a0324d1f2bdb0420a8e7a809289ea3e4891b25",
+      "artifact": "Soh-0.7.1-arm64.dmg",
+      "url": "https://github.com/elsoul/soh/releases/download/v0.7.1/Soh-0.7.1-arm64.dmg",
+      "sha256": "f869a6ad6e5eb195f87f51042582aca293e4538e744fa7ee836c5c4d8a201680",
       "team_id": "WQKVF95A8W",
       "notarized": true
     },
     "linux-amd64": {
-      "artifact": "soh-ibus_0.7.0_amd64.deb",
-      "url": "https://github.com/elsoul/soh/releases/download/v0.7.0/soh-ibus_0.7.0_amd64.deb",
-      "sha256": "b81547c72a1d13378e304441ad570ea84248071e84787c08589127b072f8d3f6",
+      "artifact": "soh-ibus_0.7.1_amd64.deb",
+      "url": "https://github.com/elsoul/soh/releases/download/v0.7.1/soh-ibus_0.7.1_amd64.deb",
+      "sha256": "7c8dadb64a99ee56c29d44d124cfd86ab9f955ed89ac5dd4df4d020cddf8a381",
       "package": "soh-ibus",
       "zero_network_binary_gate": true
     }
