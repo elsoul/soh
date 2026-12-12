@@ -14,35 +14,39 @@ The vector creator’s repository identifies its license as **public domain / CC
 
 The imported SVGs retain the Tux geometry. Preparation removed editor metadata and added matching viewBoxes; the dark variant also removes the original page-background rectangle to make it transparent. The SVGs in this package are byte-for-byte copies of those imported variants.
 
-## macOS
+## Apple / macOS
 
-**macOS is a trademark of Apple Inc., registered in the U.S. and other countries and regions.**
+**Apple, Mac, and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions.**
 
-The visual uses the typographic macOS word mark under **“Runs on”** to identify software compatibility. It does not claim sponsorship, certification, or endorsement by Apple. Apple’s compatibility guidance permits referential word-mark use subject to its conditions, including actual compatibility, subordinate prominence, and avoiding implied endorsement. This is not a grant to use Apple-owned pictorial logos or approval badges.
+The visual presents the vector **macOS** lockup (`sources/macos-official-lockup-dark-import.svg` and `sources/macos-official-lockup-light-import.svg`, combining the Apple emblem vector with the official typographic `macOS` vector wordmark; standalone wordmarks retained in `sources/macos-wordmark-{dark,light}-import.svg`) under **“Runs on”** solely as a subordinate compatibility reference for **macOS (InputMethodKit)**. It does not claim sponsorship, certification, affiliation, or endorsement by Apple Inc.
 
 - Apple trademark guidance: https://www.apple.com/legal/intellectual-property/guidelinesfor3rdparties.html
-- Maintained vector: https://github.com/simple-icons/simple-icons/blob/develop/icons/macos.svg
-- Declared upstream artwork: https://commons.wikimedia.org/wiki/File:MacOS_wordmark_(2017).svg
-- Simple Icons disclaimer: https://github.com/simple-icons/simple-icons/blob/develop/DISCLAIMER.md
+- Upstream Apple emblem vector: https://commons.wikimedia.org/wiki/File:Apple_logo_black.svg
+- Upstream macOS wordmark vector: https://commons.wikimedia.org/wiki/File:MacOS_wordmark_(2017).svg
+- Maintained macOS wordmark mirror: https://github.com/simple-icons/simple-icons/blob/develop/icons/macos.svg
 
-The downloaded vector is maintained by **Simple Icons**, whose declared source is the Wikimedia macOS text-logo; it is not an Apple-issued or Apple-endorsed badge. The upstream copyright designation for a simple text-logo does not remove trademark conditions. Simple Icons’ project CC0 statement is not treated as a blanket license for every included brand mark.
-
-The light and dark import variants retain the exact letter paths, crop the viewBox to the visible lettering, and specify black or white fill. The source files in this package preserve those imported bytes unchanged.
-
+All letterform and emblem Bézier paths are retained unmodified from the upstream vectors on a normalized `38px` baseline viewBox in light (`#252A28`) and dark (`#F7F7F3`) monochrome fills. Retaining reference SVGs in this repository does not grant or imply a separate Apple trademark license.
 
 ## Ubuntu / Circle of Friends
 
-The Ubuntu Circle of Friends symbol is a trademark of **Canonical Ltd.** The symbol is included as a visual reference to Soh's tested **Ubuntu 26.04 / IBus** Linux platform, not as a claim of Canonical sponsorship, certification, or endorsement. The current light and dark monochrome SVGs were exported directly from the existing Figma component; they retain the same vector geometry.
+**Ubuntu and the Circle of Friends logo are trademarks of Canonical Ltd.**
+
+The visual presents the official 2022 **Ubuntu** Circle of Friends symbol and official 2022 **Ubuntu** vector wordmark (`sources/ubuntu-official-lockup-dark-import.svg` and `sources/ubuntu-official-lockup-light-import.svg`; standalone Circle of Friends retained in `sources/ubuntu-circle-of-friends-{white,ink}.svg`) under **“Runs on”** solely as a subordinate compatibility reference to Soh's tested **Ubuntu 26.04 / IBus** Linux platform, not as a claim of Canonical sponsorship, certification, or endorsement.
 
 - Canonical intellectual property policy: https://canonical.com/legal/intellectual-property-policy
 - Official Ubuntu design resources: https://design.ubuntu.com/resources
+- Upstream Canonical 2022 horizontal logo SVG: https://assets.ubuntu.com/v1/ff6a9a38-ubuntu-logo-2022.svg
+- Upstream 2022 Circle of Friends vector: https://commons.wikimedia.org/wiki/File:Ubuntu-logo-no-wordmark-solid-o-2022.svg
 
-Public releases must comply with Canonical's applicable trademark and logo-use rules; retaining the reference SVGs in this repository does not establish a separate trademark license.
+All 2022 Circle of Friends and `Ubuntu` wordmark Bézier curves are retained unmodified in single-color light (`#252A28`) and dark (`#F7F7F3`) monochrome variants; no generic UI font characters are substituted. Public releases must comply with Canonical's applicable trademark and logo-use rules; retaining the reference SVGs in this repository does not establish a separate trademark license.
 
-## Windows
+## Microsoft / Windows
 
-**Windows is a trademark of the Microsoft group of companies.**
+**Microsoft and Windows are trademarks of the Microsoft group of companies.**
 
-The visual uses a minimal four-pane geometric grid mark (`sources/windows-grid-dark-import.svg` and `sources/windows-grid-light-import.svg`) alongside the typographic **Windows** name under **“RUNS ON”** solely to identify **Windows 10 / 11 (TSF)** software compatibility. It does not claim sponsorship, certification, affiliation, or endorsement by Microsoft.
+The visual presents the official 2021 **Windows** four-pane symbol and official **Windows** vector wordmark (`sources/windows-official-lockup-dark-import.svg` and `sources/windows-official-lockup-light-import.svg`) under **“Runs on”** solely as a subordinate compatibility reference for **Windows 10 / 11 (TSF)**. It does not claim sponsorship, certification, affiliation, or endorsement by Microsoft.
 
 - Microsoft trademark and brand guidelines: https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks
+- Upstream Windows 2021 lockup vector: https://commons.wikimedia.org/wiki/File:Windows_logo_and_wordmark_-_2021.svg
+
+All four-pane geometry and `Windows` wordmark Bézier paths are retained unmodified in single-color light (`#252A28`) and dark (`#F7F7F3`) monochrome variants; no generic UI font characters are substituted. Retaining the reference SVGs in this repository does not establish a separate Microsoft trademark license.
