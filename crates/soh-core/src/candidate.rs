@@ -506,13 +506,55 @@ pub(crate) fn rank_candidates(
     let best_dictionary_cost = cheapest.map(cost_of);
     let usual_boundaries = cheapest.map_or(0, boundaries_of);
 
+    let intrinsic_cost_of = |index: usize| {
+        candidates
+            .get(index)
+            .map(|c| c.cost)
+            .filter(|&c| c < UNRANKED_COST)
+            .unwrap_or_else(|| cost_of(index))
+    };
     let has_special = dictionary.iter().any(|&index| is_special(index));
     let best_non_special = dictionary
         .iter()
         .copied()
         .find(|&index| !is_special(index) && boundaries_of(index) <= usual_boundaries)
         .or_else(|| dictionary.iter().copied().find(|&index| !is_special(index)));
-    let non_special_anchor = best_non_special.map(cost_of);
+    // Keep the Tier-0 vs Tier-3 common-word cutoff anchored at least as high as
+    // the segment's intrinsic static dictionary floor so context/learning bonuses
+    // on `#1` never demote unboosted common homophones behind symbols/emoji.
+    let is_ephemeral = |index: usize| {
+        candidates
+            .get(index)
+            .is_some_and(|c| c.source == CandidateSource::EphemeralVocabulary)
+    };
+    let raw_best_non_special_cost = dictionary
+        .iter()
+        .copied()
+        .filter(|&index| {
+            !is_special(index) && !is_ephemeral(index) && boundaries_of(index) <= usual_boundaries
+        })
+        .map(intrinsic_cost_of)
+        .min()
+        .or_else(|| {
+            dictionary
+                .iter()
+                .copied()
+                .filter(|&index| !is_special(index) && boundaries_of(index) <= usual_boundaries)
+                .map(intrinsic_cost_of)
+                .min()
+        })
+        .or_else(|| {
+            dictionary
+                .iter()
+                .copied()
+                .filter(|&index| !is_special(index))
+                .map(intrinsic_cost_of)
+                .min()
+        });
+    let non_special_anchor = match (best_non_special.map(cost_of), raw_best_non_special_cost) {
+        (Some(eff), Some(raw)) => Some(eff.max(raw)),
+        (eff, raw) => eff.or(raw),
+    };
 
     // Stable tier sort keeps ascending effective-cost order inside each tier:
     //   0: common non-split normal words (or all non-split when no symbols/emoji exist)
@@ -847,5 +889,39 @@ mod tests {
             .map(|&i| euro_candidates[i].surface.as_str())
             .collect();
         assert_eq!(euro_surfaces, ["ユーロ", "€", "💶", "遊路", "ゆーろ"]);
+
+        // Large context or learning bonuses on `#1` must NOT pull the Tier-0
+        // cutoff below the intrinsic static dictionary anchor and promote
+        // symbols/emoji to `#2`/`#3` ahead of unboosted common homophones.
+        let boosted_candidates = [
+            candidate("返信", BaseVocabulary, 5_346),
+            candidate("変身", BaseVocabulary, 5_807),
+            candidate("へんしん", BaseVocabulary, 7_618),
+            candidate("偏心", BaseVocabulary, 7_789),
+            candidate("偏芯", BaseVocabulary, 8_600), // +3254 <= BASE_BEFORE_EMOJI_MARGIN (3500)
+            candidate("変針", BaseVocabulary, 9_200), // +3854 > BASE_BEFORE_EMOJI_MARGIN (3500)
+            candidate("✉️", BaseVocabulary, 33_245),
+            candidate("へんしん", KanaFallback, UNRANKED_COST),
+        ];
+        let bonuses = [4_000, 0, 0, 0, 0, 0, 0, 0];
+        let boosted_order =
+            DictionaryFirstRanker.rank_with_bonuses(&request(), &boosted_candidates, &bonuses);
+        let boosted_surfaces: Vec<&str> = boosted_order
+            .iter()
+            .map(|&i| boosted_candidates[i].surface.as_str())
+            .collect();
+        assert_eq!(
+            boosted_surfaces,
+            [
+                "返信",
+                "変身",
+                "へんしん",
+                "偏心",
+                "偏芯",
+                "✉️",
+                "変針",
+                "へんしん"
+            ]
+        );
     }
 }

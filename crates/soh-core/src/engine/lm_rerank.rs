@@ -12,16 +12,55 @@ use super::{LM_CTX_RERANK_ALPHA, LM_RERANK_ALPHA, LM_RERANK_BUDGET_MS, LM_RERANK
 /// Natural-log cost scale of Mozc/Soh dictionary unigram costs (`-500 * ln(p)`).
 pub(super) const MOZC_COST_SCALE: f64 = 500.0;
 
+/// Conservative LM interpolation weight (`alpha`) for single-segment (`1`-bunsetsu)
+/// conversions whose entire `left_context` is an unanchored pure-hiragana discourse
+/// filler/hedge (zero kanji/katakana/alphanumerics and no trailing case/adnominal
+/// bridge particle, e.g. `"ちょ、なんか"`, `"なんか"`, `"あの、なんか"`).
+/// Prevents unterminated bare-prefix noise from flipping close-cost primary
+/// lexical nouns while still allowing strong multi-nat semantic shifts.
+pub(super) const LM_WEAK_FILLER_SINGLE_SEG_ALPHA: f64 = 200.0;
+
+/// True when `ctx` carries no lexical content-script anchor (zero kanji, zero
+/// katakana, zero ASCII/fullwidth alphanumerics) and does not end with a
+/// grammatical case or adnominal bridge particle (`の`, `を`, `に`, `へ`, `で`,
+/// `と`, `が`, `から`, `まで`, `より`).
+#[inline]
+pub(super) fn is_weak_kana_filler_only_context(ctx: &str) -> bool {
+    let trimmed = ctx.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if contains_kanji(trimmed)
+        || trimmed.chars().any(|c| {
+            crate::text::is_katakana(c)
+                || matches!(c, '\u{FF66}'..='\u{FF9F}')
+                || c.is_ascii_alphanumeric()
+                || matches!(c, '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ')
+        })
+    {
+        return false;
+    }
+    ![
+        "から", "まで", "より", "の", "を", "に", "へ", "で", "と", "が",
+    ]
+    .iter()
+    .any(|p| trimmed.ends_with(p))
+}
+
 /// Length- and context-calibrated LM interpolation weight (`alpha`):
-/// - `1–2` segment phrases preserve conservative `280.0` (`no_ctx`) / `350.0` (`ctx`)
-///   so short queries with minimal conditioning never hallucinate rare unigrams.
+/// - `1`-segment inputs conditioned solely on an unanchored pure-hiragana
+///   discourse filler/hedge damp to [`LM_WEAK_FILLER_SINGLE_SEG_ALPHA`] (`200.0`).
+/// - `1–2` segment phrases otherwise preserve conservative `280.0` (`no_ctx`) /
+///   `350.0` (`ctx`) so short queries with minimal conditioning never hallucinate
+///   rare unigrams.
 /// - `3` segment clauses scale to `340.0` / `400.0`, and `4+` segment multi-clause
 ///   sentences scale to `400.0` / `450.0` (approaching [`MOZC_COST_SCALE`] = `500.0`)
 ///   so strong multi-clause causal semantic evidence is not drowned out by static
 ///   context-free Mozc unigram penalties.
 #[inline]
 pub(super) fn effective_lm_alpha(left_context: Option<&str>, base_segments: usize) -> f64 {
-    let has_ctx = left_context.is_some_and(|c| !c.trim().is_empty());
+    let active_ctx = left_context.map(str::trim).filter(|c| !c.is_empty());
+    let has_ctx = active_ctx.is_some();
     if base_segments >= 4 {
         if has_ctx {
             450.0
@@ -34,8 +73,12 @@ pub(super) fn effective_lm_alpha(left_context: Option<&str>, base_segments: usiz
         } else {
             340.0
         }
-    } else if has_ctx {
-        LM_CTX_RERANK_ALPHA
+    } else if let Some(ctx) = active_ctx {
+        if base_segments <= 1 && is_weak_kana_filler_only_context(ctx) {
+            LM_WEAK_FILLER_SINGLE_SEG_ALPHA
+        } else {
+            LM_CTX_RERANK_ALPHA
+        }
     } else {
         LM_RERANK_ALPHA
     }
@@ -1251,6 +1294,8 @@ pub(super) fn compute_tapered_effective_base_cost(
         return cand_eff_cost;
     }
     let eff_multi_clause = multi_clause || (syn_decomp && cand_path.segments.len() >= 3);
+    let has_substantive_ctx = active_ctx
+        .is_some_and(|ctx| p0_path.segments.len() >= 2 || !is_weak_kana_filler_only_context(ctx));
     let (base_knee, num) = if syn_decomp {
         (
             STATIC_RARITY_TAPER_KNEE_SYN_DECOMP,
@@ -1261,7 +1306,7 @@ pub(super) fn compute_tapered_effective_base_cost(
             STATIC_RARITY_TAPER_KNEE_MULTI_CLAUSE,
             STATIC_RARITY_TAPER_NUM_MULTI_CLAUSE,
         )
-    } else if active_ctx.is_some() {
+    } else if has_substantive_ctx {
         (STATIC_RARITY_TAPER_KNEE_CTX, STATIC_RARITY_TAPER_NUM_CTX)
     } else {
         (
@@ -1278,7 +1323,7 @@ pub(super) fn compute_tapered_effective_base_cost(
         return cand_eff_cost;
     }
     let pair_part = raw_gap - static_part;
-    let allow_deep_tail = (eff_multi_clause || active_ctx.is_some())
+    let allow_deep_tail = (eff_multi_clause || has_substantive_ctx)
         && !is_unprompted_lowercase_ascii_in_cand(p0_path, cand_path, left_context);
     let tail_knee = STATIC_RARITY_TAPER_TAIL_KNEE.saturating_mul(eff_edits);
     let tapered_static = if allow_deep_tail && static_part > tail_knee && tail_knee > knee {
@@ -2649,4 +2694,45 @@ pub(super) fn build_inspected_shortlist(
         virtual_period: virtual_period.is_some(),
         candidates,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weak_kana_filler_context_damps_only_single_segment_unanchored_hedges() {
+        assert!(is_weak_kana_filler_only_context("ちょ、なんか"));
+        assert!(is_weak_kana_filler_only_context("なんか"));
+        assert!(is_weak_kana_filler_only_context("あの、なんか"));
+        assert!(is_weak_kana_filler_only_context("えっと、"));
+
+        // Content scripts (kanji, katakana, ASCII/fullwidth alphanumerics) or
+        // trailing case/adnominal bridge particles are NOT weak filler contexts.
+        assert!(!is_weak_kana_filler_only_context("メールの"));
+        assert!(!is_weak_kana_filler_only_context("仮面ライダーに"));
+        assert!(!is_weak_kana_filler_only_context("ヒーローに"));
+        assert!(!is_weak_kana_filler_only_context(
+            "さっき送ったんだけど。ちょ、なんか"
+        ));
+        assert!(!is_weak_kana_filler_only_context("きのうの"));
+        assert!(!is_weak_kana_filler_only_context("これに"));
+        assert!(!is_weak_kana_filler_only_context("PR123"));
+        assert!(!is_weak_kana_filler_only_context("𠮷の"));
+        assert!(!is_weak_kana_filler_only_context("ﾃｽﾄ"));
+        assert!(!is_weak_kana_filler_only_context(""));
+
+        assert_eq!(
+            effective_lm_alpha(Some("ちょ、なんか"), 1),
+            LM_WEAK_FILLER_SINGLE_SEG_ALPHA
+        );
+        // Multi-segment inputs and substantive/case-bridged 1-segment inputs keep full alpha.
+        assert_eq!(
+            effective_lm_alpha(Some("ちょ、なんか"), 2),
+            LM_CTX_RERANK_ALPHA
+        );
+        assert_eq!(effective_lm_alpha(Some("メールの"), 1), LM_CTX_RERANK_ALPHA);
+        assert_eq!(effective_lm_alpha(Some("きのうの"), 1), LM_CTX_RERANK_ALPHA);
+        assert_eq!(effective_lm_alpha(None, 1), LM_RERANK_ALPHA);
+    }
 }
