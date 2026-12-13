@@ -1838,3 +1838,122 @@ path_cost_margin\t7000
     );
     s.cancel();
 }
+
+#[test]
+fn personal_learning_does_not_treat_in_vocab_composed_chimera_as_veto_exempt_oov() {
+    use soh_core::dict::compile::{compile, Source};
+    use soh_core::{Dictionary, Image};
+
+    struct RonbunMockLm;
+    impl SentenceReranker for RonbunMockLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(
+                surfaces
+                    .iter()
+                    .map(|&s| match s {
+                        "研究論文" | "研究論文。" => -22.3,
+                        "研究論分" | "研究論分。" => -36.3, // -14.0 nats suffix-stack chimera
+                        "研究論文とか" | "研究論文とか。" => -25.0,
+                        "研究論分とか" | "研究論分とか。" => -39.0,
+                        "この論文" | "この論文。" => -14.1,
+                        "この論分" | "この論分。" => -22.3, // -8.2 nats
+                        "論文" | "論文。" => -15.3,
+                        "論分" | "論分。" => -22.4, // -7.1 nats
+                        "日本" | "日本。" => -7.4,
+                        "2本" | "2本。" => -14.6, // -7.2 nats digit+counter Composed (allowed)
+                        "柿" | "柿。" => -18.0,
+                        "下記" | "下記。" => -26.0, // 1-word BaseVocabulary homophone (allowed standalone)
+                        "新語X" | "新語X。" => -45.0, // genuine OOV (allowed)
+                        _ => -50.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn label(&self) -> &str {
+            "ronbun-mock-lm"
+        }
+    }
+
+    let meta = "label composed-false-oov-test\nbos_right_id 0\neos_left_id 0\n\
+        unknown_kana 4 4 3500 2300\nnumber 5 5 500\nliteral 4 4 6000\nsymbol 4 4 3000\n\
+        path_cost_margin 7000\n";
+    let entries = "けんきゅうろんぶん\t研究論文\t1\t1\t6200\n\
+        けんきゅう\t研究\t1\t1\t2900\n\
+        ろんぶん\t論文\t1\t1\t4200\n\
+        ろん\t論\t2\t2\t2300\n\
+        ぶん\t分\t2\t2\t2100\n\
+        この\tこの\t3\t3\t2200\n\
+        とか\tとか\t2\t2\t2000\n\
+        にほん\t日本\t1\t1\t3000\n\
+        に\t2\t5\t5\t2500\n\
+        ほん\t本\t2\t2\t2000\n\
+        かき\t柿\t1\t1\t3500\n\
+        かき\t下記\t1\t1\t4500\n\
+        しんご\t信号\t1\t1\t3500\n";
+    let connection = "6 6\n* * 0\n";
+    let boundary = "1 1 1\n3 1 1\n* * 0\n";
+    let compiled = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection,
+        boundary,
+    })
+    .unwrap();
+    let engine = Arc::new(Engine::with_dictionary(
+        Dictionary::from_image(Image::new(compiled.image)).unwrap(),
+    ));
+    let lm: Arc<dyn SentenceReranker> = Arc::new(RonbunMockLm);
+    let learner = Arc::new(PersonalLearner::new());
+
+    // Simulate an already-polluted learner (`研究論分` and `論分`), alongside
+    // legitimate digit-Composed (`2本`), 1-word homophone (`下記`), and true OOV (`新語X`).
+    learner
+        .record_explicit_choice(None, "けんきゅうろんぶん", "研究論分")
+        .unwrap();
+    learner
+        .record_explicit_choice(None, "ろんぶん", "論分")
+        .unwrap();
+    learner
+        .record_explicit_choice(None, "にほん", "2本")
+        .unwrap();
+    learner
+        .record_explicit_choice(None, "かき", "下記")
+        .unwrap();
+    learner
+        .record_explicit_choice(None, "しんご", "新語X")
+        .unwrap();
+
+    let mut s = Session::new(Arc::clone(&engine));
+    s.set_lm(Some(lm));
+    s.set_learner(Some(learner));
+    s.set_features(SessionFeatures::ALL);
+
+    // 1. In-vocabulary Composed suffix chimeras over BaseVocabulary readings are
+    //    self-healed both standalone and in multi-word/multi-segment phrases.
+    for (keys, expected) in [
+        ("kenkyuuronbun", "研究論文"),
+        ("kenkyuuronbuntoka", "研究論文とか"),
+        ("ronbun", "論文"),
+        ("konoronbun", "この論文"),
+    ] {
+        type_str(&mut s, keys);
+        assert_eq!(
+            s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+            expected,
+            "keys={keys} must self-heal to {expected}"
+        );
+        s.cancel();
+    }
+
+    // 2. Legitimate digit+counter Composed (`2本`), 1-word homophone (`下記`),
+    //    and genuine OOV (`新語X`) choices remain honored.
+    for (keys, expected) in [("nihon", "2本"), ("kaki", "下記"), ("shingo", "新語X")] {
+        type_str(&mut s, keys);
+        assert_eq!(
+            s.handle_key(KeyEvent::plain(Key::Space)).preedit,
+            expected,
+            "legitimate personal choice keys={keys} must produce {expected}"
+        );
+        s.cancel();
+    }
+}

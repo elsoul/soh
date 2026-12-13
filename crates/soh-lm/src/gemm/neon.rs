@@ -417,7 +417,12 @@ unsafe fn decode_4_f16_scales_neon(h0: u16, h1: u16, h2: u16, h3: u16) -> float3
 /// ARM64 NEON vectorized Q4_0 block-32 unpacker (`18` bytes -> `32` `f32`s),
 /// unrolled 4 blocks (`128` `f32`s) per iteration with SIMD `f16` scale decoding.
 #[target_feature(enable = "neon")]
-pub(crate) unsafe fn unpack_q4_0_to_f32_neon(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+pub(crate) unsafe fn unpack_q4_0_to_f32_neon(
+    src: &[u8],
+    dst: &mut [f32],
+    rows: usize,
+    cols: usize,
+) {
     assert!(cols > 0 && cols.is_multiple_of(Q4_BLOCK_ELEMS));
     let total_blocks = rows * (cols / Q4_BLOCK_ELEMS);
     assert_eq!(src.len(), total_blocks * Q4_BLOCK_BYTES);
@@ -547,7 +552,12 @@ pub(crate) unsafe fn unpack_q4_0_to_f32_neon(src: &[u8], dst: &mut [f32], rows: 
 /// ARM64 NEON vectorized Q5_0 block-32 unpacker (`22` bytes -> `32` `f32`s),
 /// unrolled 4 blocks (`128` `f32`s) per iteration with SIMD `f16` scale decoding.
 #[target_feature(enable = "neon")]
-pub(crate) unsafe fn unpack_q5_0_to_f32_neon(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+pub(crate) unsafe fn unpack_q5_0_to_f32_neon(
+    src: &[u8],
+    dst: &mut [f32],
+    rows: usize,
+    cols: usize,
+) {
     assert!(cols > 0 && cols.is_multiple_of(Q5_BLOCK_ELEMS));
     let total_blocks = rows * (cols / Q5_BLOCK_ELEMS);
     assert_eq!(src.len(), total_blocks * Q5_BLOCK_BYTES);
@@ -698,7 +708,12 @@ pub(crate) unsafe fn unpack_q5_0_to_f32_neon(src: &[u8], dst: &mut [f32], rows: 
 /// unrolled 4 blocks (`128` `f32`s) per iteration with branchless 4-lane SIMD
 /// `f16` scale decoding and zero GPR->FPR transfers inside the loop.
 #[target_feature(enable = "neon")]
-pub(crate) unsafe fn unpack_q6_0_to_f32_neon(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+pub(crate) unsafe fn unpack_q6_0_to_f32_neon(
+    src: &[u8],
+    dst: &mut [f32],
+    rows: usize,
+    cols: usize,
+) {
     assert!(cols > 0 && cols.is_multiple_of(Q6_BLOCK_ELEMS));
     let total_blocks = rows * (cols / Q6_BLOCK_ELEMS);
     assert_eq!(src.len(), total_blocks * Q6_BLOCK_BYTES);
@@ -724,11 +739,8 @@ pub(crate) unsafe fn unpack_q6_0_to_f32_neon(src: &[u8], dst: &mut [f32], rows: 
             ($sp:expr, $dp:expr, $scales:expr, $biases:expr, $lane:tt) => {{
                 let vbias = vdupq_laneq_f32::<$lane>($biases);
                 let w0 = vreinterpretq_u32_u8(vqtbl1q_u8(vld1q_u8(($sp).add(2)), idx0));
-                let f00 = vfmaq_laneq_f32::<$lane>(
-                    vbias,
-                    vcvtq_f32_u32(vandq_u32(w0, mask6)),
-                    $scales,
-                );
+                let f00 =
+                    vfmaq_laneq_f32::<$lane>(vbias, vcvtq_f32_u32(vandq_u32(w0, mask6)), $scales);
                 let f01 = vfmaq_laneq_f32::<$lane>(
                     vbias,
                     vcvtq_f32_u32(vandq_u32(vshrq_n_u32::<6>(w0), mask6)),
@@ -739,19 +751,13 @@ pub(crate) unsafe fn unpack_q6_0_to_f32_neon(src: &[u8], dst: &mut [f32], rows: 
                     vcvtq_f32_u32(vandq_u32(vshrq_n_u32::<12>(w0), mask6)),
                     $scales,
                 );
-                let f03 = vfmaq_laneq_f32::<$lane>(
-                    vbias,
-                    vcvtq_f32_u32(vshrq_n_u32::<18>(w0)),
-                    $scales,
-                );
+                let f03 =
+                    vfmaq_laneq_f32::<$lane>(vbias, vcvtq_f32_u32(vshrq_n_u32::<18>(w0)), $scales);
                 vst4q_f32($dp, float32x4x4_t(f00, f01, f02, f03));
 
                 let w1 = vreinterpretq_u32_u8(vqtbl1q_u8(vld1q_u8(($sp).add(10)), idx1));
-                let f10 = vfmaq_laneq_f32::<$lane>(
-                    vbias,
-                    vcvtq_f32_u32(vandq_u32(w1, mask6)),
-                    $scales,
-                );
+                let f10 =
+                    vfmaq_laneq_f32::<$lane>(vbias, vcvtq_f32_u32(vandq_u32(w1, mask6)), $scales);
                 let f11 = vfmaq_laneq_f32::<$lane>(
                     vbias,
                     vcvtq_f32_u32(vandq_u32(vshrq_n_u32::<6>(w1), mask6)),
@@ -762,11 +768,8 @@ pub(crate) unsafe fn unpack_q6_0_to_f32_neon(src: &[u8], dst: &mut [f32], rows: 
                     vcvtq_f32_u32(vandq_u32(vshrq_n_u32::<12>(w1), mask6)),
                     $scales,
                 );
-                let f13 = vfmaq_laneq_f32::<$lane>(
-                    vbias,
-                    vcvtq_f32_u32(vshrq_n_u32::<18>(w1)),
-                    $scales,
-                );
+                let f13 =
+                    vfmaq_laneq_f32::<$lane>(vbias, vcvtq_f32_u32(vshrq_n_u32::<18>(w1)), $scales);
                 vst4q_f32(($dp).add(16), float32x4x4_t(f10, f11, f12, f13));
             }};
         }
@@ -2088,7 +2091,8 @@ pub(crate) unsafe fn sgemm_nt_q6_cols_neon(
 
                     macro_rules! accum_q6_1row {
                         ($ptr:expr, $c0:ident, $lane:tt) => {{
-                            let w0 = vreinterpretq_u32_u8(vqtbl1q_u8(vld1q_u8(($ptr).add(2)), idx0));
+                            let w0 =
+                                vreinterpretq_u32_u8(vqtbl1q_u8(vld1q_u8(($ptr).add(2)), idx0));
                             let w1 =
                                 vreinterpretq_u32_u8(vqtbl1q_u8(vld1q_u8(($ptr).add(10)), idx1));
                             let mut s0 = vfmaq_f32(
@@ -2173,10 +2177,7 @@ pub(crate) unsafe fn sgemm_nt_q6_cols_neon(
                     let w0 = vreinterpretq_u32_u8(vqtbl1q_u8(vld1q_u8(ptr.add(2)), idx0));
                     let w1 = vreinterpretq_u32_u8(vqtbl1q_u8(vld1q_u8(ptr.add(10)), idx1));
                     let mut s0 = vfmaq_f32(
-                        vmulq_f32(
-                            x00,
-                            vsubq_f32(vcvtq_f32_u32(vandq_u32(w0, mask6)), bias32),
-                        ),
+                        vmulq_f32(x00, vsubq_f32(vcvtq_f32_u32(vandq_u32(w0, mask6)), bias32)),
                         x01,
                         vsubq_f32(
                             vcvtq_f32_u32(vandq_u32(vshrq_n_u32::<6>(w0), mask6)),

@@ -180,7 +180,8 @@ pub fn stream_sudachi_csv<R: BufRead>(
         };
         let kata_reading = fields[11].as_str();
         let reading = kata_to_hira(kata_reading);
-        let is_core_place = tier == SudachiTier::Core && fields[6] == "固有名詞" && fields[7] == "地名";
+        let is_core_place =
+            tier == SudachiTier::Core && fields[6] == "固有名詞" && fields[7] == "地名";
         let max_rd_chars = if is_core_place { 16 } else { 18 };
         if !is_valid_hira_reading(&reading, max_rd_chars) {
             continue;
@@ -438,9 +439,8 @@ fn min_two_part_mozc_homophone_gap(
                 continue;
             };
             if c1 <= 9_500 && c2 <= 9_500 {
-                let gap =
-                    (i32::from(c1) - i32::from(er1.min_cost)).max(0)
-                        + (i32::from(c2) - i32::from(er2.min_cost)).max(0);
+                let gap = (i32::from(c1) - i32::from(er1.min_cost)).max(0)
+                    + (i32::from(c2) - i32::from(er2.min_cost)).max(0);
                 let base_sum = i32::from(er1.min_cost) + i32::from(er2.min_cost);
                 if best.is_none_or(|(prev_gap, _)| gap < prev_gap) {
                     best = Some((gap, base_sum));
@@ -502,18 +502,17 @@ fn is_eligible_tier3_surface(cand: &SudachiCandidate, rd_chars: usize) -> bool {
     if rd_chars <= 4 && !pure_kanji {
         let allowed_4char_brand = rd_chars == 4
             && cand.has_ascii_alnum
-            && ["Web", "Mac", "Win", "Net", "App", "Git", "Pro", "Air", "Pay"]
-                .iter()
-                .any(|p| cand.surface.starts_with(p));
+            && [
+                "Web", "Mac", "Win", "Net", "App", "Git", "Pro", "Air", "Pay",
+            ]
+            .iter()
+            .any(|p| cand.surface.starts_with(p));
         if !allowed_4char_brand {
             return false;
         }
     }
     let kata_cnt = cand.surface.chars().filter(|&c| is_kata(c)).count();
-    if kata_cnt > 0 && kanji_cnt < 2 && kata_cnt < 3 {
-        return false;
-    }
-    true
+    !(kata_cnt > 0 && kanji_cnt < 2 && kata_cnt < 3)
 }
 
 /// Minimal RFC-4180 single-line CSV field splitter supporting quoted fields and
@@ -604,6 +603,7 @@ fn surf_raw_peek<'a>(idx_form: &'a str, headword: &'a str) -> &'a str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn map_sudachi_pos(
     tier: SudachiTier,
     pos1: &str,

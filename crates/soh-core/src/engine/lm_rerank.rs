@@ -3,6 +3,7 @@
 //! zero-cost first-order top-K segment recombination.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::candidate::{SentencePath, SentenceReranker, Word};
 use crate::dict::{IndexKind, View};
@@ -84,6 +85,120 @@ pub(super) fn effective_lm_alpha(left_context: Option<&str>, base_segments: usiz
     }
 }
 
+/// True when `w0` is a `>= 2`-character kanji-initial word whose first kanji
+/// `c1` has a primary standalone nominal reading in `view` at least `500` Mozc
+/// cost units (`1.0` nat) cheaper than any standalone nominal reading of `c1`
+/// matching the reading prefix of `w0` (e.g. `体` in `体液[たいえき]`, whose
+/// primary standalone reading is `からだ`, unlike `気` in `気道[きどう]`, whose
+/// primary standalone reading is `き`).
+fn is_leading_kanji_heteronym_mismatch(view: View<'_>, w0: &Word) -> bool {
+    let mut chars = w0.surface.chars();
+    let Some(c1) = chars.next() else {
+        return false;
+    };
+    let Some(c2) = chars.next() else {
+        return false;
+    };
+    if !is_kanji_char(c1) || !is_kanji_char(c2) {
+        return false;
+    }
+    let mut c1_buf = [0u8; 4];
+    let c1_str = c1.encode_utf8(&mut c1_buf);
+    let Some(surface_key) = view.find(IndexKind::Surface, c1_str) else {
+        return false;
+    };
+    let Some(ranking) = view.ranking() else {
+        return false;
+    };
+    let specials = view.specials();
+    let bos_right = specials.bos_right;
+    let eos_left = specials.eos_left;
+    let mut best_energy: Option<i64> = None;
+    let mut prefix_energy: Option<i64> = None;
+    view.for_each_entry(IndexKind::Surface, surface_key, &mut |entry| {
+        let Some(class) = view.entry_class(entry) else {
+            return;
+        };
+        if ranking.pos_class(class.left) != crate::dict::ranking::POS_NOMINAL {
+            return;
+        }
+        let energy = i64::from(view.connection(bos_right, class.left))
+            .saturating_add(i64::from(class.cost))
+            .saturating_add(i64::from(view.connection(class.right, eos_left)));
+        best_energy = Some(best_energy.map_or(energy, |b| b.min(energy)));
+        let r = view.entry_reading(entry);
+        if !r.is_empty() && w0.reading.starts_with(r) {
+            prefix_energy = Some(prefix_energy.map_or(energy, |p| p.min(energy)));
+        }
+    });
+    let Some(best) = best_energy else {
+        return false;
+    };
+    prefix_energy.is_none_or(|pe| pe.saturating_sub(best) >= 500)
+}
+
+/// Neutralizes sentence-initial SentencePiece dummy-prefix (`"▁"`) subword-hijack
+/// asymmetry on context-free (`left_context == None` / whitespace-only) batches.
+///
+/// Triggers when a batch contains both a bare-`"▁"` candidate (`piece_chars == 0`,
+/// e.g. `"▁" + "退役"`) and a `1`-kanji subword dummy-prefix hijack (`piece_chars == 1`
+/// inside a `>= 2`-kanji word whose leading kanji's primary standalone reading
+/// differs from the compound's reading prefix, e.g. `"▁体[からだ]" + "液"`),
+/// while preserving whole-word `"▁{W}"` entries (`"▁起動"`) and primary-reading
+/// prefixes (`"▁気" + "道"`).
+pub(super) fn has_bos_subword_dummy_prefix_hijack<'a>(
+    items: impl IntoIterator<Item = (&'a str, bool)>,
+    reranker: &dyn SentenceReranker,
+) -> bool {
+    let mut saw_bare = false;
+    let mut saw_subword_hijack = false;
+    let mut checked: Vec<(&str, bool)> = Vec::with_capacity(12);
+    for (s, eligible_hijack) in items {
+        let head = match s.char_indices().nth(32) {
+            Some((b, _)) => &s[..b],
+            None => s,
+        };
+        if checked.contains(&(head, eligible_hijack)) {
+            continue;
+        }
+        checked.push((head, eligible_hijack));
+        let Some(piece_chars) = reranker.bos_dummy_prefix_content_chars(head) else {
+            return false;
+        };
+        if piece_chars >= 2 && head.chars().take(2).all(is_kanji_char) {
+            return false;
+        }
+        if piece_chars == 0 {
+            saw_bare = true;
+        } else if piece_chars == 1 && eligible_hijack {
+            saw_subword_hijack = true;
+        }
+    }
+    saw_bare && saw_subword_hijack
+}
+
+/// Surface-only counterpart of [`has_bos_subword_dummy_prefix_hijack`] for 2-way
+/// Stage-5/7 override sanity checks (`veto.rs`), treating `piece_chars == 1` at
+/// the start of a `>= 2`-kanji compound prefix as an eligible hijack contender.
+pub(super) fn effective_scoring_left_context<'a>(
+    left_context: Option<&'a str>,
+    surfaces: &[&str],
+    reranker: &dyn SentenceReranker,
+) -> Option<&'a str> {
+    if left_context.is_some_and(|c| !c.trim().is_empty()) {
+        return left_context;
+    }
+    let items = surfaces.iter().map(|&s| {
+        let two_kanji = s.chars().take(2).filter(|&c| is_kanji_char(c)).count() == 2;
+        (s, two_kanji)
+    });
+    if has_bos_subword_dummy_prefix_hijack(items, reranker) {
+        Some("。")
+    } else {
+        left_context
+    }
+}
+
 /// Damping weight on the Bayesian same-POS reading-given-surface prior
 /// `log P(reading | surface, left, right)` added to surface-only LM log-scores.
 /// Half-damped (`0.5`) cancels false heteronym inflation (e.g. `けがし -> 汚し`
@@ -149,6 +264,7 @@ pub(super) enum LmRerankOutcome {
     Scored {
         scores: Vec<Option<f64>>,
         virtual_period: Option<u16>,
+        bos_period_anchor: bool,
     },
 }
 
@@ -373,11 +489,124 @@ pub(super) fn surface_heteronym_log_reading_prior(
 /// Computes the same-POS relative reading log-odds
 /// `sum_w log(P(w.reading | w.surface, l, r) / max_{r'} P(r' | w.surface, l, r)) <= 0`
 /// over all kanji dictionary words in `path`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn heteronym_log_reading_prior(view: View<'_>, path: &SentencePath) -> f64 {
     path.words
         .iter()
         .map(|word| word_heteronym_log_reading_prior(view, word))
         .sum()
+}
+
+type WordPriorBucketEntry = (Box<str>, Box<str>, u16, u16, i32, f64);
+
+/// Conversion-scoped memoization cache for [`word_heteronym_log_reading_prior`].
+///
+/// Candidate paths within a conversion share 85–95% of their kanji dictionary
+/// words; memoizing `(reading, surface, left, right, cost)` avoids repeated
+/// 1.38M-entry `IndexKind::Surface` scans with zero heap allocation on hits
+/// and exact `0.0`-ULP parity with [`heteronym_log_reading_prior`].
+#[derive(Default)]
+pub(super) struct WordPriorCache {
+    buckets: HashMap<u64, Vec<WordPriorBucketEntry>>,
+}
+
+impl WordPriorCache {
+    #[inline]
+    pub(super) fn word_prior(&mut self, view: View<'_>, word: &Word) -> f64 {
+        if !word.from_dictionary || word.surface == word.reading || !contains_kanji(&word.surface) {
+            return 0.0;
+        }
+        let mut hasher = DefaultHasher::new();
+        word.reading.hash(&mut hasher);
+        word.surface.hash(&mut hasher);
+        word.left.hash(&mut hasher);
+        word.right.hash(&mut hasher);
+        word.cost.hash(&mut hasher);
+        let h = hasher.finish();
+        if let Some(bucket) = self.buckets.get(&h) {
+            if let Some(&(_, _, _, _, _, val)) = bucket.iter().find(|(r, s, l, ri, c, _)| {
+                **r == word.reading
+                    && **s == word.surface
+                    && *l == word.left
+                    && *ri == word.right
+                    && *c == word.cost
+            }) {
+                return val;
+            }
+        }
+        let val = word_heteronym_log_reading_prior(view, word);
+        self.buckets.entry(h).or_default().push((
+            word.reading.clone().into_boxed_str(),
+            word.surface.clone().into_boxed_str(),
+            word.left,
+            word.right,
+            word.cost,
+            val,
+        ));
+        val
+    }
+
+    #[inline]
+    pub(super) fn path_prior(&mut self, view: View<'_>, path: &SentencePath) -> f64 {
+        path.words.iter().map(|w| self.word_prior(view, w)).sum()
+    }
+}
+
+/// Precomputed reference-path metrics (`P_0`, `probe_center`, or `anchor`)
+/// shared across Pass-1 shortlist selection & reranking, [`build_inspected_shortlist`],
+/// and Pass-2/Pass-3 beam refinement.
+pub(super) struct TaperRefPath<'a> {
+    pub(super) path: &'a SentencePath,
+    pub(super) reading: String,
+    pub(super) words: Vec<(ReadingSpan, &'a str, &'a str)>,
+    pub(super) prior: f64,
+    pub(super) non_dict_words: usize,
+    pub(super) kanji_words: usize,
+}
+
+impl<'a> TaperRefPath<'a> {
+    pub(super) fn new(
+        view: View<'_>,
+        path: &'a SentencePath,
+        prior_cache: &mut WordPriorCache,
+    ) -> Self {
+        let mut words = Vec::with_capacity(path.words.len());
+        let mut reading = String::new();
+        let mut pos = 0usize;
+        let mut prior = 0.0f64;
+        let mut non_dict_words = 0usize;
+        let mut kanji_words = 0usize;
+        for w in &path.words {
+            let st = pos;
+            pos += w.reading.len();
+            reading.push_str(&w.reading);
+            words.push(((st, pos), w.reading.as_str(), w.surface.as_str()));
+            prior += prior_cache.word_prior(view, w);
+            if !w.from_dictionary {
+                non_dict_words += 1;
+            }
+            if contains_kanji(&w.surface) {
+                kanji_words += 1;
+            }
+        }
+        Self {
+            path,
+            reading,
+            words,
+            prior,
+            non_dict_words,
+            kanji_words,
+        }
+    }
+}
+
+/// Candidate-side parameters passed to [`compute_tapered_effective_base_cost`].
+pub(super) struct TaperCandInput<'a> {
+    pub(super) path: &'a SentencePath,
+    pub(super) eff_cost: i64,
+    pub(super) prior: f64,
+    pub(super) edits: &'a [(ReadingSpan, String)],
+    pub(super) splits_clamped: bool,
 }
 
 /// True when `cand` splits a multi-character lexicalized kana dictionary word
@@ -1186,24 +1415,25 @@ fn is_unprompted_lowercase_ascii_in_cand(
 /// Shared effective base-cost static rarity tapering used identically across
 /// Pass-1 shortlist selection & reranking, [`build_inspected_shortlist`], and
 /// Pass-2/Pass-3 beam refinement (`try_refine_stage4_beam`).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_tapered_effective_base_cost(
     view: View<'_>,
-    p0_path: &SentencePath,
-    p0_reading: &str,
+    ref_path: &TaperRefPath<'_>,
     p0_eff_cost: i64,
-    p0_prior: f64,
-    p0_non_dict_words: usize,
-    p0_kanji_words: usize,
     max_ref_words: usize,
     probe_center_opt: Option<&SentencePath>,
-    cand_path: &SentencePath,
-    cand_eff_cost: i64,
-    cand_prior: f64,
-    cand_edits: &[(ReadingSpan, String)],
-    splits_clamped: bool,
+    cand: TaperCandInput<'_>,
     left_context: Option<&str>,
 ) -> i64 {
+    let p0_path = ref_path.path;
+    let p0_reading = ref_path.reading.as_str();
+    let p0_prior = ref_path.prior;
+    let p0_non_dict_words = ref_path.non_dict_words;
+    let p0_kanji_words = ref_path.kanji_words;
+    let cand_path = cand.path;
+    let cand_eff_cost = cand.eff_cost;
+    let cand_prior = cand.prior;
+    let cand_edits = cand.edits;
+    let splits_clamped = cand.splits_clamped;
     let edit_count = cand_edits.len();
     if splits_clamped || edit_count == 0 {
         return cand_eff_cost;
@@ -1388,6 +1618,7 @@ fn compute_shortlist_sort_costs(
     base_costs: &[i64],
     left_context: Option<&str>,
     enable_recombination: bool,
+    prior_cache: &mut WordPriorCache,
 ) -> Vec<i64> {
     if !enable_recombination || paths.len() <= LM_RERANK_TOP_K || base_costs.len() != paths.len() {
         return base_costs.to_vec();
@@ -1413,23 +1644,7 @@ fn compute_shortlist_sort_costs(
     if !allow_ctx_short_sort && (p0_path.segments.len() < 3 || p0_char_count < 21) {
         return base_costs.to_vec();
     }
-    let p0_prior = heteronym_log_reading_prior(view, p0_path);
-    let p0_non_dict_words = p0_path.words.iter().filter(|w| !w.from_dictionary).count();
-    let p0_kanji_words = p0_path
-        .words
-        .iter()
-        .filter(|w| contains_kanji(&w.surface))
-        .count();
-    let mut p0_base_words: Vec<((usize, usize), &str, &str)> =
-        Vec::with_capacity(p0_path.words.len());
-    let mut p0_reading = String::new();
-    let mut pos = 0usize;
-    for w in &p0_path.words {
-        let st = pos;
-        pos += w.reading.len();
-        p0_reading.push_str(&w.reading);
-        p0_base_words.push(((st, pos), w.reading.as_str(), w.surface.as_str()));
-    }
+    let p0_ref = TaperRefPath::new(view, p0_path, prior_cache);
     let mut sort_costs = base_costs.to_vec();
     for (idx, cp) in paths.iter().enumerate() {
         if idx == p0_idx || base_costs[idx] <= p0_cost {
@@ -1441,23 +1656,21 @@ fn compute_shortlist_sort_costs(
         if should_clamp_to_base_score_with_context(view, p0_path, cp, left_context) {
             continue;
         }
-        let prior = heteronym_log_reading_prior(view, cp);
-        let edits = extract_disjoint_word_span_edits(&p0_base_words, cp);
+        let prior = prior_cache.path_prior(view, cp);
+        let edits = extract_disjoint_word_span_edits(&p0_ref.words, cp);
         let tapered = compute_tapered_effective_base_cost(
             view,
-            p0_path,
-            &p0_reading,
+            &p0_ref,
             p0_cost,
-            p0_prior,
-            p0_non_dict_words,
-            p0_kanji_words,
             p0_path.words.len(),
             None,
-            cp,
-            base_costs[idx],
-            prior,
-            &edits,
-            false,
+            TaperCandInput {
+                path: cp,
+                eff_cost: base_costs[idx],
+                prior,
+                edits: &edits,
+                splits_clamped: false,
+            },
             left_context,
         );
         sort_costs[idx] = tapered.max(p0_cost.saturating_add(1));
@@ -1465,16 +1678,26 @@ fn compute_shortlist_sort_costs(
     sort_costs
 }
 
-fn select_diverse_lm_shortlist(
-    view: View<'_>,
-    paths: &[SentencePath],
-    raw_base_costs: &[i64],
-    base_costs: &[i64],
-    order: &[usize],
+struct ShortlistSelectArgs<'a> {
+    paths: &'a [SentencePath],
+    raw_base_costs: &'a [i64],
+    base_costs: &'a [i64],
+    order: &'a [usize],
     enable_diversity: bool,
-    bias_priority: &[usize],
-    left_context: Option<&str>,
-) -> Vec<usize> {
+    bias_priority: &'a [usize],
+    left_context: Option<&'a str>,
+}
+
+fn select_diverse_lm_shortlist(view: View<'_>, args: ShortlistSelectArgs<'_>) -> Vec<usize> {
+    let ShortlistSelectArgs {
+        paths,
+        raw_base_costs,
+        base_costs,
+        order,
+        enable_diversity,
+        bias_priority,
+        left_context,
+    } = args;
     if !enable_diversity || order.len() <= LM_RERANK_TOP_K {
         return order[..order.len().min(LM_RERANK_TOP_K)].to_vec();
     }
@@ -2078,19 +2301,28 @@ pub(super) fn apply_lm_rerank_factorized_with_bias_and_budget(
     if paths.len() <= 1 || base_costs.len() != paths.len() {
         return (LmRerankOutcome::Skipped, None);
     }
-    let sort_costs =
-        compute_shortlist_sort_costs(view, paths, base_costs, left_context, enable_recombination);
+    let mut prior_cache = WordPriorCache::default();
+    let sort_costs = compute_shortlist_sort_costs(
+        view,
+        paths,
+        base_costs,
+        left_context,
+        enable_recombination,
+        &mut prior_cache,
+    );
     let mut order: Vec<usize> = (0..paths.len()).collect();
     order.sort_by_key(|&idx| (sort_costs[idx], idx));
     let shortlist = select_diverse_lm_shortlist(
         view,
-        paths,
-        base_costs,
-        &sort_costs,
-        &order,
-        enable_recombination,
-        bias_priority,
-        left_context,
+        ShortlistSelectArgs {
+            paths,
+            raw_base_costs: base_costs,
+            base_costs: &sort_costs,
+            order: &order,
+            enable_diversity: enable_recombination,
+            bias_priority,
+            left_context,
+        },
     );
     let top_k = shortlist.as_slice();
     let k = top_k.len();
@@ -2123,8 +2355,37 @@ pub(super) fn apply_lm_rerank_factorized_with_bias_and_budget(
         owned_surfaces.iter().map(String::as_str).collect()
     };
     let alpha = effective_lm_alpha(left_context, base_path.segments.len());
+    let bos_period_anchor = if left_context.is_none_or(|c| c.trim().is_empty()) {
+        let mut probe_items: Vec<(&str, bool)> = Vec::with_capacity(surface_refs.len() + 16);
+        let mut w0_mismatch_cache: Vec<(&str, &str, bool)> = Vec::with_capacity(12);
+        let mut check_path_w0 = |idx: usize| -> bool {
+            let Some(w0) = paths[idx].words.first() else {
+                return false;
+            };
+            if let Some(&(_, _, res)) = w0_mismatch_cache
+                .iter()
+                .find(|&&(r, s, _)| r == w0.reading && s == w0.surface)
+            {
+                return res;
+            }
+            let res = is_leading_kanji_heteronym_mismatch(view, w0);
+            w0_mismatch_cache.push((w0.reading.as_str(), w0.surface.as_str(), res));
+            res
+        };
+        for (&s, &idx) in surface_refs.iter().zip(top_k.iter()) {
+            probe_items.push((s, check_path_w0(idx)));
+        }
+        has_bos_subword_dummy_prefix_hijack(probe_items, reranker)
+    } else {
+        false
+    };
+    let scoring_left_ctx = if bos_period_anchor {
+        Some("。")
+    } else {
+        left_context
+    };
     let scores = reranker.score_candidates_with_reading(
-        left_context,
+        scoring_left_ctx,
         scoring_reading,
         &surface_refs,
         budget_ms,
@@ -2159,10 +2420,12 @@ pub(super) fn apply_lm_rerank_factorized_with_bias_and_budget(
         }
     }
 
-    let priors: Vec<f64> = top_k
-        .iter()
-        .map(|&idx| heteronym_log_reading_prior(view, &paths[idx]))
-        .collect();
+    let base_ref = TaperRefPath::new(view, base_path, &mut prior_cache);
+    let mut priors: Vec<f64> = Vec::with_capacity(top_k.len());
+    priors.push(base_ref.prior);
+    for &idx in &top_k[1..] {
+        priors.push(prior_cache.path_prior(view, &paths[idx]));
+    }
     let mut adjusted_scores: Vec<f64> = scores
         .iter()
         .zip(priors.iter())
@@ -2170,24 +2433,8 @@ pub(super) fn apply_lm_rerank_factorized_with_bias_and_budget(
         .collect();
     let base_adjusted = adjusted_scores[0];
     let p0_orig = orig_base_costs[0];
-    let base_non_dict_words = base_path
-        .words
-        .iter()
-        .filter(|w| !w.from_dictionary)
-        .count();
-    let base_kanji_words = base_path
-        .words
-        .iter()
-        .filter(|w| contains_kanji(&w.surface))
-        .count();
-    let mut base_words: Vec<((usize, usize), &str, &str)> =
-        Vec::with_capacity(base_path.words.len());
-    let mut b_pos = 0usize;
-    for w in &base_path.words {
-        let start = b_pos;
-        b_pos += w.reading.len();
-        base_words.push(((start, b_pos), w.reading.as_str(), w.surface.as_str()));
-    }
+    let base_kanji_words = base_ref.kanji_words;
+    let base_words = &base_ref.words;
     let topk_edits: Vec<Vec<(ReadingSpan, String)>> = if enable_recombination {
         top_k
             .iter()
@@ -2196,7 +2443,7 @@ pub(super) fn apply_lm_rerank_factorized_with_bias_and_budget(
                 if rank == 0 {
                     Vec::new()
                 } else {
-                    extract_disjoint_word_span_edits(&base_words, &paths[idx])
+                    extract_disjoint_word_span_edits(base_words, &paths[idx])
                 }
             })
             .collect()
@@ -2239,19 +2486,17 @@ pub(super) fn apply_lm_rerank_factorized_with_bias_and_budget(
             let edits_slice = topk_edits.get(rank).map_or(&[][..], Vec::as_slice);
             let tapered = compute_tapered_effective_base_cost(
                 view,
-                base_path,
-                &base_reading,
+                &base_ref,
                 p0_orig,
-                priors[0],
-                base_non_dict_words,
-                base_kanji_words,
                 base_path.words.len(),
                 None,
-                &paths[idx],
-                orig_base_costs[rank],
-                priors[rank],
-                edits_slice,
-                false,
+                TaperCandInput {
+                    path: &paths[idx],
+                    eff_cost: orig_base_costs[rank],
+                    prior: priors[rank],
+                    edits: edits_slice,
+                    splits_clamped: false,
+                },
                 left_context,
             );
             if tapered != orig_base_costs[rank] {
@@ -2290,6 +2535,7 @@ pub(super) fn apply_lm_rerank_factorized_with_bias_and_budget(
             LmRerankOutcome::Scored {
                 scores: scored_by_path,
                 virtual_period,
+                bos_period_anchor,
             },
             None,
         );
@@ -2298,7 +2544,7 @@ pub(super) fn apply_lm_rerank_factorized_with_bias_and_budget(
     // Zero-cost first-order factorized recombination across strictly
     // non-overlapping single-span morpheme neighbors (both across segments and
     // within multi-word compound segments) already scored inside `top_k`.
-    let seg_byte_ranges = segment_reading_byte_ranges(&base_path.segments, &base_words);
+    let seg_byte_ranges = segment_reading_byte_ranges(&base_path.segments, base_words);
 
     struct SpanEdit {
         start: usize,
@@ -2420,6 +2666,7 @@ pub(super) fn apply_lm_rerank_factorized_with_bias_and_budget(
         LmRerankOutcome::Scored {
             scores: scored_by_path,
             virtual_period,
+            bos_period_anchor,
         },
         factorized,
     )
@@ -2545,19 +2792,28 @@ pub(super) fn build_inspected_shortlist(
     if paths.len() <= 1 || base_costs.len() != paths.len() {
         return None;
     }
-    let sort_costs =
-        compute_shortlist_sort_costs(view, paths, base_costs, left_context, enable_recombination);
+    let mut prior_cache = WordPriorCache::default();
+    let sort_costs = compute_shortlist_sort_costs(
+        view,
+        paths,
+        base_costs,
+        left_context,
+        enable_recombination,
+        &mut prior_cache,
+    );
     let mut order: Vec<usize> = (0..paths.len()).collect();
     order.sort_by_key(|&idx| (sort_costs[idx], idx));
     let shortlist = select_diverse_lm_shortlist(
         view,
-        paths,
-        base_costs,
-        &sort_costs,
-        &order,
-        enable_recombination,
-        bias_priority,
-        left_context,
+        ShortlistSelectArgs {
+            paths,
+            raw_base_costs: base_costs,
+            base_costs: &sort_costs,
+            order: &order,
+            enable_diversity: enable_recombination,
+            bias_priority,
+            left_context,
+        },
     );
     let top_k = shortlist.as_slice();
     let base_idx = top_k[0];
@@ -2597,29 +2853,13 @@ pub(super) fn build_inspected_shortlist(
         }
     }
 
-    let priors: Vec<f64> = top_k
-        .iter()
-        .map(|&idx| heteronym_log_reading_prior(view, &paths[idx]))
-        .collect();
-    let p0_orig = eff_costs[0];
-    let base_non_dict_words = base_path
-        .words
-        .iter()
-        .filter(|w| !w.from_dictionary)
-        .count();
-    let base_kanji_words = base_path
-        .words
-        .iter()
-        .filter(|w| contains_kanji(&w.surface))
-        .count();
-    let mut base_words: Vec<((usize, usize), &str, &str)> =
-        Vec::with_capacity(base_path.words.len());
-    let mut b_pos = 0usize;
-    for w in &base_path.words {
-        let start = b_pos;
-        b_pos += w.reading.len();
-        base_words.push(((start, b_pos), w.reading.as_str(), w.surface.as_str()));
+    let base_ref = TaperRefPath::new(view, base_path, &mut prior_cache);
+    let mut priors: Vec<f64> = Vec::with_capacity(top_k.len());
+    priors.push(base_ref.prior);
+    for &idx in &top_k[1..] {
+        priors.push(prior_cache.path_prior(view, &paths[idx]));
     }
+    let p0_orig = eff_costs[0];
     let topk_edits: Vec<Vec<(ReadingSpan, String)>> = if enable_recombination {
         top_k
             .iter()
@@ -2628,7 +2868,7 @@ pub(super) fn build_inspected_shortlist(
                 if rank == 0 {
                     Vec::new()
                 } else {
-                    extract_disjoint_word_span_edits(&base_words, &paths[idx])
+                    extract_disjoint_word_span_edits(&base_ref.words, &paths[idx])
                 }
             })
             .collect()
@@ -2636,7 +2876,6 @@ pub(super) fn build_inspected_shortlist(
         vec![Vec::new(); top_k.len()]
     };
 
-    let base_reading_raw: String = base_path.words.iter().map(|w| w.reading.as_str()).collect();
     let active_ctx = left_context.map(str::trim).filter(|c| !c.is_empty());
     let mut splits_flags = vec![false; top_k.len()];
     for (rank, &idx) in top_k.iter().enumerate().skip(1) {
@@ -2647,19 +2886,17 @@ pub(super) fn build_inspected_shortlist(
             let edits_slice = topk_edits.get(rank).map_or(&[][..], Vec::as_slice);
             eff_costs[rank] = compute_tapered_effective_base_cost(
                 view,
-                base_path,
-                &base_reading_raw,
+                &base_ref,
                 p0_orig,
-                priors[0],
-                base_non_dict_words,
-                base_kanji_words,
                 base_path.words.len(),
                 None,
-                &paths[idx],
-                eff_costs[rank],
-                priors[rank],
-                edits_slice,
-                false,
+                TaperCandInput {
+                    path: &paths[idx],
+                    eff_cost: eff_costs[rank],
+                    prior: priors[rank],
+                    edits: edits_slice,
+                    splits_clamped: false,
+                },
                 left_context,
             );
         }

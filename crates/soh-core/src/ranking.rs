@@ -1099,6 +1099,18 @@ fn match_single_word(ranking: RankingView<'_>, surface: &str, reading: &str, out
     }
 }
 
+/// True when `(surface, reading)` decomposes cleanly into two or more existing
+/// dictionary entries in `dict_view`. Bounded O(1)-memory memoized DFS with
+/// zero I/O.
+pub(crate) fn is_decomposable_in_dictionary(
+    dict_view: View<'_>,
+    surface: &str,
+    reading: &str,
+) -> bool {
+    let mut parts = Vec::new();
+    decompose_word(dict_view, surface, reading, &mut parts)
+}
+
 /// Bounded 3-state memoized DFS that collects every constituent word
 /// `(sub_surf, sub_read)` appearing in any valid decomposition of
 /// `(surface, reading)` into two or more dictionary entries, without

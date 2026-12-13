@@ -616,6 +616,10 @@ impl SentenceReranker for SohLm {
         self.deadline_override_ms
     }
 
+    fn bos_dummy_prefix_content_chars(&self, surface: &str) -> Option<usize> {
+        self.tokenizer.bos_dummy_prefix_content_chars(surface)
+    }
+
     fn label(&self) -> &str {
         SohLm::label(self)
     }
@@ -624,6 +628,47 @@ impl SentenceReranker for SohLm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct GenerousLm(std::sync::Arc<SohLm>);
+    impl SentenceReranker for GenerousLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            self.0.score_candidates_relative(surfaces, 5_000)
+        }
+        fn score_candidates_with_context(
+            &self,
+            left_context: &str,
+            surfaces: &[&str],
+            _budget_ms: u32,
+        ) -> Option<Vec<f32>> {
+            self.0
+                .score_candidates_with_context(left_context, surfaces, 5_000)
+        }
+        fn score_candidates_with_reading(
+            &self,
+            left_context: Option<&str>,
+            reading: &str,
+            surfaces: &[&str],
+            _budget_ms: u32,
+        ) -> Option<Vec<f32>> {
+            self.0
+                .score_candidates_with_reading(left_context, reading, surfaces, 5_000)
+        }
+        fn begin_conversion_scope(&self) {
+            SentenceReranker::begin_conversion_scope(self.0.as_ref());
+        }
+        fn end_conversion_scope(&self) {
+            SentenceReranker::end_conversion_scope(self.0.as_ref());
+        }
+        fn conversion_deadline_override_ms(&self) -> Option<u32> {
+            Some(5_000)
+        }
+        fn bos_dummy_prefix_content_chars(&self, surface: &str) -> Option<usize> {
+            SentenceReranker::bos_dummy_prefix_content_chars(self.0.as_ref(), surface)
+        }
+        fn label(&self) -> &str {
+            self.0.label()
+        }
+    }
 
     #[test]
     fn soh_lm_is_send_and_sync() {
@@ -808,33 +853,6 @@ mod tests {
         let dict = Dictionary::from_image(Image::new(dict_bytes)).expect("open system.sohdict");
         let engine = Arc::new(Engine::with_dictionary(dict));
         let lm = Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
-        struct GenerousLm(Arc<SohLm>);
-        impl SentenceReranker for GenerousLm {
-            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
-                self.0.score_candidates(surfaces, 5_000)
-            }
-            fn score_candidates_with_context(
-                &self,
-                left_context: &str,
-                surfaces: &[&str],
-                _budget_ms: u32,
-            ) -> Option<Vec<f32>> {
-                self.0
-                    .score_candidates_with_context(left_context, surfaces, 5_000)
-            }
-            fn begin_conversion_scope(&self) {
-                SentenceReranker::begin_conversion_scope(self.0.as_ref());
-            }
-            fn end_conversion_scope(&self) {
-                SentenceReranker::end_conversion_scope(self.0.as_ref());
-            }
-            fn conversion_deadline_override_ms(&self) -> Option<u32> {
-                Some(5_000)
-            }
-            fn label(&self) -> &str {
-                self.0.label()
-            }
-        }
         let reranker: Arc<dyn SentenceReranker> = Arc::new(GenerousLm(Arc::clone(&lm)));
 
         // 1. Exact delta equivalence & shared-prefix lm_head skip on the real model.
@@ -949,33 +967,6 @@ mod tests {
         let dict = Dictionary::from_image(Image::new(dict_bytes)).expect("open system.sohdict");
         let engine = Arc::new(Engine::with_dictionary(dict));
         let lm = Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
-        struct GenerousLm(Arc<SohLm>);
-        impl SentenceReranker for GenerousLm {
-            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
-                self.0.score_candidates(surfaces, 5_000)
-            }
-            fn score_candidates_with_context(
-                &self,
-                left_context: &str,
-                surfaces: &[&str],
-                _budget_ms: u32,
-            ) -> Option<Vec<f32>> {
-                self.0
-                    .score_candidates_with_context(left_context, surfaces, 5_000)
-            }
-            fn begin_conversion_scope(&self) {
-                SentenceReranker::begin_conversion_scope(self.0.as_ref());
-            }
-            fn end_conversion_scope(&self) {
-                SentenceReranker::end_conversion_scope(self.0.as_ref());
-            }
-            fn conversion_deadline_override_ms(&self) -> Option<u32> {
-                Some(5_000)
-            }
-            fn label(&self) -> &str {
-                self.0.label()
-            }
-        }
         let reranker: Arc<dyn SentenceReranker> = Arc::new(GenerousLm(lm));
 
         let type_keys = |s: &mut Session, romaji: &str| {
@@ -1216,33 +1207,6 @@ mod tests {
         let lm = Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
 
         // Use a generous test budget so concurrent host load never masks the real LM result.
-        struct GenerousLm(Arc<SohLm>);
-        impl SentenceReranker for GenerousLm {
-            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
-                self.0.score_candidates(surfaces, 5_000)
-            }
-            fn score_candidates_with_context(
-                &self,
-                left_context: &str,
-                surfaces: &[&str],
-                _budget_ms: u32,
-            ) -> Option<Vec<f32>> {
-                self.0
-                    .score_candidates_with_context(left_context, surfaces, 5_000)
-            }
-            fn begin_conversion_scope(&self) {
-                SentenceReranker::begin_conversion_scope(self.0.as_ref());
-            }
-            fn end_conversion_scope(&self) {
-                SentenceReranker::end_conversion_scope(self.0.as_ref());
-            }
-            fn conversion_deadline_override_ms(&self) -> Option<u32> {
-                Some(5_000)
-            }
-            fn label(&self) -> &str {
-                self.0.label()
-            }
-        }
         let reranker = GenerousLm(lm);
 
         // "これけがしそう" must stay "これ怪我しそう" (not falsely promoted to "これ汚しそう"
@@ -1287,34 +1251,6 @@ mod tests {
         let dict = Dictionary::from_image(Image::new(dict_bytes)).expect("open system.sohdict");
         let engine = Arc::new(Engine::with_dictionary(dict));
         let lm = std::sync::Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
-
-        struct GenerousLm(std::sync::Arc<SohLm>);
-        impl SentenceReranker for GenerousLm {
-            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
-                self.0.score_candidates(surfaces, 5_000)
-            }
-            fn score_candidates_with_context(
-                &self,
-                left_context: &str,
-                surfaces: &[&str],
-                _budget_ms: u32,
-            ) -> Option<Vec<f32>> {
-                self.0
-                    .score_candidates_with_context(left_context, surfaces, 5_000)
-            }
-            fn begin_conversion_scope(&self) {
-                SentenceReranker::begin_conversion_scope(self.0.as_ref());
-            }
-            fn end_conversion_scope(&self) {
-                SentenceReranker::end_conversion_scope(self.0.as_ref());
-            }
-            fn conversion_deadline_override_ms(&self) -> Option<u32> {
-                Some(5_000)
-            }
-            fn label(&self) -> &str {
-                self.0.label()
-            }
-        }
         let reranker: Arc<dyn SentenceReranker> = Arc::new(GenerousLm(lm));
 
         let type_str = |s: &mut Session, text: &str| {
@@ -1721,34 +1657,6 @@ mod tests {
             .expect("open system.sohdict");
         let engine = soh_core::Engine::with_dictionary(dict);
         let lm = std::sync::Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
-
-        struct GenerousLm(std::sync::Arc<SohLm>);
-        impl SentenceReranker for GenerousLm {
-            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
-                self.0.score_candidates(surfaces, 5_000)
-            }
-            fn score_candidates_with_context(
-                &self,
-                left_context: &str,
-                surfaces: &[&str],
-                _budget_ms: u32,
-            ) -> Option<Vec<f32>> {
-                self.0
-                    .score_candidates_with_context(left_context, surfaces, 5_000)
-            }
-            fn begin_conversion_scope(&self) {
-                SentenceReranker::begin_conversion_scope(self.0.as_ref());
-            }
-            fn end_conversion_scope(&self) {
-                SentenceReranker::end_conversion_scope(self.0.as_ref());
-            }
-            fn conversion_deadline_override_ms(&self) -> Option<u32> {
-                Some(5_000)
-            }
-            fn label(&self) -> &str {
-                self.0.label()
-            }
-        }
         let glm = GenerousLm(lm);
 
         let convert = |ctx: Option<&str>, reading_str: &str| -> String {
@@ -1823,34 +1731,6 @@ mod tests {
             .expect("open system.sohdict");
         let engine = soh_core::Engine::with_dictionary(dict);
         let lm = std::sync::Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
-
-        struct GenerousLm(std::sync::Arc<SohLm>);
-        impl SentenceReranker for GenerousLm {
-            fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
-                self.0.score_candidates(surfaces, 5_000)
-            }
-            fn score_candidates_with_context(
-                &self,
-                left_context: &str,
-                surfaces: &[&str],
-                _budget_ms: u32,
-            ) -> Option<Vec<f32>> {
-                self.0
-                    .score_candidates_with_context(left_context, surfaces, 5_000)
-            }
-            fn begin_conversion_scope(&self) {
-                SentenceReranker::begin_conversion_scope(self.0.as_ref());
-            }
-            fn end_conversion_scope(&self) {
-                SentenceReranker::end_conversion_scope(self.0.as_ref());
-            }
-            fn conversion_deadline_override_ms(&self) -> Option<u32> {
-                Some(5_000)
-            }
-            fn label(&self) -> &str {
-                self.0.label()
-            }
-        }
         let glm = GenerousLm(lm);
 
         let convert = |ctx: Option<&str>, reading_str: &str| -> String {
@@ -3090,6 +2970,44 @@ mod tests {
                     .map(|c| &c.surface)
                     .collect::<Vec<_>>()
             );
+        }
+    }
+
+    #[test]
+    fn bos_dummy_prefix_asymmetry_calibration_rescues_pruned_compound_verbs() {
+        let dict_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dict/system.sohdict");
+        let lm_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/lm/system.sohlm");
+        if !dict_path.is_file() || !lm_path.is_file() {
+            return;
+        }
+        let dict_bytes = std::fs::read(&dict_path).expect("read system.sohdict");
+        let dict = soh_core::Dictionary::from_image(soh_core::Image::new(dict_bytes))
+            .expect("open system.sohdict");
+        let engine = soh_core::Engine::with_dictionary(dict);
+        let lm = std::sync::Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
+        assert_eq!(
+            SentenceReranker::bos_dummy_prefix_content_chars(lm.as_ref(), "退役する"),
+            Some(0)
+        );
+        assert_eq!(
+            SentenceReranker::bos_dummy_prefix_content_chars(lm.as_ref(), "体液する"),
+            Some(1)
+        );
+        assert_eq!(
+            SentenceReranker::bos_dummy_prefix_content_chars(lm.as_ref(), "起動設定の変更"),
+            Some(2)
+        );
+        let glm = GenerousLm(lm);
+        for (reading_str, expected) in [
+            ("たいえきする", "退役する"),
+            ("たいえきする。", "退役する。"),
+            ("たいえきした。", "退役した。"),
+        ] {
+            let r = soh_core::Reading::untyped(reading_str);
+            let plan = engine.plan_with_lm(&r, 0..r.len(), Some(&glm));
+            let shown: String = plan.segments.iter().map(|s| s.shown.as_str()).collect();
+            assert_eq!(shown, expected, "reading={reading_str}");
         }
     }
 }

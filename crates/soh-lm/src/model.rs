@@ -18,6 +18,8 @@ use std::time::Instant;
 use crate::format::{
     f16_to_f32, f32_at, u16_at, Gpt2Weights, Header, LlamaWeights, ModelWeights, QuantMatrixRef,
 };
+#[cfg(test)]
+use crate::gemm::swiglu_inplace_fast;
 use crate::gemm::{
     add_inplace_parallel, apply_rope_split_half_parallel, causal_attention_tree_gqa_parallel,
     fast_exp_neg, linear_quant_group, lm_head_tile_lse_row, lm_head_tile_lse_row_unscaled,
@@ -25,8 +27,6 @@ use crate::gemm::{
     tile_rows_for_lm_head, unpack_q4_0_to_f32, unpack_q5_0_to_f32, unpack_q6_0_to_f32,
     LinearTarget,
 };
-#[cfg(test)]
-use crate::gemm::swiglu_inplace_fast;
 use crate::pool::{LmPool, WorkerScratch};
 
 const LAYER_NORM_EPS: f32 = 1e-5;
@@ -936,8 +936,8 @@ pub(crate) fn score_sequences_with_stats_cached(
             if aborted.load(Ordering::Relaxed) {
                 return None;
             }
-            for tid in 0..task_count {
-                if !shard_ok[tid].load(Ordering::Relaxed) {
+            for (tid, ok_slot) in shard_ok.iter().enumerate().take(task_count) {
+                if !ok_slot.load(Ordering::Relaxed) {
                     return None;
                 }
                 let base = tid * unswept_count;
@@ -2290,9 +2290,13 @@ mod tests {
         assert_eq!(attn_ref, attn_par);
 
         // 4. SwiGLU & residual add parallel == single-threaded
-        let mut gate_ref: Vec<f32> = (0..110_000).map(|i| ((i % 61) as f32 - 30.0) * 0.1).collect();
+        let mut gate_ref: Vec<f32> = (0..110_000)
+            .map(|i| ((i % 61) as f32 - 30.0) * 0.1)
+            .collect();
         let mut gate_par = gate_ref.clone();
-        let up_vec: Vec<f32> = (0..110_000).map(|i| ((i % 29) as f32 - 14.0) * 0.2).collect();
+        let up_vec: Vec<f32> = (0..110_000)
+            .map(|i| ((i % 29) as f32 - 14.0) * 0.2)
+            .collect();
         swiglu_inplace(&mut gate_ref, &up_vec);
         swiglu_inplace_parallel(&mut gate_par, &up_vec, &mut pool, &mut ws);
         assert_eq!(gate_ref, gate_par);

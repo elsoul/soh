@@ -53,6 +53,14 @@ const COMPOSED_PATH_COST_MARGIN: i64 = 4_500;
 /// `2本語`). Provisional.
 const BASE_BEST_COMPOSED_MARGIN: i64 = 3_200;
 
+/// Tighter cost margin for 3+-morpheme non-digit, non-hiragana non-split
+/// `Composed` paths when the best path is already a single-word `BaseVocabulary`
+/// entry on a digit-free reading. Prunes stacked bound-suffix chimeras
+/// (`研究 + 論 + 分` -> `研究論分`, `卒業 + 論 + 分` -> `卒業論分`) while leaving
+/// 2-word `Composed` alternatives (`素し`, `航する`, `見ず`, `2本`), inflected
+/// hiragana-bearing phrases, and digit-composed paths (`2千年`) intact.
+const BASE_BEST_MULTI3_COMPOSED_MARGIN: i64 = 800;
+
 /// Cost margin for split paths when the best path is a short (`<= 3`-char)
 /// single-word `BaseVocabulary` entry (prunes `す氏`, `5半`, `感時`, `は死`).
 /// Provisional.
@@ -189,6 +197,7 @@ impl CandidateGenerator for LatticeGenerator {
         struct PathBudgets {
             best_cost: i64,
             usual_boundaries: u32,
+            best_single_word: bool,
             best_pure_katakana: bool,
             composed_cap: usize,
             composed_margin: Option<i64>,
@@ -285,6 +294,7 @@ impl CandidateGenerator for LatticeGenerator {
                     PathBudgets {
                         best_cost: cost,
                         usual_boundaries: boundaries,
+                        best_single_word,
                         best_pure_katakana: best_single_word && is_pure_katakana_loanword(&surface),
                         composed_cap,
                         composed_margin,
@@ -310,7 +320,14 @@ impl CandidateGenerator for LatticeGenerator {
                         }
                     } else if source == CandidateSource::Composed
                         && (kept_composed >= b.composed_cap
-                            || b.composed_margin.is_some_and(|m| delta > m))
+                            || b.composed_margin.is_some_and(|m| delta > m)
+                            || (b.best_single_word
+                                && path.len() >= 3
+                                && !request.reading.bytes().any(|ch| ch.is_ascii_digit())
+                                && !surface.chars().any(|ch| {
+                                    ch.is_ascii_digit() || ('\u{3041}'..='\u{3096}').contains(&ch)
+                                })
+                                && delta > BASE_BEST_MULTI3_COMPOSED_MARGIN))
                     {
                         // Remember the skipped non-split surface so an even
                         // higher-cost split path for the exact same surface
@@ -882,5 +899,43 @@ mod tests {
         assert!(!is_shredded_katakana_chimera_surface("コピーする"));
         assert!(!is_shredded_katakana_chimera_surface("おパーティー"));
         assert!(!is_shredded_katakana_chimera_surface("どストレート"));
+    }
+
+    #[test]
+    fn base_best_prunes_three_morpheme_suffix_stack_chimera_while_keeping_two_word_composed() {
+        use crate::dict::compile::{compile, Source};
+        use crate::Image;
+
+        let meta = "label generate-multi3-suffix-test\nbos_right_id 0\neos_left_id 0\n\
+            unknown_kana 3 3 3000 1000\nnumber 3 3 500\nliteral 3 3 500\nsymbol 3 3 500\n\
+            path_cost_margin 7000\n";
+        let compiled = compile(&Source {
+            meta,
+            entries: &["けんきゅうろんぶん\t研究論文\t1\t1\t6200\n\
+                 けんきゅう\t研究\t1\t1\t2900\n\
+                 ろん\t論\t2\t2\t2300\n\
+                 ぶん\t分\t2\t2\t2100\n\
+                 ろんぶん\t論文\t1\t1\t4200\n"],
+            connection: "4 4\n* * 0\n",
+            boundary: "1 1 1\n* * 0\n",
+        })
+        .unwrap();
+        let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+        let mut out = Vec::new();
+        LatticeGenerator.generate(
+            &dict,
+            &SegmentRequest {
+                left_context: Some(0),
+                right_context: Some(0),
+                ..SegmentRequest::new("けんきゅうろんぶん", "kenkyuuronbun")
+            },
+            &mut out,
+        );
+        let s = surfaces(&out);
+        assert!(s.contains(&"研究論文"), "{s:?}");
+        assert!(
+            !s.contains(&"研究論分"),
+            "3-morpheme stacked-suffix chimera `研究論分` (+1100 > 800) must be pruned: {s:?}"
+        );
     }
 }

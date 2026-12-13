@@ -23,9 +23,9 @@ Soh の変換コア（Rust）。型と関数の正本は [`include/soh_core.h`](
 | `dict` | 辞書（項目、接続コスト、文節の境界の規則、順位付け表）。`dict::format` がファイルの配置（版 2、版 1 後方互換）、`dict::ranking` が順位付け節のバイナリ符号化・検査・二分探索、`dict::compile` が中立のテキスト形式からの変換、`dict::builtin` が組み込みの人工辞書。データは [`soh-core/data/`](soh-core/data/README.md) |
 | `lattice` | 共通接頭辞検索で作る語の格子、最小コスト経路、次点以降の経路の列挙（非公開） |
 | `candidate` | `CandidateGenerator`（生成）と `Ranker`（順位付け）の trait、基準の順位付け `DictionaryFirstRanker`、5 種の文字種（`ScriptForm`）、順位付けに渡す文全体の経路と語（`SentencePath`、`Word`） |
-| `ranking` | 辞書内蔵の順位付け節を使う `PairRanker`（`Ranker` trait 実装、835 組・22,013 ペア＋選好）。語幹照合、計算量有界の複合語分解、`て`/`で` 直後の補助動詞ガード、切り離しかな数字経路ペナルティ（`detached_kana_digit_path_penalty`）、節内文節境界跨ぎ共起・伸縮時の前後文節共起引き継ぎ |
+| `ranking` | 辞書内蔵の順位付け節を使う `PairRanker`（`Ranker` trait 実装、835 組・22,042 ペア＋選好）。語幹照合、計算量有界の複合語分解、`て`/`で` 直後の補助動詞ガード、切り離しかな数字経路ペナルティ（`detached_kana_digit_path_penalty`）、節内文節境界跨ぎ共起・伸縮時の前後文節共起引き継ぎ |
 | `generate` | 格子からの生成器（数字の別表記・未知外来語カタカナ格子 `UnknownKatakana` を含む）と、文字種の形の生成器。列挙の上限 |
-| `engine` | 辞書、生成器、順位付けを束ねる不変の `Engine`（`engine/{mod,lm_rerank,veto,stray}`）。文節への分割の計画（`plan`）、文節ごとの一覧（`list`）、表記から読みの逆引き、ゼロ遅延一次 `Top-8` 単一文節再結合、無句点文末の仮想句点識別、文脈連動 5.5 nats ユニグラム LM 常識拒否権＆現在節ストリップ再検証、反実仮想ラテンスロット孤立子音回復 |
+| `engine` | 辞書、生成器、順位付けを束ねる不変の `Engine`（`engine/{mod,lm_rerank,probes,splice,beam,veto,stray}`）。文節への分割の計画（`plan`）、文節ごとの一覧（`list`）、表記から読みの逆引き、ゼロ遅延一次 `Top-8` 単一文節再結合、無句点文末の仮想句点識別、文脈連動 5.5 nats ユニグラム LM 常識拒否権＆現在節ストリップ再検証、反実仮想ラテンスロット孤立子音回復 |
 | `context` | セッション単位の任意機能フラグ（`SessionFeatures`）、作業文脈抽出・一時語彙生成器（`EphemeralVocabularyGenerator`）・上限付き加点（`ConversionBias`）、メモリ内のみの明示選択短期適応（`AdaptationTable`）（契約 4.9・4.10） |
 | `learner` | セッション間で共有・永続化できる 2 段有界 LRU 個人学習ストア（`PersonalLearner`）、直前学習の 16 件取消履歴、`forget_last`/`forget_reading`/`clear`/`stats`、および純粋なバイナリ直列化（`.sohlearn` v1、48 バイトヘッダー＋64 ビットチェックサム）（契約 4.12） |
 | `text` | UTF-16 コード単位の長さ、かな・全角半角の変換、漢数字、文字の区分 |

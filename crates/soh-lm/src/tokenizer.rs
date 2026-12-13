@@ -118,6 +118,7 @@ pub(crate) struct Tokenizer {
     edges: Vec<(char, u32)>,
     charsmap: Option<CharsMap>,
     byte_tokens: Option<[u32; 256]>,
+    dummy_prefix_content_chars: Vec<u16>,
     bos_id: u32,
     unk_id: u32,
     unk_score: f32,
@@ -159,6 +160,12 @@ impl Tokenizer {
         let mut saw_normal = false;
         let mut min_all_score = 0.0f32;
         let mut saw_any = false;
+        let dummy_ch = if header.escape_whitespaces() {
+            '\u{2581}'
+        } else {
+            ' '
+        };
+        let mut dummy_prefix_content_chars = vec![u16::MAX; header.vocab_size as usize];
 
         for p in pieces {
             if !saw_any || p.score < min_all_score {
@@ -178,6 +185,12 @@ impl Tokenizer {
             let is_user = p.piece_type == PIECE_TYPE_USER_DEFINED;
             if (!is_normal && !is_user) || p.text.is_empty() {
                 continue;
+            }
+            if header.add_dummy_prefix() && p.text.starts_with(dummy_ch) {
+                if let Some(slot) = dummy_prefix_content_chars.get_mut(p.id as usize) {
+                    let content_len = p.text.chars().count().saturating_sub(1);
+                    *slot = u16::try_from(content_len).unwrap_or(u16::MAX - 1);
+                }
             }
             let score = if is_user { 0.0 } else { p.score };
             if is_normal && (!saw_normal || score < min_normal_score) {
@@ -244,6 +257,7 @@ impl Tokenizer {
             edges,
             charsmap,
             byte_tokens,
+            dummy_prefix_content_chars,
             bos_id: header.bos_id,
             unk_id: header.unk_id,
             unk_score: min_score - UNK_PENALTY,
@@ -342,6 +356,27 @@ impl Tokenizer {
             .binary_search_by_key(&ch, |&(c, _)| c)
             .ok()
             .map(|pos| slice[pos].1 as usize)
+    }
+
+    /// Returns the number of content characters absorbed after the dummy
+    /// prefix (`'▁'` or `' '`) in the first post-`BOS` token of `text` (`0` for
+    /// a bare standalone `"▁"` token, `k >= 1` for `"▁{k chars}"`), or `None`
+    /// when `add_dummy_prefix` is disabled.
+    pub(crate) fn bos_dummy_prefix_content_chars(&self, text: &str) -> Option<usize> {
+        if !self.add_dummy_prefix {
+            return None;
+        }
+        if text.is_empty() || text.chars().next().is_some_and(char::is_whitespace) {
+            return Some(0);
+        }
+        let head = match text.char_indices().nth(32) {
+            Some((b, _)) => &text[..b],
+            None => text,
+        };
+        let ids = self.encode(head, true);
+        let &first_id = ids.get(1)?;
+        let &len = self.dummy_prefix_content_chars.get(first_id as usize)?;
+        (len != u16::MAX).then_some(usize::from(len))
     }
 
     /// Encodes `text` into token IDs via exact SentencePiece / Unigram Viterbi
