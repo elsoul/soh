@@ -15,8 +15,9 @@ use crate::dict::{IndexKind, View};
 use crate::text::is_emoji_surface;
 
 use super::lm_rerank::{
-    heteronym_log_reading_prior, is_hiragana_char, is_sentence_closing_punct,
-    surface_heteronym_log_reading_prior, LmRerankOutcome, LM_HETERONYM_PRIOR_GAMMA,
+    effective_scoring_left_context, heteronym_log_reading_prior, is_hiragana_char,
+    is_sentence_closing_punct, surface_heteronym_log_reading_prior, LmRerankOutcome,
+    LM_HETERONYM_PRIOR_GAMMA,
 };
 use super::{SegmentPlan, LM_RERANK_BUDGET_MS};
 
@@ -26,6 +27,20 @@ use super::{SegmentPlan, LM_RERANK_BUDGET_MS};
 /// entry) tries to override the LM-approved baseline in a multi-segment
 /// sentence or after an unfinished left-context clause.
 pub(super) const LM_UNIGRAM_OVERRIDE_VETO_NATS: f64 = 5.5;
+
+/// Maximum standalone (1-segment, context-free) LM log-likelihood drop
+/// tolerated when an uncontextualized `M3`/`M4` override fragments a 1-word
+/// `BaseVocabulary` noun into a multi-word pure-kanji/katakana `Composed` chain
+/// without digits or hiragana okurigana (e.g. accidental `#2` selection of
+/// `研究論分` `-13.94` nats over `研究論文`, or `論分` `-7.13` nats / `ロン分`
+/// `-15.58` nats over `論文`), while preserving 1-word homophones (`下記`, `退役`)
+/// and digit/okurigana alternatives (`2本`, `見ず`).
+pub(super) const LM_STANDALONE_PURE_COMPOSED_VETO_NATS: f64 = 6.5;
+
+/// Standalone LM log-likelihood drop ceiling when an uncontextualized `M3`/`M4`
+/// override fragments a 1-word `BaseVocabulary` entry into a multi-word
+/// `Composed` chain containing digits or hiragana (`2本` `-7.24`, `見ず` `-8.51`).
+pub(super) const LM_STANDALONE_MIXED_COMPOSED_VETO_NATS: f64 = 10.5;
 
 /// Suspicious context-conditioned log-likelihood drop (`-4.0 nats`, ~55x less
 /// probable even with left context) above which an uncontextualized override
@@ -342,7 +357,8 @@ pub(super) fn lm_check_override_with_threshold(
     budget_ms: u32,
 ) -> LmVetoCheck {
     let candidates = [base_surface, cand_surface];
-    let scores = match left_context {
+    let scoring_ctx = effective_scoring_left_context(left_context, &candidates, reranker);
+    let scores = match scoring_ctx {
         Some(ctx) if !ctx.is_empty() => {
             reranker.score_candidates_with_context(ctx, &candidates, budget_ms)
         }
@@ -550,9 +566,7 @@ pub(super) fn select_stage5_bias_winner(
                 } else {
                     B2_PRIOR_CLAUSE_LM_OVERRIDE_BUDGET
                 };
-                breakdown
-                    .b2_passive
-                    .min(pre_lm_gap.saturating_add(budget))
+                breakdown.b2_passive.min(pre_lm_gap.saturating_add(budget))
             } else {
                 breakdown.total
             };
@@ -569,6 +583,7 @@ pub(super) fn select_stage5_bias_winner(
         LmRerankOutcome::Scored {
             scores,
             virtual_period,
+            ..
         },
     ) = (lm, lm_outcome)
     {
@@ -576,10 +591,20 @@ pub(super) fn select_stage5_bias_winner(
         let has_passive_b2_contender = scored
             .iter()
             .any(|&(_, idx, is_b2)| idx != base_chosen && is_b2);
+        let base_is_single_dict_word =
+            base_words_len == 1 && paths[base_chosen].words[0].from_dictionary;
+        let has_standalone_composed_contender = base_is_single_dict_word
+            && scored.iter().any(|&(_, idx, is_b2)| {
+                idx != base_chosen
+                    && !is_b2
+                    && paths[idx].words.len() >= 2
+                    && paths[idx].words.iter().all(|w| w.from_dictionary)
+            });
         if paths[base_chosen].segments.len() >= 2
             || clause_left_ctx.is_some()
             || base_words_len >= 2
             || has_passive_b2_contender
+            || has_standalone_composed_contender
         {
             let mut base_surface_cache: Option<(String, f64)> = None;
             let segments_len = paths[base_chosen].segments.len();
@@ -592,11 +617,22 @@ pub(super) fn select_stage5_bias_winner(
                     best_index = idx;
                     break;
                 }
+                let is_standalone_composed_fragmentation = segments_len < 2
+                    && clause_left_ctx.is_none()
+                    && !is_passive_b2_only
+                    && base_is_single_dict_word
+                    && paths[idx].words.len() >= 2
+                    && paths[idx].words.iter().all(|w| w.from_dictionary);
                 // Preserve exact legacy 1-segment behavior for explicit `M3`/`M4`
-                // choices when no unfinished left clause is active; only check
-                // 1-bunsetsu multi-word (`words.len() >= 2`) syntax against
-                // purely passive `B2` overrides (e.g. stale `兵器` -> `兵器です`).
-                if segments_len < 2 && clause_left_ctx.is_none() && !is_passive_b2_only {
+                // choices on 1-word homophones and genuine OOV entries when no
+                // unfinished left clause is active; still veto catastrophic
+                // multi-morpheme `Composed` chimeras (`研究論分`, `論分`, `ロン分`)
+                // fragmenting a 1-word `BaseVocabulary` entry.
+                if segments_len < 2
+                    && clause_left_ctx.is_none()
+                    && !is_passive_b2_only
+                    && !is_standalone_composed_fragmentation
+                {
                     chosen_effective_cost = effective;
                     best_index = idx;
                     break;
@@ -628,7 +664,18 @@ pub(super) fn select_stage5_bias_winner(
                 let cross_pos = is_passive_b2_only
                     && path_changes_segment_pos(&paths[base_chosen], &paths[idx]);
                 let is_prior_clause_passive_b2 = is_passive_b2_only && !clause_repeats_override;
-                let veto_nats = if is_prior_clause_passive_b2 {
+                let veto_nats = if is_standalone_composed_fragmentation {
+                    let has_digit_or_hiragana = paths[idx]
+                        .words
+                        .iter()
+                        .flat_map(|w| w.surface.chars())
+                        .any(|c| c.is_ascii_digit() || is_hiragana_char(c));
+                    if has_digit_or_hiragana {
+                        LM_STANDALONE_MIXED_COMPOSED_VETO_NATS
+                    } else {
+                        LM_STANDALONE_PURE_COMPOSED_VETO_NATS
+                    }
+                } else if is_prior_clause_passive_b2 {
                     LM_B2_PRIOR_CLAUSE_VETO_NATS
                 } else if is_passive_b2_only {
                     if cross_pos {

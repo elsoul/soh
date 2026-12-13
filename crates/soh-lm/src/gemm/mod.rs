@@ -540,10 +540,10 @@ pub(crate) fn unpack_q4_0_to_f32(src: &[u8], dst: &mut [f32], rows: usize, cols:
         unsafe {
             neon::unpack_q4_0_to_f32_neon(src, dst, rows, cols);
         }
-        return;
     }
-    #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
     {
+        #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             // SAFETY: Runtime CPU check verified `avx2` + `fma`.
             unsafe {
@@ -551,9 +551,8 @@ pub(crate) fn unpack_q4_0_to_f32(src: &[u8], dst: &mut [f32], rows: usize, cols:
             }
             return;
         }
+        unpack_q4_0_to_f32_fallback(src, dst, rows, cols);
     }
-    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
-    unpack_q4_0_to_f32_fallback(src, dst, rows, cols);
 }
 
 /// Pure-Rust fallback for unpacking block-32 symmetric Q5_0 weights (`22 B/block`) into `f32`.
@@ -590,10 +589,10 @@ pub(crate) fn unpack_q5_0_to_f32(src: &[u8], dst: &mut [f32], rows: usize, cols:
         unsafe {
             neon::unpack_q5_0_to_f32_neon(src, dst, rows, cols);
         }
-        return;
     }
-    #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
     {
+        #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             // SAFETY: Runtime CPU check verified `avx2` + `fma`.
             unsafe {
@@ -601,9 +600,8 @@ pub(crate) fn unpack_q5_0_to_f32(src: &[u8], dst: &mut [f32], rows: usize, cols:
             }
             return;
         }
+        unpack_q5_0_to_f32_fallback(src, dst, rows, cols);
     }
-    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
-    unpack_q5_0_to_f32_fallback(src, dst, rows, cols);
 }
 
 /// Computes `C[m, n] = A[m, k] @ B_q6[n, k]^T` (already block-scaled `Q6_0` rows).
@@ -682,7 +680,9 @@ pub(crate) fn sgemm_nt_q4(
 
     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     {
-        if cfg!(all(not(target_os = "macos"), not(feature = "cblas"))) || m <= MACOS_FUSED_NEON_MAX_M {
+        if cfg!(all(not(target_os = "macos"), not(feature = "cblas")))
+            || m <= MACOS_FUSED_NEON_MAX_M
+        {
             // SAFETY: NEON is architectural on `aarch64`.
             unsafe {
                 neon::sgemm_nt_q4_neon(m, n, k, a, b_raw, c);
@@ -734,7 +734,9 @@ pub(crate) fn sgemm_nt_q5(
 
     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     {
-        if cfg!(all(not(target_os = "macos"), not(feature = "cblas"))) || m <= MACOS_FUSED_NEON_Q5_MAX_M {
+        if cfg!(all(not(target_os = "macos"), not(feature = "cblas")))
+            || m <= MACOS_FUSED_NEON_Q5_MAX_M
+        {
             // SAFETY: NEON is architectural on `aarch64`.
             unsafe {
                 neon::sgemm_nt_q5_neon(m, n, k, a, b_raw, c);
@@ -1057,6 +1059,16 @@ pub(crate) fn swiglu_inplace_fast(gate: &mut [f32], up: &[f32]) {
 #[cfg(not(target_os = "macos"))]
 #[inline]
 pub(crate) fn swiglu_inplace_fast(gate: &mut [f32], up: &[f32]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: Runtime check verified `avx2` + `fma`.
+            unsafe {
+                avx2::swiglu_inplace_avx2(gate, up);
+            }
+            return;
+        }
+    }
     swiglu_inplace_fallback(gate, up);
 }
 
@@ -1700,13 +1712,13 @@ unsafe fn linear_q8_cols_inplace(
     ))]
     let ran_fast = if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")
     {
-        let need = cols.min(4) * k;
+        let need = cols.min(avx2::AVX2_N_PANEL) * k.min(avx2::AVX2_K_PANEL);
         if w_tile.len() < need {
             w_tile.resize(need, 0.0);
         }
         // SAFETY: Runtime check verified `avx2` + `fma`; `w_tile` holds at
-        // least `cols.min(4) * k` floats, and caller guarantees exclusive
-        // ownership of columns `col_start..col_end`.
+        // least `cols.min(AVX2_N_PANEL) * k.min(AVX2_K_PANEL)` floats, and
+        // caller guarantees exclusive ownership of columns `col_start..col_end`.
         unsafe {
             avx2::sgemm_nt_q8_cols_avx2(m, col_start, col_end, ldc, k, a, b_raw, w_tile, c_ptr);
         }
@@ -1815,8 +1827,8 @@ unsafe fn linear_block_quant_cols_inplace(
             BlockQuantKind::Q5 => MACOS_FUSED_NEON_Q5_MAX_M,
             BlockQuantKind::Q6 => MACOS_FUSED_NEON_Q6_MAX_M,
         };
-        let use_fused_neon = cfg!(all(not(target_os = "macos"), not(feature = "cblas")))
-            || m <= max_m;
+        let use_fused_neon =
+            cfg!(all(not(target_os = "macos"), not(feature = "cblas"))) || m <= max_m;
         if use_fused_neon {
             // SAFETY: NEON is architectural on `aarch64` and `col_start..col_end` is owned.
             unsafe {
@@ -1909,7 +1921,7 @@ unsafe fn linear_block_quant_cols_inplace(
     ))]
     let ran_fast = if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")
     {
-        let need = cols.min(4) * k;
+        let need = cols.min(avx2::AVX2_N_PANEL) * k.min(avx2::AVX2_K_PANEL);
         if w_tile.len() < need {
             w_tile.resize(need, 0.0);
         }
@@ -1986,7 +1998,8 @@ unsafe fn linear_block_quant_cols_inplace(
     if let Some(b) = bias {
         for i in 0..m {
             // SAFETY: Columns `col_start..col_end` of row `i` are exclusively owned.
-            let dst = unsafe { std::slice::from_raw_parts_mut(c_ptr.add(i * ldc + col_start), cols) };
+            let dst =
+                unsafe { std::slice::from_raw_parts_mut(c_ptr.add(i * ldc + col_start), cols) };
             for (d, &bv) in dst.iter_mut().zip(b.iter()) {
                 *d += bv;
             }
@@ -2267,10 +2280,14 @@ fn axpy_f32_4way(dst: &mut [f32], src: &[f32], w: f32) {
             let mut i = 0usize;
             while i + 16 <= n {
                 let d0 = vaddq_f32(vld1q_f32(dp.add(i)), vmulq_n_f32(vld1q_f32(sp.add(i)), w));
-                let d1 =
-                    vaddq_f32(vld1q_f32(dp.add(i + 4)), vmulq_n_f32(vld1q_f32(sp.add(i + 4)), w));
-                let d2 =
-                    vaddq_f32(vld1q_f32(dp.add(i + 8)), vmulq_n_f32(vld1q_f32(sp.add(i + 8)), w));
+                let d1 = vaddq_f32(
+                    vld1q_f32(dp.add(i + 4)),
+                    vmulq_n_f32(vld1q_f32(sp.add(i + 4)), w),
+                );
+                let d2 = vaddq_f32(
+                    vld1q_f32(dp.add(i + 8)),
+                    vmulq_n_f32(vld1q_f32(sp.add(i + 8)), w),
+                );
                 let d3 = vaddq_f32(
                     vld1q_f32(dp.add(i + 12)),
                     vmulq_n_f32(vld1q_f32(sp.add(i + 12)), w),
@@ -2427,9 +2444,7 @@ pub(crate) fn causal_attention_tree_gqa_parallel(
         acc += e - s;
         let rem_nodes = delta - (u + 1);
         let rem_slots = threads.saturating_sub(node_ranges.len() + 1);
-        if (acc >= target_per_worker && rem_slots > 0 && rem_nodes >= rem_slots)
-            || rem_nodes == 0
-        {
+        if (acc >= target_per_worker && rem_slots > 0 && rem_nodes >= rem_slots) || rem_nodes == 0 {
             node_ranges.push((u_start, u + 1));
             u_start = u + 1;
             acc = 0;
@@ -2517,13 +2532,30 @@ pub(crate) fn swiglu_inplace_parallel(
 }
 
 #[inline(always)]
-fn rms_norm_rows_slice(x: &[f32], rows: usize, cols: usize, weight: &[f32], eps: f32, out: &mut [f32]) {
+fn rms_norm_rows_slice(
+    x: &[f32],
+    rows: usize,
+    cols: usize,
+    weight: &[f32],
+    eps: f32,
+    out: &mut [f32],
+) {
     let inv_cols = 1.0f32 / (cols as f32);
+    #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+    let use_avx2 = std::is_x86_feature_detected!("avx2");
     for r in 0..rows {
         let row = &x[r * cols..(r + 1) * cols];
         let dst = &mut out[r * cols..(r + 1) * cols];
         let sq_sum = dot_f32_4way(row, row);
         let inv_rms = 1.0f32 / (sq_sum * inv_cols + eps).sqrt();
+        #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+        if use_avx2 {
+            // SAFETY: Runtime check verified `avx2`; `row`, `weight`, `dst` have length >= `cols`.
+            unsafe {
+                avx2::rms_norm_scale_row_avx2(row, inv_rms, weight, dst);
+            }
+            continue;
+        }
         for c in 0..cols {
             dst[c] = row[c] * inv_rms * weight[c];
         }
@@ -2532,6 +2564,7 @@ fn rms_norm_rows_slice(x: &[f32], rows: usize, cols: usize, weight: &[f32], eps:
 
 /// Parallelized row-wise RMSNorm producing bit-for-bit identical rows to
 /// single-threaded RMSNorm.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn rms_norm_parallel(
     x: &[f32],
     rows: usize,
@@ -2551,7 +2584,14 @@ pub(crate) fn rms_norm_parallel(
 
     let threads = pool.total_threads();
     if threads <= 1 || rows < 96 || rows.saturating_mul(cols) < 98_304 {
-        rms_norm_rows_slice(&x[..rows * cols], rows, cols, weight, eps, &mut out[..rows * cols]);
+        rms_norm_rows_slice(
+            &x[..rows * cols],
+            rows,
+            cols,
+            weight,
+            eps,
+            &mut out[..rows * cols],
+        );
         return;
     }
 
@@ -2571,9 +2611,8 @@ pub(crate) fn rms_norm_parallel(
         let n_rows = r1 - r0;
         // SAFETY: `ranges` partitions `0..rows` into strictly disjoint row
         // intervals `[r0, r1)` and `out.len() >= rows * cols`.
-        let dst = unsafe {
-            std::slice::from_raw_parts_mut(out_ptr.ptr().add(r0 * cols), n_rows * cols)
-        };
+        let dst =
+            unsafe { std::slice::from_raw_parts_mut(out_ptr.ptr().add(r0 * cols), n_rows * cols) };
         rms_norm_rows_slice(&x[r0 * cols..r1 * cols], n_rows, cols, weight, eps, dst);
     });
 }
@@ -2668,6 +2707,23 @@ pub(crate) fn apply_rope_split_half_parallel(
     });
 }
 
+#[inline(always)]
+fn add_inplace_slice(dst: &mut [f32], src: &[f32]) {
+    #[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+    {
+        if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: Runtime check verified `avx2`.
+            unsafe {
+                avx2::add_inplace_f32_avx2(dst, src);
+            }
+            return;
+        }
+    }
+    for (d, &s) in dst.iter_mut().zip(src.iter()) {
+        *d += s;
+    }
+}
+
 /// Parallelized residual addition `dst[i] += src[i]` (`0.0` ULP drift).
 pub(crate) fn add_inplace_parallel(
     dst: &mut [f32],
@@ -2679,9 +2735,7 @@ pub(crate) fn add_inplace_parallel(
     assert_eq!(total, src.len());
     let threads = pool.total_threads();
     if threads <= 1 || total < 98_304 {
-        for (d, &s) in dst.iter_mut().zip(src.iter()) {
-            *d += s;
-        }
+        add_inplace_slice(dst, src);
         return;
     }
 
@@ -2704,9 +2758,7 @@ pub(crate) fn add_inplace_parallel(
         // SAFETY: `ranges` partitions `0..total` into strictly disjoint 64-float
         // (256-byte, 4-cache-line) aligned intervals `[s, e)`.
         let d_slice = unsafe { std::slice::from_raw_parts_mut(dst_ptr.ptr().add(s), e - s) };
-        for (d, &v) in d_slice.iter_mut().zip(src[s..e].iter()) {
-            *d += v;
-        }
+        add_inplace_slice(d_slice, &src[s..e]);
     });
 }
 
@@ -3412,10 +3464,26 @@ mod tests {
             let mut wt = Vec::new();
             let mut yt = Vec::new();
             assert!(linear_quant(
-                &buf, &x, m, &w0, None, &mut out0_ref, &mut wt, &mut yt, None
+                &buf,
+                &x,
+                m,
+                &w0,
+                None,
+                &mut out0_ref,
+                &mut wt,
+                &mut yt,
+                None
             ));
             assert!(linear_quant(
-                &buf, &x, m, &w1, None, &mut out1_ref, &mut wt, &mut yt, None
+                &buf,
+                &x,
+                m,
+                &w1,
+                None,
+                &mut out1_ref,
+                &mut wt,
+                &mut yt,
+                None
             ));
             for i in 0..out0_par.len() {
                 assert!(

@@ -182,6 +182,23 @@ impl SentencePath {
             .map(|word| word.surface.as_str())
             .collect()
     }
+
+    /// True when concatenating `self.words[..].surface` equals `target`,
+    /// without allocating an intermediate `String`.
+    pub fn surface_eq(&self, target: &str) -> bool {
+        let total_len: usize = self.words.iter().map(|w| w.surface.len()).sum();
+        if total_len != target.len() {
+            return false;
+        }
+        let mut rest = target;
+        for w in &self.words {
+            let Some(tail) = rest.strip_prefix(w.surface.as_str()) else {
+                return false;
+            };
+            rest = tail;
+        }
+        rest.is_empty()
+    }
 }
 
 /// The whole-reading paths a ranker chooses among.
@@ -386,6 +403,19 @@ pub trait SentenceReranker: Send + Sync {
     /// skip multi-pass refinement or Stage 5/7 sanity vetoes. Production
     /// rerankers return `None`.
     fn conversion_deadline_override_ms(&self) -> Option<u32> {
+        None
+    }
+
+    /// When this reranker's subword tokenizer prepends a dummy sentence-initial
+    /// whitespace prefix (`add_dummy_prefix`), returns the number of content
+    /// characters absorbed after `"▁"` in the leading `BOS` token of `surface`:
+    /// - `Some(0)` when `surface` splits off a bare standalone `"▁"` token
+    ///   (e.g. `["▁", "退役"]`),
+    /// - `Some(k)` (`k >= 1`) when `surface` starts with a fused `"▁{k chars}"`
+    ///   token (e.g. `Some(1)` for `["▁体", "液"]`, `Some(2)` for `["▁起動", ...]`).
+    ///
+    /// Returns `None` for non-subword or non-dummy-prefix rerankers.
+    fn bos_dummy_prefix_content_chars(&self, _surface: &str) -> Option<usize> {
         None
     }
 
@@ -815,6 +845,36 @@ mod tests {
                 "{reading}"
             );
         }
+    }
+
+    #[test]
+    fn sentence_path_surface_eq_matches_concatenated_words_without_allocation() {
+        let mk_word = |s: &str| Word {
+            reading: s.to_owned(),
+            surface: s.to_owned(),
+            left: 0,
+            right: 0,
+            cost: 0,
+            from_dictionary: true,
+        };
+        let empty = SentencePath {
+            cost: 0,
+            words: Vec::new(),
+            segments: Vec::new(),
+        };
+        assert!(empty.surface_eq(""));
+        assert!(!empty.surface_eq("a"));
+
+        let path = SentencePath {
+            cost: 0,
+            words: vec![mk_word("研究"), mk_word("論文"), mk_word("を書く。")],
+            segments: vec![0..2, 2..3],
+        };
+        assert!(path.surface_eq(&path.surface()));
+        assert!(path.surface_eq("研究論文を書く。"));
+        assert!(!path.surface_eq("研究論分を書く。"));
+        assert!(!path.surface_eq("研究論文を書く"));
+        assert!(!path.surface_eq("研究論文を書く。。"));
     }
 
     #[test]

@@ -168,13 +168,9 @@ unsafe impl Send for RawJob {}
 /// Zero busy-spin on macOS XNU so `QOS_CLASS_USER_INTERACTIVE` worker threads
 /// never trigger XNU CPU-budget demotion onto Efficiency (E) cores; bounded
 /// micro-spin (`4,096` iters) only on non-macOS OSes without XNU QoS demotion.
-#[cfg(target_os = "macos")]
-const WORKER_BATCH_SPIN_ITERS: usize = 0;
 #[cfg(not(target_os = "macos"))]
 const WORKER_BATCH_SPIN_ITERS: usize = 4_096;
 
-#[cfg(target_os = "macos")]
-const CALLER_SPIN_ITERS: usize = 0;
 #[cfg(not(target_os = "macos"))]
 const CALLER_SPIN_ITERS: usize = 4_096;
 
@@ -317,8 +313,9 @@ impl LmPool {
         if self.workers.is_empty() {
             return BatchSpinGuard { shared: None };
         }
-        let prev = self.shared.batch_depth.fetch_add(1, Ordering::SeqCst);
-        if prev == 0 && WORKER_BATCH_SPIN_ITERS > 0 {
+        let _prev = self.shared.batch_depth.fetch_add(1, Ordering::SeqCst);
+        #[cfg(not(target_os = "macos"))]
+        if _prev == 0 {
             for wp in &self.shared.worker_parks {
                 if wp.parked.load(Ordering::SeqCst) {
                     let _g = lock_unpoisoned(&wp.mutex);
@@ -421,20 +418,26 @@ impl JoinGuard<'_> {
         if self.finished {
             return false;
         }
-        let mut spins = 0usize;
-        while self.shared.atomic_done.load(Ordering::Acquire) < self.active_workers {
-            if spins < CALLER_SPIN_ITERS {
-                core::hint::spin_loop();
-                spins += 1;
-            } else {
-                let mut g = lock_unpoisoned(&self.shared.caller_park.mutex);
-                self.shared.caller_park.waiting.store(true, Ordering::SeqCst);
-                while self.shared.atomic_done.load(Ordering::SeqCst) < self.active_workers {
-                    g = wait_unpoisoned(&self.shared.caller_park.cv, g);
-                }
-                self.shared.caller_park.waiting.store(false, Ordering::Relaxed);
+        #[cfg(not(target_os = "macos"))]
+        for _ in 0..CALLER_SPIN_ITERS {
+            if self.shared.atomic_done.load(Ordering::Acquire) >= self.active_workers {
                 break;
             }
+            core::hint::spin_loop();
+        }
+        if self.shared.atomic_done.load(Ordering::Acquire) < self.active_workers {
+            let mut g = lock_unpoisoned(&self.shared.caller_park.mutex);
+            self.shared
+                .caller_park
+                .waiting
+                .store(true, Ordering::SeqCst);
+            while self.shared.atomic_done.load(Ordering::SeqCst) < self.active_workers {
+                g = wait_unpoisoned(&self.shared.caller_park.cv, g);
+            }
+            self.shared
+                .caller_park
+                .waiting
+                .store(false, Ordering::Relaxed);
         }
         let panicked = self.shared.atomic_panicked.load(Ordering::Acquire);
         // SAFETY: All `active_workers` in `0..self.active_workers` have reached
@@ -479,6 +482,7 @@ fn worker_loop(worker_idx: usize, shared: Arc<SharedPool>) {
     let mut local_scratch = WorkerScratch::default();
     let mut seen_gen = 0u64;
     loop {
+        #[cfg(not(target_os = "macos"))]
         let mut spun = 0usize;
         let (cur_gen, active_workers) = loop {
             if shared.shutdown.load(Ordering::Acquire) {
@@ -489,11 +493,15 @@ fn worker_loop(worker_idx: usize, shared: Arc<SharedPool>) {
             if g != seen_gen {
                 break (g, (ga & 0xFF) as usize);
             }
+            #[cfg(not(target_os = "macos"))]
             if shared.batch_depth.load(Ordering::Relaxed) > 0 && spun < WORKER_BATCH_SPIN_ITERS {
                 core::hint::spin_loop();
                 spun += 1;
                 continue;
             }
+            #[cfg(target_os = "macos")]
+            let spun_out_in_batch = true;
+            #[cfg(not(target_os = "macos"))]
             let spun_out_in_batch = spun >= WORKER_BATCH_SPIN_ITERS;
             let wp = &shared.worker_parks[worker_idx];
             let mut guard = lock_unpoisoned(&wp.mutex);
@@ -514,7 +522,10 @@ fn worker_loop(worker_idx: usize, shared: Arc<SharedPool>) {
                 }
                 guard = wait_unpoisoned(&wp.cv, guard);
             }
-            spun = 0;
+            #[cfg(not(target_os = "macos"))]
+            {
+                spun = 0;
+            }
         };
 
         seen_gen = cur_gen;

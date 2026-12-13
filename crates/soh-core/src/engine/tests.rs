@@ -4647,12 +4647,12 @@ fn co_primary_nanika_unclamped_while_konnichiha_stays_clamped_and_interior_parti
     let base_nanka = SentencePath {
         cost: 3500,
         words: vec![mk_w("なんか", "なんか", 1, 3500)],
-        segments: vec![0..1],
+        segments: std::iter::once(0..1).collect(),
     };
     let cand_nanika = SentencePath {
         cost: 4100,
         words: vec![mk_w("なん", "何", 1, 3788), mk_w("か", "か", 2, 200)],
-        segments: vec![0..2],
+        segments: std::iter::once(0..2).collect(),
     };
     assert!(!splits_kana_word_into_secondary_heteronym(
         view,
@@ -4664,12 +4664,12 @@ fn co_primary_nanika_unclamped_while_konnichiha_stays_clamped_and_interior_parti
     let base_kon = SentencePath {
         cost: 3200,
         words: vec![mk_w("こんにちは", "こんにちは", 1, 3200)],
-        segments: vec![0..1],
+        segments: std::iter::once(0..1).collect(),
     };
     let cand_kon = SentencePath {
         cost: 5600,
         words: vec![mk_w("こんにち", "今日", 1, 5300), mk_w("は", "は", 2, 200)],
-        segments: vec![0..2],
+        segments: std::iter::once(0..2).collect(),
     };
     assert!(splits_kana_word_into_secondary_heteronym(
         view, &base_kon, &cand_kon
@@ -4957,8 +4957,8 @@ fn heteronym_reading_prior_isolates_common_1char_nominals_from_proper_nanori_ent
 }
 
 #[test]
-fn prior_clause_passive_b2_guard_vetoes_compressed_stale_context_while_allowing_active_clause_and_m4()
-{
+fn prior_clause_passive_b2_guard_vetoes_compressed_stale_context_while_allowing_active_clause_and_m4(
+) {
     use crate::dict::compile::{compile, Source};
     use crate::{Image, Key, KeyEvent, PersonalLearner, Session, SessionFeatures};
 
@@ -4983,7 +4983,8 @@ fn prior_clause_passive_b2_guard_vetoes_compressed_stale_context_while_allowing_
     })
     .expect("compile prior-clause passive-b2 dict")
     .image;
-    let dict = Dictionary::from_image(Image::new(bytes)).expect("open prior-clause passive-b2 dict");
+    let dict =
+        Dictionary::from_image(Image::new(bytes)).expect("open prior-clause passive-b2 dict");
     let engine = Arc::new(Engine::with_dictionary(dict));
 
     struct PriorClausePassiveB2Lm;
@@ -5062,7 +5063,11 @@ fn prior_clause_passive_b2_guard_vetoes_compressed_stale_context_while_allowing_
     // 1. Stale prior sentence + new topic clause (`"昨夜は仕様書を整理した。今朝は道具の"`):
     //    must trigger clause-stripped recheck even at -1.6 nats and veto at -5.2 < -4.2 nats.
     assert_eq!(
-        convert_with_ctx("昨夜は仕様書を整理した。今朝は道具の", "shiyouwokakunin", None),
+        convert_with_ctx(
+            "昨夜は仕様書を整理した。今朝は道具の",
+            "shiyouwokakunin",
+            None
+        ),
         "使用を確認"
     );
 

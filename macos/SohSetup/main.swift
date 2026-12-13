@@ -251,14 +251,14 @@ func resolveTargetBundle(explicitPath: String?) -> TargetBundleInfo {
         if let dict = NSDictionary(contentsOf: plistURL),
             let id = dict["CFBundleIdentifier"] as? String
         {
-            let ver = (dict["CFBundleShortVersionString"] as? String) ?? "0.7.1"
+            let ver = (dict["CFBundleShortVersionString"] as? String) ?? "0.7.2"
             return TargetBundleInfo(bundleURL: url, bundleID: id, version: ver)
         }
     }
     return TargetBundleInfo(
         bundleURL: URL(fileURLWithPath: "/Library/Input Methods/Soh.app"),
         bundleID: "com.elsoullabo.inputmethod.Soh",
-        version: "0.7.1"
+        version: "0.7.2"
     )
 }
 

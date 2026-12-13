@@ -153,17 +153,13 @@ pub(crate) fn is_shredded_katakana_chimera_surface(surface: &str) -> bool {
     // Pattern 2: >=2 katakana/ー head + non-`い` hiragana + trailing `ー`
     // (`レビュわー`, `インタビューわー`), excluding colloquial elongated inflections
     // such as `エモいー` or `コピーするー`.
-    if chars.last() == Some(&LONG_VOWEL_MARK)
+    chars.last() == Some(&LONG_VOWEL_MARK)
         && chars.len() >= 4
         && is_hiragana(chars[chars.len() - 2])
         && chars[chars.len() - 2] != 'い'
         && (is_katakana(chars[chars.len() - 3]) || chars[chars.len() - 3] == LONG_VOWEL_MARK)
         && (is_katakana(chars[0]) || chars[0] == LONG_VOWEL_MARK)
         && (is_katakana(chars[1]) || chars[1] == LONG_VOWEL_MARK)
-    {
-        return true;
-    }
-    false
 }
 
 /// True when `surface` has the shape of a compact content word / compound /
@@ -868,6 +864,7 @@ impl ConversionBias {
                 || (exact_only && reading != text)
                 || (!exact_only && !text.contains(reading))
                 || has_base_entry(view, reading, surface)
+                || is_in_vocab_composed_for_base_reading(view, reading, surface)
             {
                 return;
             }
@@ -1161,6 +1158,7 @@ impl ConversionBias {
         if !(2..=MAX_PERSONAL_OOV_READING_CHARS).contains(&r_chars)
             || !is_eligible_personal_oov_surface(surface)
             || has_base_entry(view, reading, surface)
+            || is_in_vocab_composed_for_base_reading(view, reading, surface)
         {
             return false;
         }
@@ -2211,6 +2209,49 @@ pub(crate) fn has_base_entry(view: View<'_>, reading: &str, surface: &str) -> bo
     found
 }
 
+/// Raw dictionary word-cost ceiling separating normal lexical entries (`<= 23_500`)
+/// from `symbol.tsv` / emoji entries (`>= 30_000`).
+const LEXICAL_BASE_ENTRY_COST_CEILING: i32 = 30_000;
+
+/// True when `reading` already has at least one lexical (non-emoji, non-symbol)
+/// single-word `BaseVocabulary` entry in `view`.
+pub(crate) fn has_lexical_base_entry_for_reading(view: View<'_>, reading: &str) -> bool {
+    let Some(key) = view.find(IndexKind::Reading, reading) else {
+        return false;
+    };
+    let mut found = false;
+    view.for_each_entry(IndexKind::Reading, key, &mut |entry| {
+        if found {
+            return;
+        }
+        let Some(class) = view.entry_class(entry) else {
+            return;
+        };
+        if class.cost < LEXICAL_BASE_ENTRY_COST_CEILING
+            && !is_emoji_surface(view.entry_surface(entry))
+        {
+            found = true;
+        }
+    });
+    found
+}
+
+/// True when `(reading, surface)` is NOT a true out-of-vocabulary word, but an
+/// in-vocabulary multi-morpheme `Composed` segmentation (`2+` existing
+/// dictionary entries) of a `reading` that already has a lexical single-word
+/// `BaseVocabulary` entry (for example `けんきゅうろんぶん -> 研究論分` or
+/// `ろんぶん -> 論分` / `ロン分`). Such surfaces remain normal `Composed`
+/// candidates in the lattice rather than synthetic `NodeKind::Personal` OOV
+/// nodes, and remain subject to `Soh-LM` sanity vetoes.
+pub(crate) fn is_in_vocab_composed_for_base_reading(
+    view: View<'_>,
+    reading: &str,
+    surface: &str,
+) -> bool {
+    has_lexical_base_entry_for_reading(view, reading)
+        && crate::ranking::is_decomposable_in_dictionary(view, surface, reading)
+}
+
 fn derive_top_readings(view: View<'_>, text: &str, max_k: usize, margin: i64) -> Vec<String> {
     let specials = *view.specials();
     let lattice = Lattice::build(view, text, IndexKind::Surface);
@@ -2264,9 +2305,7 @@ fn derive_sibling_compound_readings(view: View<'_>, word: &str) -> Vec<String> {
         let r = view.entry_reading(e1);
         let rc = r.chars().count();
         if (1..=3).contains(&rc) && r.chars().all(is_hiragana) {
-            let c = view
-                .entry_class(e1)
-                .map_or(10_000, |cls| i32::from(cls.cost));
+            let c = view.entry_class(e1).map_or(10_000, |cls| cls.cost);
             if let Some(existing) = r1_scored.iter_mut().find(|(_, er)| er == r) {
                 if c < existing.0 {
                     existing.0 = c;
@@ -2666,7 +2705,7 @@ mod tests {
             from_dictionary: true,
         };
         assert_eq!(
-            b2_only.segment_bonus(None, "ある", "有る", &[w_aru.clone()], true),
+            b2_only.segment_bonus(None, "ある", "有る", std::slice::from_ref(&w_aru), true),
             0,
             "passive B2 stem/term `有` must not inflate `ある -> 有る`"
         );
@@ -2790,7 +2829,13 @@ symbol\t1\t1\t900
             from_dictionary: true,
         };
         assert_eq!(
-            bias.segment_bonus(None, "こうせい", "恒星", &[w_kousei.clone()], true),
+            bias.segment_bonus(
+                None,
+                "こうせい",
+                "恒星",
+                std::slice::from_ref(&w_kousei),
+                true,
+            ),
             0,
             "subterm `恒星` must not apply passive B2 segment_bonus outside Stage 4"
         );
@@ -2805,7 +2850,7 @@ symbol\t1\t1\t900
                 cost: 4600,
                 from_dictionary: true,
             }],
-            segments: vec![0..1],
+            segments: std::iter::once(0..1).collect(),
         };
         let cand_path = SentencePath {
             cost: 7200,
@@ -2820,7 +2865,7 @@ symbol\t1\t1\t900
                     from_dictionary: true,
                 },
             ],
-            segments: vec![0..2],
+            segments: std::iter::once(0..2).collect(),
         };
         assert!(bias.path_introduces_context_subterm(&base_path, &cand_path));
 
@@ -2845,7 +2890,13 @@ symbol\t1\t1\t900
             from_dictionary: false,
         };
         assert_eq!(
-            bias_j.segment_bonus(None, "じゅんねん", "閏年", &[w_junnen_synth.clone()], true),
+            bias_j.segment_bonus(
+                None,
+                "じゅんねん",
+                "閏年",
+                std::slice::from_ref(&w_junnen_synth),
+                true,
+            ),
             0,
             "derived_oov `閏年[じゅんねん]` must not receive passive Stage-5/7 B2 segment_bonus"
         );
@@ -2864,12 +2915,12 @@ symbol\t1\t1\t900
                 cost: 5900,
                 from_dictionary: true,
             }],
-            segments: vec![0..1],
+            segments: std::iter::once(0..1).collect(),
         };
         let cand_j = SentencePath {
             cost: 5700,
             words: vec![w_junnen_synth],
-            segments: vec![0..1],
+            segments: std::iter::once(0..1).collect(),
         };
         assert!(!bias_j.path_introduces_exact_context_term(&base_j, &cand_j));
         assert!(bias_j.path_introduces_context_subterm(&base_j, &cand_j));
@@ -2957,7 +3008,7 @@ symbol\t1\t1\t900
                 cost: 4_200,
                 from_dictionary: true,
             }],
-            segments: vec![0..1],
+            segments: std::iter::once(0..1).collect(),
         };
         let cand_p = SentencePath {
             cost: 5_800,
@@ -2969,7 +3020,7 @@ symbol\t1\t1\t900
                 cost: 5_800,
                 from_dictionary: true,
             }],
-            segments: vec![0..1],
+            segments: std::iter::once(0..1).collect(),
         };
         assert!(!bias.path_introduces_exact_context_term(&base_p, &cand_p));
         assert!(bias.path_introduces_context_subterm(&base_p, &cand_p));

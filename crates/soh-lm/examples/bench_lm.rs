@@ -482,6 +482,10 @@ impl SentenceReranker for TimedLm {
         self.inner.conversion_deadline_override_ms()
     }
 
+    fn bos_dummy_prefix_content_chars(&self, surface: &str) -> Option<usize> {
+        SentenceReranker::bos_dummy_prefix_content_chars(self.inner.as_ref(), surface)
+    }
+
     fn label(&self) -> &str {
         self.inner.label()
     }

@@ -4,13 +4,14 @@
 //! operation.
 
 use core::arch::x86_64::{
-    __m128i, _mm256_add_epi32, _mm256_and_si256, _mm256_broadcastsi128_si256, _mm256_castsi256_ps,
-    _mm256_cvtepi32_ps, _mm256_cvtepi8_epi32, _mm256_cvtps_epi32, _mm256_fmadd_ps,
-    _mm256_fnmadd_ps, _mm256_loadu_ps, _mm256_max_ps, _mm256_mul_ps, _mm256_round_ps,
-    _mm256_set1_epi32, _mm256_set1_ps, _mm256_setr_epi32, _mm256_setr_epi8, _mm256_setzero_ps,
-    _mm256_shuffle_epi8, _mm256_slli_epi32, _mm256_srlv_epi32, _mm256_storeu_ps, _mm256_sub_ps,
-    _mm_and_si128, _mm_cmpeq_epi8, _mm_loadl_epi64, _mm_loadu_si128, _mm_or_si128, _mm_set1_epi8,
-    _mm_set_epi64x, _mm_setr_epi8, _mm_srli_epi16, _mm_srli_si128, _mm_sub_epi8, _MM_FROUND_NO_EXC,
+    __m128i, _mm256_add_epi32, _mm256_add_ps, _mm256_and_si256, _mm256_broadcastsi128_si256,
+    _mm256_castsi256_ps, _mm256_cvtepi32_ps, _mm256_cvtepi8_epi32, _mm256_cvtps_epi32,
+    _mm256_div_ps, _mm256_fmadd_ps, _mm256_fnmadd_ps, _mm256_loadu_ps, _mm256_max_ps,
+    _mm256_min_ps, _mm256_mul_ps, _mm256_round_ps, _mm256_set1_epi32, _mm256_set1_ps,
+    _mm256_setr_epi32, _mm256_setr_epi8, _mm256_setzero_ps, _mm256_shuffle_epi8, _mm256_slli_epi32,
+    _mm256_srlv_epi32, _mm256_storeu_ps, _mm256_sub_ps, _mm256_xor_ps, _mm_and_si128,
+    _mm_cmpeq_epi8, _mm_loadl_epi64, _mm_loadu_si128, _mm_or_si128, _mm_set1_epi8, _mm_set_epi64x,
+    _mm_setr_epi8, _mm_srli_epi16, _mm_srli_si128, _mm_sub_epi8, _MM_FROUND_NO_EXC,
     _MM_FROUND_TO_NEAREST_INT,
 };
 
@@ -20,8 +21,9 @@ use crate::format::{
 
 #[cfg(not(feature = "cblas"))]
 use core::arch::x86_64::{
-    __m256, _mm256_castps256_ps128, _mm256_extractf128_ps, _mm_add_ps, _mm_add_ss, _mm_cvtss_f32,
-    _mm_movehl_ps, _mm_shuffle_ps,
+    __m128, __m256, _mm256_castps256_ps128, _mm256_extractf128_ps, _mm256_shuffle_ps,
+    _mm256_unpackhi_ps, _mm256_unpacklo_ps, _mm_add_ps, _mm_add_ss, _mm_cvtss_f32, _mm_loadu_ps,
+    _mm_movehl_ps, _mm_shuffle_ps, _mm_storeu_ps,
 };
 
 /// 32-byte unrolled AVX2 signed `i8` (stored as `u8`) to `f32` unpacking + tail.
@@ -177,8 +179,111 @@ pub(super) unsafe fn vma_f32_avx2(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f3
     }
 }
 
-/// Register-only horizontal sum of 8 `f32` lanes in an AVX2 register
-/// (avoids stack store-to-load forwarding stalls).
+/// 8-wide AVX2 elementwise RMSNorm row scaling (`dst[j] = (row[j] * inv_rms) * weight[j]`),
+/// preserving exact 0-ULP IEEE-754 parity with scalar left-to-right multiplication.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn rms_norm_scale_row_avx2(
+    row: &[f32],
+    inv_rms: f32,
+    weight: &[f32],
+    dst: &mut [f32],
+) {
+    let n = dst.len();
+    assert!(row.len() >= n && weight.len() >= n);
+    let r_ptr = row.as_ptr();
+    let w_ptr = weight.as_ptr();
+    let d_ptr = dst.as_mut_ptr();
+    let v_inv = _mm256_set1_ps(inv_rms);
+    let mut j = 0usize;
+    while j + 32 <= n {
+        // SAFETY: `j + 32 <= n <= row.len(), weight.len(), dst.len()`.
+        unsafe {
+            let r0 = _mm256_mul_ps(_mm256_loadu_ps(r_ptr.add(j)), v_inv);
+            let r1 = _mm256_mul_ps(_mm256_loadu_ps(r_ptr.add(j + 8)), v_inv);
+            let r2 = _mm256_mul_ps(_mm256_loadu_ps(r_ptr.add(j + 16)), v_inv);
+            let r3 = _mm256_mul_ps(_mm256_loadu_ps(r_ptr.add(j + 24)), v_inv);
+            _mm256_storeu_ps(
+                d_ptr.add(j),
+                _mm256_mul_ps(r0, _mm256_loadu_ps(w_ptr.add(j))),
+            );
+            _mm256_storeu_ps(
+                d_ptr.add(j + 8),
+                _mm256_mul_ps(r1, _mm256_loadu_ps(w_ptr.add(j + 8))),
+            );
+            _mm256_storeu_ps(
+                d_ptr.add(j + 16),
+                _mm256_mul_ps(r2, _mm256_loadu_ps(w_ptr.add(j + 16))),
+            );
+            _mm256_storeu_ps(
+                d_ptr.add(j + 24),
+                _mm256_mul_ps(r3, _mm256_loadu_ps(w_ptr.add(j + 24))),
+            );
+        }
+        j += 32;
+    }
+    while j + 8 <= n {
+        // SAFETY: `j + 8 <= n`.
+        unsafe {
+            let r0 = _mm256_mul_ps(_mm256_loadu_ps(r_ptr.add(j)), v_inv);
+            _mm256_storeu_ps(
+                d_ptr.add(j),
+                _mm256_mul_ps(r0, _mm256_loadu_ps(w_ptr.add(j))),
+            );
+        }
+        j += 8;
+    }
+    while j < n {
+        dst[j] = (row[j] * inv_rms) * weight[j];
+        j += 1;
+    }
+}
+
+/// 8-wide AVX2 in-place residual addition (`dst[j] += src[j]`, 0-ULP IEEE-754 parity).
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn add_inplace_f32_avx2(dst: &mut [f32], src: &[f32]) {
+    let n = dst.len();
+    assert_eq!(n, src.len());
+    let d_ptr = dst.as_mut_ptr();
+    let s_ptr = src.as_ptr();
+    let mut j = 0usize;
+    while j + 32 <= n {
+        // SAFETY: `j + 32 <= n == dst.len() == src.len()`.
+        unsafe {
+            let d0 = _mm256_add_ps(_mm256_loadu_ps(d_ptr.add(j)), _mm256_loadu_ps(s_ptr.add(j)));
+            let d1 = _mm256_add_ps(
+                _mm256_loadu_ps(d_ptr.add(j + 8)),
+                _mm256_loadu_ps(s_ptr.add(j + 8)),
+            );
+            let d2 = _mm256_add_ps(
+                _mm256_loadu_ps(d_ptr.add(j + 16)),
+                _mm256_loadu_ps(s_ptr.add(j + 16)),
+            );
+            let d3 = _mm256_add_ps(
+                _mm256_loadu_ps(d_ptr.add(j + 24)),
+                _mm256_loadu_ps(s_ptr.add(j + 24)),
+            );
+            _mm256_storeu_ps(d_ptr.add(j), d0);
+            _mm256_storeu_ps(d_ptr.add(j + 8), d1);
+            _mm256_storeu_ps(d_ptr.add(j + 16), d2);
+            _mm256_storeu_ps(d_ptr.add(j + 24), d3);
+        }
+        j += 32;
+    }
+    while j + 8 <= n {
+        // SAFETY: `j + 8 <= n`.
+        unsafe {
+            let d0 = _mm256_add_ps(_mm256_loadu_ps(d_ptr.add(j)), _mm256_loadu_ps(s_ptr.add(j)));
+            _mm256_storeu_ps(d_ptr.add(j), d0);
+        }
+        j += 8;
+    }
+    while j < n {
+        dst[j] += src[j];
+        j += 1;
+    }
+}
+
+/// Register-only horizontal sum of 8 `f32` lanes in an AVX2 register.
 #[cfg(not(feature = "cblas"))]
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -192,44 +297,69 @@ unsafe fn hsum256(v: __m256) -> f32 {
     _mm_cvtss_f32(_mm_add_ss(sum64, hi32))
 }
 
-/// Computes columns `j..j+4` of `C[m, n]` from 4 contiguous rows of `B`
-/// (`b0..b3`, each of length `k`) using a `3×4` register-blocked AVX2+FMA
-/// micro-kernel (12 YMM accumulators + 3 `A` + 1 `B` = 16 YMM registers),
-/// with `2×4` and `1×4` tails.
+/// Simultaneous 4-vector horizontal reduction: reduces four 8-lane `__m256`
+/// accumulators `(v0, v1, v2, v3)` into one 4-lane `__m128` `[sum(v0), sum(v1), sum(v2), sum(v3)]`
+/// using only single-uop unpack/shuffle/add instructions (4× fewer instructions than 4× `hsum256`).
+#[cfg(not(feature = "cblas"))]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn hsum4x256_ps(v0: __m256, v1: __m256, v2: __m256, v3: __m256) -> __m128 {
+    let t0 = _mm256_add_ps(_mm256_unpacklo_ps(v0, v1), _mm256_unpackhi_ps(v0, v1));
+    let t1 = _mm256_add_ps(_mm256_unpacklo_ps(v2, v3), _mm256_unpackhi_ps(v2, v3));
+    let s256 = _mm256_add_ps(
+        _mm256_shuffle_ps::<0x44>(t0, t1),
+        _mm256_shuffle_ps::<0xEE>(t0, t1),
+    );
+    _mm_add_ps(
+        _mm256_castps256_ps128(s256),
+        _mm256_extractf128_ps::<1>(s256),
+    )
+}
+
+/// L1d-resident K-panel width (`256` floats = `8` blocks of 32 = `1 KiB` per row)
+/// and N-panel width (`16` rows × `1 KiB` = `16 KiB` in `w_tile`, leaving `16 KiB`
+/// of a 32 KiB L1d cache free for the `3 × 256` = `3 KiB` active `A` micro-panel).
+#[cfg(not(feature = "cblas"))]
+pub(super) const AVX2_K_PANEL: usize = 256;
+#[cfg(not(feature = "cblas"))]
+pub(super) const AVX2_N_PANEL: usize = 16;
+
+/// `2×`-unrolled `3×4` (+ `2×4` + `1×4`) AVX2+FMA panel micro-kernel over rows
+/// `i0..i_end` of `A` with simultaneous 4-wide `hsum4x256_ps` + `_mm_storeu_ps`.
 ///
 /// # Safety
-/// Caller must ensure `avx2` + `fma` are enabled, `j + 4 <= n`, `k > 0`,
-/// `a_ptr` points to at least `m * k` valid `f32`s, each `b*_ptr` points to
-/// at least `k` valid `f32`s, and `c_ptr` points to a writable matrix of at
-/// least `m * n` `f32`s whose columns `j..j+4` are exclusively owned by this
-/// call for every row `0..m`.
+/// Caller must ensure `avx2` + `fma` are enabled, `i0 <= i_end <= m`, `j + 4 <= n`,
+/// `0 < kt <= lda`, `a_base` points to `[m, lda]` sliced at `k_off`, each `b*_ptr`
+/// points to at least `kt` valid `f32`s, and `c_ptr` exclusively owns columns
+/// `j..j+4` for rows `i0..i_end` of `[m, n]`.
 #[cfg(not(feature = "cblas"))]
 #[target_feature(enable = "avx2,fma")]
 #[inline]
 #[allow(clippy::too_many_arguments)]
-unsafe fn sgemm_4rows_avx2(
-    m: usize,
+unsafe fn sgemm_4rows_panel_avx2<const ACCUM: bool>(
+    i0: usize,
+    i_end: usize,
     n: usize,
     j: usize,
-    k: usize,
-    a_ptr: *const f32,
+    kt: usize,
+    lda: usize,
+    a_base: *const f32,
     b0_ptr: *const f32,
     b1_ptr: *const f32,
     b2_ptr: *const f32,
     b3_ptr: *const f32,
     c_ptr: *mut f32,
 ) {
-    let k8 = k & !7;
-    let mut i = 0usize;
+    let k16 = kt & !15;
+    let k8 = kt & !7;
+    let mut i = i0;
 
-    // 1a. `3×4` micro-kernel (3 rows of `A` × 4 rows of `B`).
-    while i + 3 <= m {
-        // SAFETY: `i + 2 < m`, `j + 3 < n`, and `k8 <= k`; every `p..p+8`
-        // and scalar tail `p < k` load is strictly in bounds per contract.
-        let sums = unsafe {
-            let a0_ptr = a_ptr.add(i * k);
-            let a1_ptr = a_ptr.add((i + 1) * k);
-            let a2_ptr = a_ptr.add((i + 2) * k);
+    while i + 3 <= i_end {
+        // SAFETY: `i + 2 < m`, `j + 3 < n`, `k16 <= k8 <= kt <= lda`.
+        unsafe {
+            let a0_ptr = a_base.add(i * lda);
+            let a1_ptr = a_base.add((i + 1) * lda);
+            let a2_ptr = a_base.add((i + 2) * lda);
             let mut c00 = _mm256_setzero_ps();
             let mut c01 = _mm256_setzero_ps();
             let mut c02 = _mm256_setzero_ps();
@@ -244,7 +374,39 @@ unsafe fn sgemm_4rows_avx2(
             let mut c23 = _mm256_setzero_ps();
 
             let mut p = 0usize;
-            while p < k8 {
+            while p < k16 {
+                macro_rules! step3x4 {
+                    ($off:expr) => {{
+                        let va0 = _mm256_loadu_ps(a0_ptr.add(p + $off));
+                        let va1 = _mm256_loadu_ps(a1_ptr.add(p + $off));
+                        let va2 = _mm256_loadu_ps(a2_ptr.add(p + $off));
+
+                        let vb0 = _mm256_loadu_ps(b0_ptr.add(p + $off));
+                        c00 = _mm256_fmadd_ps(va0, vb0, c00);
+                        c10 = _mm256_fmadd_ps(va1, vb0, c10);
+                        c20 = _mm256_fmadd_ps(va2, vb0, c20);
+
+                        let vb1 = _mm256_loadu_ps(b1_ptr.add(p + $off));
+                        c01 = _mm256_fmadd_ps(va0, vb1, c01);
+                        c11 = _mm256_fmadd_ps(va1, vb1, c11);
+                        c21 = _mm256_fmadd_ps(va2, vb1, c21);
+
+                        let vb2 = _mm256_loadu_ps(b2_ptr.add(p + $off));
+                        c02 = _mm256_fmadd_ps(va0, vb2, c02);
+                        c12 = _mm256_fmadd_ps(va1, vb2, c12);
+                        c22 = _mm256_fmadd_ps(va2, vb2, c22);
+
+                        let vb3 = _mm256_loadu_ps(b3_ptr.add(p + $off));
+                        c03 = _mm256_fmadd_ps(va0, vb3, c03);
+                        c13 = _mm256_fmadd_ps(va1, vb3, c13);
+                        c23 = _mm256_fmadd_ps(va2, vb3, c23);
+                    }};
+                }
+                step3x4!(0);
+                step3x4!(8);
+                p += 16;
+            }
+            if p < k8 {
                 let va0 = _mm256_loadu_ps(a0_ptr.add(p));
                 let va1 = _mm256_loadu_ps(a1_ptr.add(p));
                 let va2 = _mm256_loadu_ps(a2_ptr.add(p));
@@ -268,77 +430,68 @@ unsafe fn sgemm_4rows_avx2(
                 c03 = _mm256_fmadd_ps(va0, vb3, c03);
                 c13 = _mm256_fmadd_ps(va1, vb3, c13);
                 c23 = _mm256_fmadd_ps(va2, vb3, c23);
-
                 p += 8;
             }
 
-            let mut s = [
-                hsum256(c00),
-                hsum256(c01),
-                hsum256(c02),
-                hsum256(c03),
-                hsum256(c10),
-                hsum256(c11),
-                hsum256(c12),
-                hsum256(c13),
-                hsum256(c20),
-                hsum256(c21),
-                hsum256(c22),
-                hsum256(c23),
-            ];
+            let mut s0 = hsum4x256_ps(c00, c01, c02, c03);
+            let mut s1 = hsum4x256_ps(c10, c11, c12, c13);
+            let mut s2 = hsum4x256_ps(c20, c21, c22, c23);
 
-            while p < k {
-                let a0s = *a0_ptr.add(p);
-                let a1s = *a1_ptr.add(p);
-                let a2s = *a2_ptr.add(p);
-                let b0s = *b0_ptr.add(p);
-                let b1s = *b1_ptr.add(p);
-                let b2s = *b2_ptr.add(p);
-                let b3s = *b3_ptr.add(p);
-                s[0] = a0s.mul_add(b0s, s[0]);
-                s[1] = a0s.mul_add(b1s, s[1]);
-                s[2] = a0s.mul_add(b2s, s[2]);
-                s[3] = a0s.mul_add(b3s, s[3]);
-                s[4] = a1s.mul_add(b0s, s[4]);
-                s[5] = a1s.mul_add(b1s, s[5]);
-                s[6] = a1s.mul_add(b2s, s[6]);
-                s[7] = a1s.mul_add(b3s, s[7]);
-                s[8] = a2s.mul_add(b0s, s[8]);
-                s[9] = a2s.mul_add(b1s, s[9]);
-                s[10] = a2s.mul_add(b2s, s[10]);
-                s[11] = a2s.mul_add(b3s, s[11]);
-                p += 1;
+            if p < kt {
+                let mut t0 = [0.0f32; 4];
+                let mut t1 = [0.0f32; 4];
+                let mut t2 = [0.0f32; 4];
+                _mm_storeu_ps(t0.as_mut_ptr(), s0);
+                _mm_storeu_ps(t1.as_mut_ptr(), s1);
+                _mm_storeu_ps(t2.as_mut_ptr(), s2);
+                while p < kt {
+                    let a0s = *a0_ptr.add(p);
+                    let a1s = *a1_ptr.add(p);
+                    let a2s = *a2_ptr.add(p);
+                    let b0s = *b0_ptr.add(p);
+                    let b1s = *b1_ptr.add(p);
+                    let b2s = *b2_ptr.add(p);
+                    let b3s = *b3_ptr.add(p);
+                    t0[0] = a0s.mul_add(b0s, t0[0]);
+                    t0[1] = a0s.mul_add(b1s, t0[1]);
+                    t0[2] = a0s.mul_add(b2s, t0[2]);
+                    t0[3] = a0s.mul_add(b3s, t0[3]);
+                    t1[0] = a1s.mul_add(b0s, t1[0]);
+                    t1[1] = a1s.mul_add(b1s, t1[1]);
+                    t1[2] = a1s.mul_add(b2s, t1[2]);
+                    t1[3] = a1s.mul_add(b3s, t1[3]);
+                    t2[0] = a2s.mul_add(b0s, t2[0]);
+                    t2[1] = a2s.mul_add(b1s, t2[1]);
+                    t2[2] = a2s.mul_add(b2s, t2[2]);
+                    t2[3] = a2s.mul_add(b3s, t2[3]);
+                    p += 1;
+                }
+                s0 = _mm_loadu_ps(t0.as_ptr());
+                s1 = _mm_loadu_ps(t1.as_ptr());
+                s2 = _mm_loadu_ps(t2.as_ptr());
             }
-            s
-        };
-        // SAFETY: Caller guarantees `i + 2 < m`, `j + 3 < n`, and exclusive
-        // write access to columns `j..j+4` of rows `i..i+3` in `c_ptr`.
-        unsafe {
+
             let row0 = c_ptr.add(i * n + j);
-            *row0 = sums[0];
-            *row0.add(1) = sums[1];
-            *row0.add(2) = sums[2];
-            *row0.add(3) = sums[3];
             let row1 = c_ptr.add((i + 1) * n + j);
-            *row1 = sums[4];
-            *row1.add(1) = sums[5];
-            *row1.add(2) = sums[6];
-            *row1.add(3) = sums[7];
             let row2 = c_ptr.add((i + 2) * n + j);
-            *row2 = sums[8];
-            *row2.add(1) = sums[9];
-            *row2.add(2) = sums[10];
-            *row2.add(3) = sums[11];
+            if ACCUM {
+                _mm_storeu_ps(row0, _mm_add_ps(_mm_loadu_ps(row0), s0));
+                _mm_storeu_ps(row1, _mm_add_ps(_mm_loadu_ps(row1), s1));
+                _mm_storeu_ps(row2, _mm_add_ps(_mm_loadu_ps(row2), s2));
+            } else {
+                _mm_storeu_ps(row0, s0);
+                _mm_storeu_ps(row1, s1);
+                _mm_storeu_ps(row2, s2);
+            }
         }
         i += 3;
     }
 
-    // 1b. `2×4` tail.
-    if i + 2 <= m {
-        // SAFETY: `i + 1 < m`, `j + 3 < n`, and `k8 <= k`.
-        let sums = unsafe {
-            let a0_ptr = a_ptr.add(i * k);
-            let a1_ptr = a_ptr.add((i + 1) * k);
+    if i + 2 <= i_end {
+        // SAFETY: `i + 1 < m`, `j + 3 < n`, `k8 <= kt <= lda`.
+        unsafe {
+            let a0_ptr = a_base.add(i * lda);
+            let a1_ptr = a_base.add((i + 1) * lda);
             let mut c00 = _mm256_setzero_ps();
             let mut c01 = _mm256_setzero_ps();
             let mut c02 = _mm256_setzero_ps();
@@ -352,83 +505,68 @@ unsafe fn sgemm_4rows_avx2(
             while p < k8 {
                 let va0 = _mm256_loadu_ps(a0_ptr.add(p));
                 let va1 = _mm256_loadu_ps(a1_ptr.add(p));
-
                 let vb0 = _mm256_loadu_ps(b0_ptr.add(p));
+                let vb1 = _mm256_loadu_ps(b1_ptr.add(p));
+                let vb2 = _mm256_loadu_ps(b2_ptr.add(p));
+                let vb3 = _mm256_loadu_ps(b3_ptr.add(p));
                 c00 = _mm256_fmadd_ps(va0, vb0, c00);
                 c10 = _mm256_fmadd_ps(va1, vb0, c10);
-
-                let vb1 = _mm256_loadu_ps(b1_ptr.add(p));
                 c01 = _mm256_fmadd_ps(va0, vb1, c01);
                 c11 = _mm256_fmadd_ps(va1, vb1, c11);
-
-                let vb2 = _mm256_loadu_ps(b2_ptr.add(p));
                 c02 = _mm256_fmadd_ps(va0, vb2, c02);
                 c12 = _mm256_fmadd_ps(va1, vb2, c12);
-
-                let vb3 = _mm256_loadu_ps(b3_ptr.add(p));
                 c03 = _mm256_fmadd_ps(va0, vb3, c03);
                 c13 = _mm256_fmadd_ps(va1, vb3, c13);
-
                 p += 8;
             }
-
-            let mut s = [
-                hsum256(c00),
-                hsum256(c01),
-                hsum256(c02),
-                hsum256(c03),
-                hsum256(c10),
-                hsum256(c11),
-                hsum256(c12),
-                hsum256(c13),
-            ];
-
-            while p < k {
-                let a0s = *a0_ptr.add(p);
-                let a1s = *a1_ptr.add(p);
-                let b0s = *b0_ptr.add(p);
-                let b1s = *b1_ptr.add(p);
-                let b2s = *b2_ptr.add(p);
-                let b3s = *b3_ptr.add(p);
-                s[0] = a0s.mul_add(b0s, s[0]);
-                s[1] = a0s.mul_add(b1s, s[1]);
-                s[2] = a0s.mul_add(b2s, s[2]);
-                s[3] = a0s.mul_add(b3s, s[3]);
-                s[4] = a1s.mul_add(b0s, s[4]);
-                s[5] = a1s.mul_add(b1s, s[5]);
-                s[6] = a1s.mul_add(b2s, s[6]);
-                s[7] = a1s.mul_add(b3s, s[7]);
-                p += 1;
+            let mut s0 = hsum4x256_ps(c00, c01, c02, c03);
+            let mut s1 = hsum4x256_ps(c10, c11, c12, c13);
+            if p < kt {
+                let mut t0 = [0.0f32; 4];
+                let mut t1 = [0.0f32; 4];
+                _mm_storeu_ps(t0.as_mut_ptr(), s0);
+                _mm_storeu_ps(t1.as_mut_ptr(), s1);
+                while p < kt {
+                    let a0s = *a0_ptr.add(p);
+                    let a1s = *a1_ptr.add(p);
+                    let b0s = *b0_ptr.add(p);
+                    let b1s = *b1_ptr.add(p);
+                    let b2s = *b2_ptr.add(p);
+                    let b3s = *b3_ptr.add(p);
+                    t0[0] = a0s.mul_add(b0s, t0[0]);
+                    t0[1] = a0s.mul_add(b1s, t0[1]);
+                    t0[2] = a0s.mul_add(b2s, t0[2]);
+                    t0[3] = a0s.mul_add(b3s, t0[3]);
+                    t1[0] = a1s.mul_add(b0s, t1[0]);
+                    t1[1] = a1s.mul_add(b1s, t1[1]);
+                    t1[2] = a1s.mul_add(b2s, t1[2]);
+                    t1[3] = a1s.mul_add(b3s, t1[3]);
+                    p += 1;
+                }
+                s0 = _mm_loadu_ps(t0.as_ptr());
+                s1 = _mm_loadu_ps(t1.as_ptr());
             }
-            s
-        };
-        // SAFETY: Caller guarantees `i + 1 < m`, `j + 3 < n`, and exclusive
-        // write access to columns `j..j+4` of rows `i..i+2` in `c_ptr`.
-        unsafe {
             let row0 = c_ptr.add(i * n + j);
-            *row0 = sums[0];
-            *row0.add(1) = sums[1];
-            *row0.add(2) = sums[2];
-            *row0.add(3) = sums[3];
             let row1 = c_ptr.add((i + 1) * n + j);
-            *row1 = sums[4];
-            *row1.add(1) = sums[5];
-            *row1.add(2) = sums[6];
-            *row1.add(3) = sums[7];
+            if ACCUM {
+                _mm_storeu_ps(row0, _mm_add_ps(_mm_loadu_ps(row0), s0));
+                _mm_storeu_ps(row1, _mm_add_ps(_mm_loadu_ps(row1), s1));
+            } else {
+                _mm_storeu_ps(row0, s0);
+                _mm_storeu_ps(row1, s1);
+            }
         }
         i += 2;
     }
 
-    // 1c. Odd `m` tail: `1×4` micro-kernel.
-    if i < m {
-        // SAFETY: `i < m`, `j + 3 < n`, and `k8 <= k`.
-        let sums = unsafe {
-            let a0_ptr = a_ptr.add(i * k);
+    if i < i_end {
+        // SAFETY: `i < m`, `j + 3 < n`, `k8 <= kt <= lda`.
+        unsafe {
+            let a0_ptr = a_base.add(i * lda);
             let mut c0 = _mm256_setzero_ps();
             let mut c1 = _mm256_setzero_ps();
             let mut c2 = _mm256_setzero_ps();
             let mut c3 = _mm256_setzero_ps();
-
             let mut p = 0usize;
             while p < k8 {
                 let va0 = _mm256_loadu_ps(a0_ptr.add(p));
@@ -438,69 +576,193 @@ unsafe fn sgemm_4rows_avx2(
                 c3 = _mm256_fmadd_ps(va0, _mm256_loadu_ps(b3_ptr.add(p)), c3);
                 p += 8;
             }
-
-            let mut s = [hsum256(c0), hsum256(c1), hsum256(c2), hsum256(c3)];
-            while p < k {
-                let a0s = *a0_ptr.add(p);
-                s[0] = a0s.mul_add(*b0_ptr.add(p), s[0]);
-                s[1] = a0s.mul_add(*b1_ptr.add(p), s[1]);
-                s[2] = a0s.mul_add(*b2_ptr.add(p), s[2]);
-                s[3] = a0s.mul_add(*b3_ptr.add(p), s[3]);
-                p += 1;
+            let mut s0 = hsum4x256_ps(c0, c1, c2, c3);
+            if p < kt {
+                let mut t0 = [0.0f32; 4];
+                _mm_storeu_ps(t0.as_mut_ptr(), s0);
+                while p < kt {
+                    let a0s = *a0_ptr.add(p);
+                    t0[0] = a0s.mul_add(*b0_ptr.add(p), t0[0]);
+                    t0[1] = a0s.mul_add(*b1_ptr.add(p), t0[1]);
+                    t0[2] = a0s.mul_add(*b2_ptr.add(p), t0[2]);
+                    t0[3] = a0s.mul_add(*b3_ptr.add(p), t0[3]);
+                    p += 1;
+                }
+                s0 = _mm_loadu_ps(t0.as_ptr());
             }
-            s
-        };
-        // SAFETY: Caller guarantees `i < m`, `j + 3 < n`, and exclusive
-        // write access to columns `j..j+4` of row `i` in `c_ptr`.
-        unsafe {
             let row0 = c_ptr.add(i * n + j);
-            *row0 = sums[0];
-            *row0.add(1) = sums[1];
-            *row0.add(2) = sums[2];
-            *row0.add(3) = sums[3];
+            if ACCUM {
+                _mm_storeu_ps(row0, _mm_add_ps(_mm_loadu_ps(row0), s0));
+            } else {
+                _mm_storeu_ps(row0, s0);
+            }
         }
     }
 }
 
-/// Computes column `j` of `C[m, n]` from 1 row of `B` (`bj_ptr`, length `k`).
-///
-/// # Safety
-/// Caller must ensure `avx2` + `fma` are enabled, `j < n`, `k > 0`, `a_ptr`
-/// points to at least `m * k` valid `f32`s, `bj_ptr` points to at least `k`
-/// valid `f32`s, and `c_ptr` points to a writable matrix of at least `m * n`
-/// `f32`s whose column `j` is exclusively owned by this call for every row `0..m`.
+/// Fast single-column (`1` unpacked row of `B`) 4-way unrolled AVX2+FMA helper
+/// over rows `i0..i_end` of `A`.
 #[cfg(not(feature = "cblas"))]
 #[target_feature(enable = "avx2,fma")]
 #[inline]
-unsafe fn sgemm_1row_avx2(
-    m: usize,
-    n: usize,
-    j: usize,
+#[allow(clippy::too_many_arguments)]
+unsafe fn sgemm_1col_panel_avx2(
+    accum: bool,
+    i0: usize,
+    i_end: usize,
+    j_col: usize,
+    ldc: usize,
     k: usize,
-    a_ptr: *const f32,
-    bj_ptr: *const f32,
+    k_off: usize,
+    kt: usize,
+    a: &[f32],
+    bj: &[f32],
     c_ptr: *mut f32,
 ) {
-    let k8 = k & !7;
-    for i in 0..m {
-        // SAFETY: `i < m`, `j < n`, `k8 <= k`, and column `j` of row `i`
-        // is exclusively writable per contract.
+    let k32 = kt & !31;
+    let k8 = kt & !7;
+    // SAFETY: `k_off + kt <= k`, `a.len() >= i_end * k`, `bj.len() >= kt`.
+    let a_base = unsafe { a.as_ptr().add(k_off) };
+    let b_ptr = bj.as_ptr();
+    for i in i0..i_end {
+        // SAFETY: `i < i_end`, `j_col < ldc`, `k32 <= k8 <= kt <= k - k_off`.
         unsafe {
-            let ai_ptr = a_ptr.add(i * k);
-            let mut acc = _mm256_setzero_ps();
+            let ai = a_base.add(i * k);
+            let mut acc0 = _mm256_setzero_ps();
+            let mut acc1 = _mm256_setzero_ps();
+            let mut acc2 = _mm256_setzero_ps();
+            let mut acc3 = _mm256_setzero_ps();
             let mut p = 0usize;
+            while p < k32 {
+                acc0 = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(ai.add(p)),
+                    _mm256_loadu_ps(b_ptr.add(p)),
+                    acc0,
+                );
+                acc1 = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(ai.add(p + 8)),
+                    _mm256_loadu_ps(b_ptr.add(p + 8)),
+                    acc1,
+                );
+                acc2 = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(ai.add(p + 16)),
+                    _mm256_loadu_ps(b_ptr.add(p + 16)),
+                    acc2,
+                );
+                acc3 = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(ai.add(p + 24)),
+                    _mm256_loadu_ps(b_ptr.add(p + 24)),
+                    acc3,
+                );
+                p += 32;
+            }
+            acc0 = _mm256_add_ps(_mm256_add_ps(acc0, acc1), _mm256_add_ps(acc2, acc3));
             while p < k8 {
-                let va = _mm256_loadu_ps(ai_ptr.add(p));
-                let vb = _mm256_loadu_ps(bj_ptr.add(p));
-                acc = _mm256_fmadd_ps(va, vb, acc);
+                acc0 = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(ai.add(p)),
+                    _mm256_loadu_ps(b_ptr.add(p)),
+                    acc0,
+                );
                 p += 8;
             }
-            let mut s = hsum256(acc);
-            while p < k {
-                s = (*ai_ptr.add(p)).mul_add(*bj_ptr.add(p), s);
+            let mut s = hsum256(acc0);
+            while p < kt {
+                s = (*ai.add(p)).mul_add(*b_ptr.add(p), s);
                 p += 1;
             }
-            *c_ptr.add(i * n + j) = s;
+            let dst = c_ptr.add(i * ldc + j_col);
+            if accum {
+                *dst += s;
+            } else {
+                *dst = s;
+            }
+        }
+    }
+}
+
+/// Dispatches an unpacked `[nb, kt]` panel (`nb <= 16, kt <= 256`, `16 KiB` L1d-resident)
+/// in `w_tile` across all `m` rows of `A[m, k]` in `3`-row M-outer micro-panels
+/// (`3 × 256` = `3 KiB` pinned in L1d across all `16` columns -> `4×` less L2->L1d `A` traffic).
+#[cfg(not(feature = "cblas"))]
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+unsafe fn consume_panel_avx2(
+    accum: bool,
+    m: usize,
+    j_base: usize,
+    nb: usize,
+    ldc: usize,
+    k: usize,
+    k_off: usize,
+    kt: usize,
+    a: &[f32],
+    w_tile: &[f32],
+    c_ptr: *mut f32,
+) {
+    // SAFETY: `k_off + kt <= k`, `a.len() >= m * k`, `w_tile.len() >= nb * kt`.
+    unsafe {
+        let a_base = a.as_ptr().add(k_off);
+        let b_base = w_tile.as_ptr();
+        let mut i0 = 0usize;
+        while i0 < m {
+            let i_end = (i0 + 3).min(m);
+            let mut r = 0usize;
+            while r + 4 <= nb {
+                let b0 = b_base.add(r * kt);
+                let b1 = b_base.add((r + 1) * kt);
+                let b2 = b_base.add((r + 2) * kt);
+                let b3 = b_base.add((r + 3) * kt);
+                if accum {
+                    sgemm_4rows_panel_avx2::<true>(
+                        i0,
+                        i_end,
+                        ldc,
+                        j_base + r,
+                        kt,
+                        k,
+                        a_base,
+                        b0,
+                        b1,
+                        b2,
+                        b3,
+                        c_ptr,
+                    );
+                } else {
+                    sgemm_4rows_panel_avx2::<false>(
+                        i0,
+                        i_end,
+                        ldc,
+                        j_base + r,
+                        kt,
+                        k,
+                        a_base,
+                        b0,
+                        b1,
+                        b2,
+                        b3,
+                        c_ptr,
+                    );
+                }
+                r += 4;
+            }
+            while r < nb {
+                sgemm_1col_panel_avx2(
+                    accum,
+                    i0,
+                    i_end,
+                    j_base + r,
+                    ldc,
+                    k,
+                    k_off,
+                    kt,
+                    a,
+                    &w_tile[r * kt..(r + 1) * kt],
+                    c_ptr,
+                );
+                r += 1;
+            }
+            i0 = i_end;
         }
     }
 }
@@ -532,13 +794,14 @@ pub(super) unsafe fn sgemm_nt_avx2(
     let c_ptr = c.as_mut_ptr();
     let mut j = 0usize;
     while j + 4 <= n {
-        // SAFETY: `j + 3 < n`, `a.len() >= m * k`, `b.len() >= n * k`,
-        // and `c.len() >= m * n`.
+        // SAFETY: `j + 3 < n`, `a.len() >= m * k`, `b.len() >= n * k`.
         unsafe {
-            sgemm_4rows_avx2(
+            sgemm_4rows_panel_avx2::<false>(
+                0,
                 m,
                 n,
                 j,
+                k,
                 k,
                 a_ptr,
                 b_ptr.add(j * k),
@@ -551,10 +814,9 @@ pub(super) unsafe fn sgemm_nt_avx2(
         j += 4;
     }
     while j < n {
-        // SAFETY: `j < n`, `a.len() >= m * k`, `b.len() >= n * k`,
-        // and `c.len() >= m * n`.
+        // SAFETY: `j < n`, `b.len() >= (j + 1) * k`.
         unsafe {
-            sgemm_1row_avx2(m, n, j, k, a_ptr, b_ptr.add(j * k), c_ptr);
+            sgemm_1col_panel_avx2(false, 0, m, j, n, k, 0, k, a, &b[j * k..(j + 1) * k], c_ptr);
         }
         j += 1;
     }
@@ -562,13 +824,6 @@ pub(super) unsafe fn sgemm_nt_avx2(
 
 /// L1d-resident Q8_0 fused unpack + `3×4` register-blocked AVX2+FMA GEMM
 /// writing columns `col_start..col_end` into row-major `C[m, ldc]`.
-///
-/// # Safety
-/// Caller must ensure `avx2` + `fma` are active, `col_start <= col_end <= ldc`,
-/// `a.len() >= m * k`, `b_raw.len() == (col_end - col_start) * k`,
-/// `w_tile.len() >= (col_end - col_start).min(4) * k`, and `c_ptr` points to
-/// a writable matrix of at least `m * ldc` `f32`s whose columns
-/// `col_start..col_end` are exclusively owned by this call across rows `0..m`.
 #[cfg(not(feature = "cblas"))]
 #[target_feature(enable = "avx2,fma")]
 #[allow(clippy::too_many_arguments)]
@@ -594,10 +849,6 @@ pub(super) unsafe fn sgemm_nt_q8_cols_avx2(
         cols * k,
         "sgemm_nt_q8_cols_avx2: B_q8 size mismatch"
     );
-    assert!(
-        w_tile.len() >= cols.min(4) * k,
-        "sgemm_nt_q8_cols_avx2: w_tile too small"
-    );
     if k == 0 {
         for i in 0..m {
             // SAFETY: Columns `col_start..col_end` of row `i` are exclusively owned.
@@ -608,50 +859,47 @@ pub(super) unsafe fn sgemm_nt_q8_cols_avx2(
         return;
     }
 
-    let a_ptr = a.as_ptr();
+    let panel_k = k.min(AVX2_K_PANEL);
+    let panel_n = cols.min(AVX2_N_PANEL);
+    assert!(
+        w_tile.len() >= panel_n * panel_k,
+        "sgemm_nt_q8_cols_avx2: w_tile too small"
+    );
+
     let mut local_j = 0usize;
-    while local_j + 4 <= cols {
-        let chunk_elems = 4 * k;
-        let raw_slice = &b_raw[local_j * k..local_j * k + chunk_elems];
-        let dst_slice = &mut w_tile[..chunk_elems];
-        // SAFETY: `avx2` + `fma` are active; `raw_slice` and `dst_slice`
-        // both have exact length `4 * k`, and `col_start + local_j + 4 <= col_end <= ldc`.
-        unsafe {
-            unpack_i8_to_f32_avx2(raw_slice, dst_slice);
-            let b_ptr = dst_slice.as_ptr();
-            sgemm_4rows_avx2(
-                m,
-                ldc,
-                col_start + local_j,
-                k,
-                a_ptr,
-                b_ptr,
-                b_ptr.add(k),
-                b_ptr.add(2 * k),
-                b_ptr.add(3 * k),
-                c_ptr,
-            );
-        }
-        local_j += 4;
-    }
     while local_j < cols {
-        let raw_slice = &b_raw[local_j * k..(local_j + 1) * k];
-        let dst_slice = &mut w_tile[..k];
-        // SAFETY: `avx2` + `fma` are active; `raw_slice` and `dst_slice`
-        // both have exact length `k`, and `col_start + local_j < col_end <= ldc`.
-        unsafe {
-            unpack_i8_to_f32_avx2(raw_slice, dst_slice);
-            sgemm_1row_avx2(
-                m,
-                ldc,
-                col_start + local_j,
-                k,
-                a_ptr,
-                dst_slice.as_ptr(),
-                c_ptr,
-            );
+        let nb = (cols - local_j).min(AVX2_N_PANEL);
+        let mut k_off = 0usize;
+        while k_off < k {
+            let kt = (k - k_off).min(AVX2_K_PANEL);
+            for r in 0..nb {
+                let row_start = (local_j + r) * k + k_off;
+                let raw_slice = &b_raw[row_start..row_start + kt];
+                let dst_slice = &mut w_tile[r * kt..(r + 1) * kt];
+                // SAFETY: `avx2` + `fma` active; slices both have exact length `kt`.
+                unsafe {
+                    unpack_i8_to_f32_avx2(raw_slice, dst_slice);
+                }
+            }
+            // SAFETY: `w_tile[..nb * kt]` populated and columns `col_start + local_j..+nb` owned.
+            unsafe {
+                consume_panel_avx2(
+                    k_off > 0,
+                    m,
+                    col_start + local_j,
+                    nb,
+                    ldc,
+                    k,
+                    k_off,
+                    kt,
+                    a,
+                    w_tile,
+                    c_ptr,
+                );
+            }
+            k_off += kt;
         }
-        local_j += 1;
+        local_j += nb;
     }
 }
 
@@ -807,7 +1055,12 @@ pub(super) unsafe fn lm_head_tile_lse_row_avx2(
 
 /// AVX2+FMA vectorized Q4_0 block-32 unpacker (`18` bytes -> `32` `f32`s).
 #[target_feature(enable = "avx2,fma")]
-pub(super) unsafe fn unpack_q4_0_to_f32_avx2(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+pub(super) unsafe fn unpack_q4_0_to_f32_avx2(
+    src: &[u8],
+    dst: &mut [f32],
+    rows: usize,
+    cols: usize,
+) {
     assert!(cols > 0 && cols.is_multiple_of(Q4_BLOCK_ELEMS));
     let total_blocks = rows * (cols / Q4_BLOCK_ELEMS);
     assert_eq!(src.len(), total_blocks * Q4_BLOCK_BYTES);
@@ -857,7 +1110,12 @@ pub(super) unsafe fn unpack_q4_0_to_f32_avx2(src: &[u8], dst: &mut [f32], rows: 
 
 /// AVX2+FMA vectorized Q5_0 block-32 unpacker (`22` bytes -> `32` `f32`s).
 #[target_feature(enable = "avx2,fma")]
-pub(super) unsafe fn unpack_q5_0_to_f32_avx2(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+pub(super) unsafe fn unpack_q5_0_to_f32_avx2(
+    src: &[u8],
+    dst: &mut [f32],
+    rows: usize,
+    cols: usize,
+) {
     assert!(cols > 0 && cols.is_multiple_of(Q5_BLOCK_ELEMS));
     let total_blocks = rows * (cols / Q5_BLOCK_ELEMS);
     assert_eq!(src.len(), total_blocks * Q5_BLOCK_BYTES);
@@ -952,49 +1210,47 @@ pub(super) unsafe fn sgemm_nt_q4_cols_avx2(
     let row_bytes = (k / Q4_BLOCK_ELEMS) * Q4_BLOCK_BYTES;
     assert!(a.len() >= m * k);
     assert_eq!(b_raw.len(), cols * row_bytes);
-    assert!(w_tile.len() >= cols.min(4) * k);
 
-    let a_ptr = a.as_ptr();
+    let panel_k = k.min(AVX2_K_PANEL);
+    let panel_n = cols.min(AVX2_N_PANEL);
+    assert!(w_tile.len() >= panel_n * panel_k);
+
     let mut local_j = 0usize;
-    while local_j + 4 <= cols {
-        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 4) * row_bytes];
-        let dst_slice = &mut w_tile[..4 * k];
-        // SAFETY: `avx2` + `fma` active; bounds verified above.
-        unsafe {
-            unpack_q4_0_to_f32_avx2(raw_slice, dst_slice, 4, k);
-            let b_ptr = dst_slice.as_ptr();
-            sgemm_4rows_avx2(
-                m,
-                ldc,
-                col_start + local_j,
-                k,
-                a_ptr,
-                b_ptr,
-                b_ptr.add(k),
-                b_ptr.add(2 * k),
-                b_ptr.add(3 * k),
-                c_ptr,
-            );
-        }
-        local_j += 4;
-    }
     while local_j < cols {
-        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 1) * row_bytes];
-        let dst_slice = &mut w_tile[..k];
-        // SAFETY: `avx2` + `fma` active; bounds verified above.
-        unsafe {
-            unpack_q4_0_to_f32_avx2(raw_slice, dst_slice, 1, k);
-            sgemm_1row_avx2(
-                m,
-                ldc,
-                col_start + local_j,
-                k,
-                a_ptr,
-                dst_slice.as_ptr(),
-                c_ptr,
-            );
+        let nb = (cols - local_j).min(AVX2_N_PANEL);
+        let mut k_off = 0usize;
+        while k_off < k {
+            let kt = (k - k_off).min(AVX2_K_PANEL);
+            let b_off = (k_off / Q4_BLOCK_ELEMS) * Q4_BLOCK_BYTES;
+            let b_len = (kt / Q4_BLOCK_ELEMS) * Q4_BLOCK_BYTES;
+            for r in 0..nb {
+                let row_byte_start = (local_j + r) * row_bytes + b_off;
+                let raw_slice = &b_raw[row_byte_start..row_byte_start + b_len];
+                let dst_slice = &mut w_tile[r * kt..(r + 1) * kt];
+                // SAFETY: `avx2` + `fma` active; bounds verified above.
+                unsafe {
+                    unpack_q4_0_to_f32_avx2(raw_slice, dst_slice, 1, kt);
+                }
+            }
+            // SAFETY: `w_tile[..nb * kt]` populated and columns `col_start + local_j..+nb` owned.
+            unsafe {
+                consume_panel_avx2(
+                    k_off > 0,
+                    m,
+                    col_start + local_j,
+                    nb,
+                    ldc,
+                    k,
+                    k_off,
+                    kt,
+                    a,
+                    w_tile,
+                    c_ptr,
+                );
+            }
+            k_off += kt;
         }
-        local_j += 1;
+        local_j += nb;
     }
 }
 
@@ -1039,49 +1295,47 @@ pub(super) unsafe fn sgemm_nt_q5_cols_avx2(
     let row_bytes = (k / Q5_BLOCK_ELEMS) * Q5_BLOCK_BYTES;
     assert!(a.len() >= m * k);
     assert_eq!(b_raw.len(), cols * row_bytes);
-    assert!(w_tile.len() >= cols.min(4) * k);
 
-    let a_ptr = a.as_ptr();
+    let panel_k = k.min(AVX2_K_PANEL);
+    let panel_n = cols.min(AVX2_N_PANEL);
+    assert!(w_tile.len() >= panel_n * panel_k);
+
     let mut local_j = 0usize;
-    while local_j + 4 <= cols {
-        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 4) * row_bytes];
-        let dst_slice = &mut w_tile[..4 * k];
-        // SAFETY: `avx2` + `fma` active; bounds verified above.
-        unsafe {
-            unpack_q5_0_to_f32_avx2(raw_slice, dst_slice, 4, k);
-            let b_ptr = dst_slice.as_ptr();
-            sgemm_4rows_avx2(
-                m,
-                ldc,
-                col_start + local_j,
-                k,
-                a_ptr,
-                b_ptr,
-                b_ptr.add(k),
-                b_ptr.add(2 * k),
-                b_ptr.add(3 * k),
-                c_ptr,
-            );
-        }
-        local_j += 4;
-    }
     while local_j < cols {
-        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 1) * row_bytes];
-        let dst_slice = &mut w_tile[..k];
-        // SAFETY: `avx2` + `fma` active; bounds verified above.
-        unsafe {
-            unpack_q5_0_to_f32_avx2(raw_slice, dst_slice, 1, k);
-            sgemm_1row_avx2(
-                m,
-                ldc,
-                col_start + local_j,
-                k,
-                a_ptr,
-                dst_slice.as_ptr(),
-                c_ptr,
-            );
+        let nb = (cols - local_j).min(AVX2_N_PANEL);
+        let mut k_off = 0usize;
+        while k_off < k {
+            let kt = (k - k_off).min(AVX2_K_PANEL);
+            let b_off = (k_off / Q5_BLOCK_ELEMS) * Q5_BLOCK_BYTES;
+            let b_len = (kt / Q5_BLOCK_ELEMS) * Q5_BLOCK_BYTES;
+            for r in 0..nb {
+                let row_byte_start = (local_j + r) * row_bytes + b_off;
+                let raw_slice = &b_raw[row_byte_start..row_byte_start + b_len];
+                let dst_slice = &mut w_tile[r * kt..(r + 1) * kt];
+                // SAFETY: `avx2` + `fma` active; bounds verified above.
+                unsafe {
+                    unpack_q5_0_to_f32_avx2(raw_slice, dst_slice, 1, kt);
+                }
+            }
+            // SAFETY: `w_tile[..nb * kt]` populated and columns `col_start + local_j..+nb` owned.
+            unsafe {
+                consume_panel_avx2(
+                    k_off > 0,
+                    m,
+                    col_start + local_j,
+                    nb,
+                    ldc,
+                    k,
+                    k_off,
+                    kt,
+                    a,
+                    w_tile,
+                    c_ptr,
+                );
+            }
+            k_off += kt;
         }
-        local_j += 1;
+        local_j += nb;
     }
 }
 
@@ -1211,7 +1465,12 @@ pub(super) unsafe fn lm_head_tile_lse_row_unscaled_avx2(
 
 /// AVX2+FMA vectorized Q6_0 block-32 unpacker (`26` bytes -> `32` `f32`s).
 #[target_feature(enable = "avx2,fma")]
-pub(super) unsafe fn unpack_q6_0_to_f32_avx2(src: &[u8], dst: &mut [f32], rows: usize, cols: usize) {
+pub(super) unsafe fn unpack_q6_0_to_f32_avx2(
+    src: &[u8],
+    dst: &mut [f32],
+    rows: usize,
+    cols: usize,
+) {
     assert!(cols > 0 && cols.is_multiple_of(Q6_BLOCK_ELEMS));
     let total_blocks = rows * (cols / Q6_BLOCK_ELEMS);
     assert_eq!(src.len(), total_blocks * Q6_BLOCK_BYTES);
@@ -1285,49 +1544,101 @@ pub(super) unsafe fn sgemm_nt_q6_cols_avx2(
     let row_bytes = (k / Q6_BLOCK_ELEMS) * Q6_BLOCK_BYTES;
     assert!(a.len() >= m * k);
     assert_eq!(b_raw.len(), cols * row_bytes);
-    assert!(w_tile.len() >= cols.min(4) * k);
 
-    let a_ptr = a.as_ptr();
+    let panel_k = k.min(AVX2_K_PANEL);
+    let panel_n = cols.min(AVX2_N_PANEL);
+    assert!(w_tile.len() >= panel_n * panel_k);
+
     let mut local_j = 0usize;
-    while local_j + 4 <= cols {
-        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 4) * row_bytes];
-        let dst_slice = &mut w_tile[..4 * k];
-        // SAFETY: `avx2` + `fma` active; bounds verified above.
-        unsafe {
-            unpack_q6_0_to_f32_avx2(raw_slice, dst_slice, 4, k);
-            let b_ptr = dst_slice.as_ptr();
-            sgemm_4rows_avx2(
-                m,
-                ldc,
-                col_start + local_j,
-                k,
-                a_ptr,
-                b_ptr,
-                b_ptr.add(k),
-                b_ptr.add(2 * k),
-                b_ptr.add(3 * k),
-                c_ptr,
-            );
-        }
-        local_j += 4;
-    }
     while local_j < cols {
-        let raw_slice = &b_raw[local_j * row_bytes..(local_j + 1) * row_bytes];
-        let dst_slice = &mut w_tile[..k];
-        // SAFETY: `avx2` + `fma` active; bounds verified above.
-        unsafe {
-            unpack_q6_0_to_f32_avx2(raw_slice, dst_slice, 1, k);
-            sgemm_1row_avx2(
-                m,
-                ldc,
-                col_start + local_j,
-                k,
-                a_ptr,
-                dst_slice.as_ptr(),
-                c_ptr,
-            );
+        let nb = (cols - local_j).min(AVX2_N_PANEL);
+        let mut k_off = 0usize;
+        while k_off < k {
+            let kt = (k - k_off).min(AVX2_K_PANEL);
+            let b_off = (k_off / Q6_BLOCK_ELEMS) * Q6_BLOCK_BYTES;
+            let b_len = (kt / Q6_BLOCK_ELEMS) * Q6_BLOCK_BYTES;
+            for r in 0..nb {
+                let row_byte_start = (local_j + r) * row_bytes + b_off;
+                let raw_slice = &b_raw[row_byte_start..row_byte_start + b_len];
+                let dst_slice = &mut w_tile[r * kt..(r + 1) * kt];
+                // SAFETY: `avx2` + `fma` active; bounds verified above.
+                unsafe {
+                    unpack_q6_0_to_f32_avx2(raw_slice, dst_slice, 1, kt);
+                }
+            }
+            // SAFETY: `w_tile[..nb * kt]` populated and columns `col_start + local_j..+nb` owned.
+            unsafe {
+                consume_panel_avx2(
+                    k_off > 0,
+                    m,
+                    col_start + local_j,
+                    nb,
+                    ldc,
+                    k,
+                    k_off,
+                    kt,
+                    a,
+                    w_tile,
+                    c_ptr,
+                );
+            }
+            k_off += kt;
         }
-        local_j += 1;
+        local_j += nb;
+    }
+}
+
+/// 8-wide AVX2+FMA SwiGLU activation (`gate[j] = (gate[j] * up[j]) / (1 + exp(-gate[j]))`).
+#[target_feature(enable = "avx2,fma")]
+pub(super) unsafe fn swiglu_inplace_avx2(gate: &mut [f32], up: &[f32]) {
+    let n = gate.len();
+    assert_eq!(n, up.len());
+    let mut j = 0usize;
+    {
+        let g_ptr = gate.as_mut_ptr();
+        let u_ptr = up.as_ptr();
+        // SAFETY: `avx2` + `fma` verified by caller; `j + 8 <= n` on all SIMD loads/stores.
+        unsafe {
+            let v_neg_zero = _mm256_set1_ps(-0.0);
+            let v_min_x = _mm256_set1_ps(-87.0);
+            let v_max_x = _mm256_set1_ps(87.0);
+            let v_log2e = _mm256_set1_ps(core::f32::consts::LOG2_E);
+            let v_ln2_hi = _mm256_set1_ps(0.693_145_75);
+            let v_ln2_lo = _mm256_set1_ps(1.428_606_8e-6);
+            let v_c5 = _mm256_set1_ps(0.008_333_334);
+            let v_c4 = _mm256_set1_ps(0.041_666_668);
+            let v_c3 = _mm256_set1_ps(0.166_666_67);
+            let v_c2 = _mm256_set1_ps(0.5);
+            let v_one = _mm256_set1_ps(1.0);
+            let v_bias = _mm256_set1_epi32(127);
+
+            while j + 8 <= n {
+                let vg = _mm256_loadu_ps(g_ptr.add(j));
+                let vu = _mm256_loadu_ps(u_ptr.add(j));
+                let neg_g = _mm256_xor_ps(vg, v_neg_zero);
+                let xc = _mm256_min_ps(v_max_x, _mm256_max_ps(v_min_x, neg_g));
+                let kf = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(
+                    _mm256_mul_ps(xc, v_log2e),
+                );
+                let r = _mm256_fnmadd_ps(kf, v_ln2_lo, _mm256_fnmadd_ps(kf, v_ln2_hi, xc));
+                let mut p = _mm256_fmadd_ps(v_c5, r, v_c4);
+                p = _mm256_fmadd_ps(p, r, v_c3);
+                p = _mm256_fmadd_ps(p, r, v_c2);
+                p = _mm256_fmadd_ps(p, r, v_one);
+                p = _mm256_fmadd_ps(p, r, v_one);
+                let ki = _mm256_cvtps_epi32(kf);
+                let exp_bits = _mm256_slli_epi32::<23>(_mm256_add_epi32(ki, v_bias));
+                let exp_val = _mm256_mul_ps(p, _mm256_castsi256_ps(exp_bits));
+                let out = _mm256_div_ps(_mm256_mul_ps(vg, vu), _mm256_add_ps(v_one, exp_val));
+                _mm256_storeu_ps(g_ptr.add(j), out);
+                j += 8;
+            }
+        }
+    }
+    while j < n {
+        let e = super::fast_exp_clamped(-gate[j]);
+        gate[j] = (gate[j] * up[j]) / (1.0 + e);
+        j += 1;
     }
 }
 

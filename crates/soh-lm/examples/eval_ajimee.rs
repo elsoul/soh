@@ -276,6 +276,10 @@ impl SentenceReranker for BudgetOverrideLm {
         Some(self.budget_ms.saturating_mul(3))
     }
 
+    fn bos_dummy_prefix_content_chars(&self, surface: &str) -> Option<usize> {
+        SentenceReranker::bos_dummy_prefix_content_chars(&self.inner, surface)
+    }
+
     fn label(&self) -> &str {
         self.inner.label()
     }
