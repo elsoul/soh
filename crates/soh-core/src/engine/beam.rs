@@ -3,6 +3,7 @@
 //! [`TaperRefPath`] and [`WordPriorCache`] with Pass-1 reranking.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use crate::candidate::{SentencePath, SentenceRequest, SentenceReranker};
 use crate::context::{
@@ -17,6 +18,7 @@ use super::lm_rerank::{
     period_vs_eos_gap, saturating_lm_penalty, should_clamp_to_base_score_with_context,
     TaperCandInput, TaperRefPath, WordPriorCache, LM_HETERONYM_PRIOR_GAMMA,
 };
+use super::scoring_ctx::ScoringContext;
 use super::splice::SplicedNodePath;
 use super::{
     sentence_path, Engine, LOCAL_WORD1_PROBE_MARGIN, LOCAL_WORD1_SINGLE_CHAR_MARGIN,
@@ -61,12 +63,13 @@ impl Engine {
         relaxed_splice: Option<&SplicedNodePath>,
         bias: Option<&ConversionBias>,
         reranker: &dyn SentenceReranker,
-        lm_left_context: Option<&str>,
-        bos_period_anchor: bool,
-        virtual_period: Option<u16>,
+        scoring_ctx: ScoringContext<'_>,
         max_batch_k: usize,
         rem_budget_ms: u32,
     ) -> BeamRefineOutcome {
+        let beam_t0 = Instant::now();
+        let lm_left_context = scoring_ctx.raw_left_context();
+        let virtual_period = scoring_ctx.virtual_period();
         let scored_count = scores.iter().filter(|s| s.is_some()).count();
         if scored_count == 0 || max_batch_k <= 1 {
             return BeamRefineOutcome::SkippedOrTimedOut;
@@ -1150,37 +1153,17 @@ impl Engine {
             }
         }
 
-        let scoring_reading_owned = if virtual_period.is_some() {
-            format!("{reading_text}。")
-        } else {
-            String::new()
-        };
-        let scoring_reading = if virtual_period.is_some() {
-            scoring_reading_owned.as_str()
-        } else {
-            reading_text
-        };
-        let owned_surfaces: Vec<String> = cand_paths
-            .iter()
-            .map(|p| {
-                if virtual_period.is_some() {
-                    format!("{}。", p.surface())
-                } else {
-                    p.surface()
-                }
-            })
-            .collect();
-        let surf_refs: Vec<&str> = owned_surfaces.iter().map(String::as_str).collect();
-        let scoring_left_ctx = if bos_period_anchor {
-            Some("。")
-        } else {
-            lm_left_context
-        };
-        let Some(scores2) = reranker.score_candidates_with_reading(
-            scoring_left_ctx,
-            scoring_reading,
-            &surf_refs,
-            rem_budget_ms,
+        let prep_ms = beam_t0.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+        let score_budget_ms = rem_budget_ms.saturating_sub(prep_ms);
+        if score_budget_ms < 20 {
+            return BeamRefineOutcome::SkippedOrTimedOut;
+        }
+        let owned_surfaces: Vec<String> = cand_paths.iter().map(SentencePath::surface).collect();
+        let Some(scores2) = scoring_ctx.score_reading_owned(
+            reranker,
+            reading_text,
+            &owned_surfaces,
+            score_budget_ms,
         ) else {
             return BeamRefineOutcome::SkippedOrTimedOut;
         };
@@ -1188,7 +1171,7 @@ impl Engine {
             return BeamRefineOutcome::SkippedOrTimedOut;
         }
 
-        let alpha = effective_lm_alpha(lm_left_context, p0_path.segments.len());
+        let alpha = scoring_ctx.alpha();
         let mut adj2: Vec<f64> = scores2
             .iter()
             .zip(cand_priors.iter())

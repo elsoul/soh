@@ -20,6 +20,7 @@ use crate::lattice::{Lattice, Node, NodeKind};
 use super::lm_rerank::{
     heteronym_log_reading_prior, score_subset_with_lm, LM_HETERONYM_PRIOR_GAMMA,
 };
+use super::scoring_ctx::ScoringContext;
 use super::veto::{
     promote_segment_biases, remaining_secondary_budget_ms, LM_CONVERSION_DEADLINE_MS,
 };
@@ -251,12 +252,9 @@ impl Engine {
                 break;
             };
             let batch_refs: Vec<&str> = batch.iter().map(String::as_str).collect();
-            let scores = match lm_left_context {
-                Some(ctx) if !ctx.is_empty() => {
-                    reranker.score_candidates_with_context(ctx, &batch_refs, budget_ms)
-                }
-                _ => reranker.score_candidates(&batch_refs, budget_ms),
-            };
+            let scoring_ctx =
+                ScoringContext::for_surfaces(lm_left_context, 2, &batch_refs, reranker);
+            let scores = scoring_ctx.score_surface_batch(reranker, &batch_refs, budget_ms);
             let Some(scores) = scores else {
                 break;
             };
@@ -517,16 +515,9 @@ impl Engine {
             .unwrap_or(LM_CONVERSION_DEADLINE_MS);
         let lm_deadline = Instant::now() + Duration::from_millis(u64::from(deadline_ms));
         let batch_refs: Vec<&str> = batch.iter().map(String::as_str).collect();
-        let (scores, alpha) = match lm_left_context {
-            Some(ctx) if !ctx.is_empty() => (
-                reranker.score_candidates_with_context(ctx, &batch_refs, LM_RERANK_BUDGET_MS),
-                LM_CTX_RERANK_ALPHA,
-            ),
-            _ => (
-                reranker.score_candidates(&batch_refs, LM_RERANK_BUDGET_MS),
-                LM_RERANK_ALPHA,
-            ),
-        };
+        let scoring_ctx = ScoringContext::for_surfaces(lm_left_context, 2, &batch_refs, reranker);
+        let alpha = scoring_ctx.alpha();
+        let scores = scoring_ctx.score_surface_batch(reranker, &batch_refs, LM_RERANK_BUDGET_MS);
         let Some(scores) = scores else {
             return Some(ConversionPlan {
                 segments: raw0_segs,
@@ -623,11 +614,13 @@ impl Engine {
                             let confirm_scores = if let Some(budget_ms) =
                                 remaining_secondary_budget_ms(lm_deadline)
                             {
-                                match lm_left_context {
-                                    Some(ctx) if !ctx.is_empty() => reranker
-                                        .score_candidates_with_context(ctx, &refs, budget_ms),
-                                    _ => reranker.score_candidates(&refs, budget_ms),
-                                }
+                                let confirm_ctx = ScoringContext::for_surfaces(
+                                    lm_left_context,
+                                    2,
+                                    &refs,
+                                    reranker,
+                                );
+                                confirm_ctx.score_surface_batch(reranker, &refs, budget_ms)
                             } else {
                                 None
                             };

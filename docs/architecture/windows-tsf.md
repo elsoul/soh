@@ -1,6 +1,6 @@
 # Windows TSF Host Architecture (`soh_tsf.dll` + `soh-server.exe`)
 
-Updated: 2026-12-11. ABI: `SOH_ABI_VERSION = 6` ([`include/soh_core.h`](../../include/soh_core.h)).
+Updated: 2026-12-14. ABI: `SOH_ABI_VERSION = 6` ([`include/soh_core.h`](../../include/soh_core.h)).
 
 ## 1. Design Principles
 
@@ -12,7 +12,7 @@ Updated: 2026-12-11. ABI: `SOH_ABI_VERSION = 6` ([`include/soh_core.h`](../../in
   - Registers `GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`, `GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT`, `GUID_TFCAT_TIPCAP_SECUREMODE`, `GUID_TFCAT_TIPCAP_UIELEMENTENABLED`, `GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER`, and `GUID_TFCAT_TIP_KEYBOARD` under `ja-JP` (`0x0411`) with Soh's official multi-resolution icon (`windows/assets/soh.ico`).
 - **Single per-user engine & UI server (`soh-server.exe`)**:
   - Links `target/release/soh_ffi.lib` directly via `include/soh_core.h`.
-  - Loads `system.sohdict` (108.9 MB, `rules 15`) once and opens `system.sohlm` (`Soh-LM v5` default, 102.4 MB) asynchronously on a background thread so typing never blocks on model loading.
+  - Maps `system.sohdict` (108.9 MB, `rules 15`) read-only via Win32 `CreateFileMappingW(..., PAGE_READONLY)` + `MapViewOfFile(..., FILE_MAP_READ)` (falling back automatically to heap if non-mappable) and opens `system.sohlm` (`Soh-LM v5` default, 102.4 MB, also mapped read-only in clean OS page cache) asynchronously on a background thread so typing never blocks on model loading.
   - Persists on-device personal learning (`%LOCALAPPDATA%\Soh\personal.sohlearn`) with a `1.5 s` debounced background flush and synchronous shutdown flush.
   - Serves `soh_tsf.dll` over a user-private Named Pipe (`\\.\pipe\soh-ime-<UserSID>`) protected by an explicit SDDL DACL allowing `SYSTEM`, `Administrators`, the current user SID, and `ALL APPLICATION PACKAGES` (`AC`, for Windows 11 AppContainer clients) while denying all other users on the machine, reinforced by server-side `VerifyNamedPipeClientSameUser` validation (rejecting `SECURITY_ANONYMOUS` and cross-user connections).
   - Renders a native Per-Monitor-DPI-v2 candidate popup (`WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`) with Windows 11 rounded corners, Light/Dark auto-theme following `AppsUseLightTheme`, monitor work-area clamping, composition-owner tracking across focus switches, and mouse hover/click selection.
@@ -41,4 +41,4 @@ Updated: 2026-12-11. ABI: `SOH_ABI_VERSION = 6` ([`include/soh_core.h`](../../in
 
 - **Zero external BLAS (`crates/soh-lm/src/gemm/`)**: `crates/soh-lm/src/gemm/` (`mod.rs`, `avx2.rs`) automatically dispatches runtime-detected x86_64 **AVX2+FMA** L1-tiled `3×4` Q8 GEMM + parallel `lm_head` kernels across Soh's zero-dependency bounded worker pool (`LmPool`, default up to 4 threads via `std::thread`, configurable via `SOH_LM_THREADS`) on Windows x64 with zero external DLL dependencies.
 - **Static zero-network & zero-redistributable verification**: `windows/scripts/build.ps1` compiles with MSVC `/W4 /WX /MT` (static CRT) and inspects `dumpbin /imports` on both `soh_tsf.dll` and `soh-server.exe`, failing the build if any networking/socket/HTTP DLL (`ws2_32`, `winhttp`, `wininet`, `urlmon`, `dnsapi`, etc.) or dynamic VC++ Redistributable DLL is imported.
-- **Authenticode signing**: `.github/workflows/release.yml` supports cloud-HSM **Azure Artifact Signing** (`ELSOUL LABO B.V.`) over GitHub OIDC (`azure/login` + `azure/artifact-signing-action`) for `soh_tsf.dll`, `soh-server.exe`, and `Soh-<ver>-x64-setup.exe` (attaching the signed `Soh-0.7.2-x64-setup.exe` installer upon Microsoft Azure Artifact Signing identity validation, while local source packaging works out of the box).
+- **Authenticode signing**: `.github/workflows/release.yml` supports cloud-HSM **Azure Artifact Signing** (`ELSOUL LABO B.V.`) over GitHub OIDC (`azure/login` + `azure/artifact-signing-action`) for `soh_tsf.dll`, `soh-server.exe`, and `Soh-<ver>-x64-setup.exe` (attaching the signed `Soh-0.8.0-x64-setup.exe` installer upon Microsoft Azure Artifact Signing identity validation, while local source packaging works out of the box).

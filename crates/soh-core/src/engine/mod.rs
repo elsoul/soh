@@ -2,9 +2,14 @@
 //! shared by every session. Immutable after creation.
 //!
 //! Submodules:
-//! - [`lm_rerank`]: top-K language-model reranking, Bayesian same-POS heteronym
-//!   reading priors, virtual trailing-period disambiguation, and first-order
-//!   top-K segment recombination.
+//! - [`scoring_ctx`]: unified `ScoringContext` contract for left-context
+//!   normalization, SentencePiece dummy-prefix subword-hijack neutralization,
+//!   virtual trailing-period disambiguation, and LM `alpha` calibration.
+//! - [`priors`]: Bayesian same-POS heteronym reading priors (`WordPriorCache`),
+//!   static rarity tapering (`TaperRefPath`), and morphosyntactic clamping guards.
+//! - [`shortlist`]: diverse causal-prefix-tree-budgeted Pass-1 shortlist selection.
+//! - [`lm_rerank`]: Stage-4 Pass-1 LM reranking, first-order top-K segment
+//!   recombination, and offline shortlist inspection.
 //! - [`probes`]: Pass-1 local morpheme-window confusion-set probe synthesis and
 //!   active-bias (`B2`/`M3`/`M4`) priority path selection.
 //! - [`splice`]: zero-extra-LM-pass coordinate-ascent node-span splicing across
@@ -17,7 +22,10 @@
 
 mod beam;
 mod lm_rerank;
+mod priors;
 mod probes;
+mod scoring_ctx;
+mod shortlist;
 mod splice;
 mod stray;
 #[cfg(test)]
@@ -53,6 +61,7 @@ use self::lm_rerank::{
     LmRerankOutcome,
 };
 pub use self::lm_rerank::{InspectedShortlist, InspectedShortlistCandidate};
+use self::scoring_ctx::ScoringContext;
 use self::splice::SplicedNodePath;
 use self::veto::{
     current_clause_left_context, promote_segment_biases, select_stage5_bias_winner,
@@ -711,12 +720,27 @@ impl Engine {
                 let strict_splice_surf = strict_splice.as_ref().map(|s| s.path.surface());
                 let mut ran_beam_pass2 = false;
                 if let Some(reranker) = lm {
-                    let elapsed_ms =
+                    let pass1_elapsed_ms =
                         stage4_t0.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
-                    let rem_ms = stage4_budget_ms.saturating_sub(elapsed_ms);
+                    let rem_ms = stage4_budget_ms.saturating_sub(pass1_elapsed_ms);
                     let reading_char_len = reading_char_count;
                     let eff_chars = reading_char_len.saturating_add(left_ctx_chars.div_ceil(2));
-                    let n_segs = paths.get(pass1_best_idx).map_or(0, |p| p.segments.len());
+                    let p0_segs = pre_lm_costs
+                        .iter()
+                        .enumerate()
+                        .filter(|&(idx, _)| scores.get(idx).copied().flatten().is_some())
+                        .min_by_key(|&(idx, &c)| (c, idx))
+                        .and_then(|(idx, _)| paths.get(idx))
+                        .map_or(1, |p| p.segments.len());
+                    let n_segs = paths
+                        .get(pass1_best_idx)
+                        .map_or(p0_segs, |p| p.segments.len());
+                    let stage4_scoring_ctx = ScoringContext::from_stage4(
+                        lm_left_context,
+                        p0_segs,
+                        virtual_period,
+                        bos_period_anchor,
+                    );
                     let pass2_k = if n_segs >= 5 && eff_chars > 20 {
                         28
                     } else if n_segs >= 5 {
@@ -731,6 +755,19 @@ impl Engine {
                     } else {
                         14
                     };
+                    // Under heavy workstation CPU contention (`rem_ms < 2 * pass1_elapsed_ms`),
+                    // proportionally narrow Pass-2 batch width so splices + top local
+                    // confusion probes complete cleanly inside `rem_ms` instead of
+                    // timing out mid-batch, while keeping `eff_pass2_k == pass2_k`
+                    // whenever headroom is uncongested.
+                    let eff_pass2_k =
+                        if pass1_elapsed_ms > 0 && rem_ms < pass1_elapsed_ms.saturating_mul(2) {
+                            let scaled = (pass2_k as u32).saturating_mul(rem_ms)
+                                / pass1_elapsed_ms.saturating_mul(2);
+                            (scaled as usize).clamp(8, pass2_k)
+                        } else {
+                            pass2_k
+                        };
                     if rem_ms >= 48 && !reading.has_recoverable_stray_romaji() {
                         if let BeamRefineOutcome::ScoredBatch(batch2) = self.try_refine_stage4_beam(
                             text,
@@ -745,10 +782,8 @@ impl Engine {
                             relaxed_splice.as_ref(),
                             bias.as_deref(),
                             reranker,
-                            lm_left_context,
-                            bos_period_anchor,
-                            virtual_period,
-                            pass2_k,
+                            stage4_scoring_ctx,
+                            eff_pass2_k,
                             rem_ms.saturating_sub(2),
                         ) {
                             ran_beam_pass2 = true;
@@ -842,7 +877,7 @@ impl Engine {
                             if pass2_changed
                                 || (n_segs >= 5 && (25..=76).contains(&reading_char_len))
                             {
-                                let eff_pass3_k = if !pass2_changed && reading_char_len > 56 {
+                                let base_pass3_k = if !pass2_changed && reading_char_len > 56 {
                                     10
                                 } else {
                                     pass3_k
@@ -850,7 +885,17 @@ impl Engine {
                                 let elapsed3_ms =
                                     stage4_t0.elapsed().as_millis().min(u128::from(u32::MAX))
                                         as u32;
+                                let pass2_elapsed_ms = elapsed3_ms.saturating_sub(pass1_elapsed_ms);
+                                let ref_pass_ms = pass1_elapsed_ms.max(pass2_elapsed_ms);
                                 let rem3_ms = stage4_budget_ms.saturating_sub(elapsed3_ms);
+                                let eff_pass3_k =
+                                    if ref_pass_ms > 0 && rem3_ms < ref_pass_ms.saturating_mul(2) {
+                                        let scaled = (base_pass3_k as u32).saturating_mul(rem3_ms)
+                                            / ref_pass_ms.saturating_mul(2);
+                                        (scaled as usize).clamp(6, base_pass3_k)
+                                    } else {
+                                        base_pass3_k
+                                    };
                                 if rem3_ms >= 45 {
                                     if let BeamRefineOutcome::ScoredBatch(batch3) = self
                                         .try_refine_stage4_beam(
@@ -866,9 +911,7 @@ impl Engine {
                                             pass2_relaxed_splice.as_ref(),
                                             bias.as_deref(),
                                             reranker,
-                                            lm_left_context,
-                                            bos_period_anchor,
-                                            virtual_period,
+                                            stage4_scoring_ctx,
                                             eff_pass3_k,
                                             rem3_ms.saturating_sub(2),
                                         )
@@ -958,9 +1001,7 @@ impl Engine {
                                                         None,
                                                         bias.as_deref(),
                                                         reranker,
-                                                        lm_left_context,
-                                                        bos_period_anchor,
-                                                        virtual_period,
+                                                        stage4_scoring_ctx,
                                                         2,
                                                         rem_v_ms,
                                                     )

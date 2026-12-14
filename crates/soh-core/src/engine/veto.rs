@@ -15,10 +15,10 @@ use crate::dict::{IndexKind, View};
 use crate::text::is_emoji_surface;
 
 use super::lm_rerank::{
-    effective_scoring_left_context, heteronym_log_reading_prior, is_hiragana_char,
-    is_sentence_closing_punct, surface_heteronym_log_reading_prior, LmRerankOutcome,
-    LM_HETERONYM_PRIOR_GAMMA,
+    heteronym_log_reading_prior, is_hiragana_char, is_sentence_closing_punct,
+    surface_heteronym_log_reading_prior, LmRerankOutcome, LM_HETERONYM_PRIOR_GAMMA,
 };
+use super::scoring_ctx::ScoringContext;
 use super::{SegmentPlan, LM_RERANK_BUDGET_MS};
 
 /// Maximum LM log-likelihood drop tolerated when an uncontextualized `M3`
@@ -357,13 +357,8 @@ pub(super) fn lm_check_override_with_threshold(
     budget_ms: u32,
 ) -> LmVetoCheck {
     let candidates = [base_surface, cand_surface];
-    let scoring_ctx = effective_scoring_left_context(left_context, &candidates, reranker);
-    let scores = match scoring_ctx {
-        Some(ctx) if !ctx.is_empty() => {
-            reranker.score_candidates_with_context(ctx, &candidates, budget_ms)
-        }
-        _ => reranker.score_candidates(&candidates, budget_ms),
-    };
+    let scoring_ctx = ScoringContext::for_surfaces(left_context, 2, &candidates, reranker);
+    let scores = scoring_ctx.score_surface_batch(reranker, &candidates, budget_ms);
     let Some(scores) = scores else {
         return LmVetoCheck::TimedOut;
     };

@@ -3,7 +3,7 @@
 ; registration (ja-JP), automatic logon launch, and clean upgrade/uninstall.
 
 #ifndef AppVersion
-  #define AppVersion "0.7.2"
+  #define AppVersion "0.8.0"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\..\target\windows"

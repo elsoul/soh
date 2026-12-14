@@ -97,12 +97,17 @@ pub struct Specials {
 }
 
 /// The bytes of a compiled dictionary, owned by whatever holds them (a
-/// `Vec<u8>`, a static slice, or later a memory map).
-pub struct Image(Box<dyn AsRef<[u8]> + Send + Sync>);
+/// `Vec<u8>`, a static slice, or a shared read-only memory map).
+#[derive(Clone)]
+pub struct Image(Arc<dyn AsRef<[u8]> + Send + Sync>);
 
 impl Image {
     pub fn new(storage: impl AsRef<[u8]> + Send + Sync + 'static) -> Image {
-        Image(Box::new(storage))
+        Image(Arc::new(storage))
+    }
+
+    pub fn from_shared(storage: Arc<dyn AsRef<[u8]> + Send + Sync>) -> Image {
+        Image(storage)
     }
 
     fn bytes(&self) -> &[u8] {

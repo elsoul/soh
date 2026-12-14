@@ -1,6 +1,6 @@
 # Linux IBus Host Architecture (`ibus-engine-soh`)
 
-Updated: 2026-12-11. ABI: `SOH_ABI_VERSION = 6` ([`include/soh_core.h`](../../include/soh_core.h)).
+Updated: 2026-12-14. ABI: `SOH_ABI_VERSION = 6` ([`include/soh_core.h`](../../include/soh_core.h)).
 
 ## 1. Design Principles
 
@@ -9,7 +9,7 @@ Updated: 2026-12-11. ABI: `SOH_ABI_VERSION = 6` ([`include/soh_core.h`](../../in
 - **Single source of state**: `SohIBusEngine` owns one `SohSession` per `IBusInputContext` and keeps zero parallel input state machine.
 - **Zero external Rust dependencies**: the host is thin C11 (`libibus-1.0` + `glib-2.0`) linking `target/release/libsoh_ffi.a`.
 - **Non-blocking typing path**:
-  - `soh_lm_open` runs on a background `GThread` at startup and publishes `SohLm*` atomically (`g_atomic_pointer_set`).
+  - `soh_engine_new_with_dictionary` and `soh_lm_open` map `system.sohdict` (108.9 MB) and `system.sohlm` (`Soh-LM v5`, 102.4 MB) read-only via POSIX `mmap(..., PROT_READ, MAP_PRIVATE)` (`~30 MiB` steady-state `Private_Dirty`), with `soh_lm_open` running on a background `GThread` at startup and publishing `SohLm*` atomically (`g_atomic_pointer_set`).
   - `soh_learner_save_file` / `soh_learner_delete_file` run on a dedicated debounced (`1.5 s`) background `pthread` (`soh_ibus_learner.c`) and flush synchronously on `SIGTERM` / `SIGINT` / IBus disconnect.
   - Default builds use Soh's built-in zero-dependency bounded worker pool (`LmPool`, up to 4 `std::thread` workers, configurable via `SOH_LM_THREADS`, measured on AMD Ryzen 9 5950X with `Soh-LM v2` at `13.65 ms` p50 idle / `23.46 ms` p50 & `0/100` timeouts under 16-thread CPU saturation). When compiled with optional `--cblas`, `OPENBLAS_NUM_THREADS` / `OMP_NUM_THREADS` default to `clamp(nproc/2, 1, 6)` before thread creation (honoring explicit environment overrides).
 - **Executable-relative `.deb` data priority & multi-path fallback (`v0.3.6`)**: `/usr/libexec/ibus-engine-soh` prioritizes `/usr/share/soh` immediately after explicit `$SOH_DICT_PATH` / `$SOH_LM_PATH` overrides so stale `~/.local/share/soh` or `/usr/local/share/soh` developer files cannot shadow `.deb` upgrades, while iterating across all candidate slots (`SohIBusPathSlot`) to skip missing, corrupt, or legacy files cleanly.

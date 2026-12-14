@@ -45,10 +45,9 @@ use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-use soh_core::dict::HEADER_BYTES;
 use soh_core::learner::{HEADER_BYTES as LEARNER_HEADER_BYTES, MAX_LEARNER_FILE_BYTES};
 use soh_core::{
-    CandidateView, Dictionary, Engine, Image, LearnerError, PersonalLearner, Response, SegmentView,
+    CandidateView, Dictionary, Engine, LearnerError, PersonalLearner, Response, SegmentView,
     SentenceReranker, Session,
 };
 
@@ -175,42 +174,16 @@ fn segment_to_c(segment: SegmentView<'_>) -> SohSegment {
     }
 }
 
-/// Largest dictionary file read: 2 GiB. A larger file is refused before
-/// anything is read.
-const MAX_DICTIONARY_BYTES: u64 = 1 << 31;
-
-/// Reads a compiled dictionary into memory and opens it. `None` when the
-/// path cannot be opened read-only, is not a regular file, or does not hold
-/// a dictionary this core reads.
+/// Maps (or falls back to reading) a compiled dictionary read-only and opens it.
+/// `None` when the path cannot be opened read-only, is not a regular file, or
+/// does not hold a dictionary this core reads.
 ///
-/// The header is read and checked first, so a file of another kind is
-/// refused without reading the rest of it. The content is read in one
-/// allocation of the file's size; nothing is allocated per entry.
+/// The header is read and checked first on the stack, so a file of another kind
+/// is refused without mapping or allocating the rest of it. Regular files on
+/// 64-bit macOS, Linux, and Windows are mapped `PROT_READ` / `PAGE_READONLY`
+/// (`0` bytes of process Dirty RAM); nothing is allocated per entry.
 fn read_dictionary(path: &str) -> Option<Dictionary> {
-    use std::io::Read;
-
-    let mut file = std::fs::File::open(path).ok()?;
-    let metadata = file.metadata().ok()?;
-    let size = metadata.len();
-    if !metadata.is_file() || size < HEADER_BYTES as u64 || size > MAX_DICTIONARY_BYTES {
-        return None;
-    }
-    let mut bytes: Vec<u8> = Vec::new();
-    bytes.try_reserve_exact(usize::try_from(size).ok()?).ok()?;
-    (&mut file)
-        .take(HEADER_BYTES as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if Dictionary::check_header(&bytes).ok()? != size {
-        return None;
-    }
-    // One byte more than expected, so a file that grew is noticed by the
-    // size check when the image is opened.
-    (&mut file)
-        .take(size - HEADER_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    Dictionary::from_image(Image::new(bytes)).ok()
+    soh_lm::open_dictionary_readonly(path).map(|(dict, _)| dict)
 }
 
 /// Reads and validates a compiled `.sohlearn` personal learning file into

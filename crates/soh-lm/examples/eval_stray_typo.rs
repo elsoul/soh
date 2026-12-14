@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use soh_core::composer::Composer;
-use soh_core::{Dictionary, Engine, Image, Reading, SentenceReranker};
+use soh_core::{Engine, Reading, SentenceReranker};
 use soh_lm::SohLm;
 
 struct BudgetOverrideLm {
@@ -1104,10 +1104,7 @@ fn main() {
         }
     }
 
-    let dict = Dictionary::from_image(Image::new(
-        fs::read(&dict_path).expect("read system.sohdict"),
-    ))
-    .expect("open system.sohdict");
+    let (dict, _) = soh_lm::open_dictionary_readonly(&dict_path).expect("open system.sohdict");
     let engine = Engine::with_dictionary(dict);
     let raw_lm = SohLm::open(&lm_path).expect("open system.sohlm");
     let lm_box: Box<dyn SentenceReranker> = match budget_ms {

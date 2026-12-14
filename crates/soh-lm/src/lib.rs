@@ -15,6 +15,7 @@
 
 pub mod format;
 mod gemm;
+pub mod mmap;
 mod model;
 mod pool;
 mod tokenizer;
@@ -40,6 +41,7 @@ pub use format::{
     QUANT_Q5_0, QUANT_Q6_0, QUANT_Q8_0, READING_PREFIX_END_ID, READING_PREFIX_START_ID,
 };
 use format::{inspect_header_prefix, parse_file, ModelWeights};
+pub use mmap::{open_dictionary_readonly, BackingBytes, LoadBytesError, MmapBytes};
 
 /// Maximum reading length (in Unicode scalar values) for which
 /// [`SohLm::score_candidates_with_reading`] prepends the `<CLS> reading <SEP>`
@@ -61,14 +63,15 @@ thread_local! {
 }
 
 /// Immutable, thread-safe local small Japanese GPT-2 / Llama language model
-/// reranker (`.sohlm` v1 / v2).
+/// reranker (`.sohlm` v1 / v2 / v3).
 ///
-/// Weights stay in their compact quantized representation (Q8_0 or Q6_0) inside
-/// a single byte buffer (`bytes`) so resident memory matches the `.sohlm` file
-/// size closely.
+/// Weights stay in their compact quantized representation inside a read-only OS
+/// memory map ([`BackingBytes::Mapped`], `0` bytes of process Dirty RAM) when
+/// opened via [`SohLm::open`], or an owned buffer ([`BackingBytes::Owned`]) when
+/// constructed in memory via [`SohLm::from_bytes`].
 pub struct SohLm {
     instance_id: u64,
-    bytes: Vec<u8>,
+    bytes: BackingBytes,
     header: Header,
     label: String,
     tokenizer: Tokenizer,
@@ -116,30 +119,25 @@ impl SohLm {
             return Err(LmError::SizeMismatch);
         }
 
-        let size_usize = usize::try_from(size).map_err(|_| LmError::TooLarge)?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(size_usize)
-            .map_err(|_| LmError::TooLarge)?;
-        bytes.extend_from_slice(&header_buf[..expected_hdr_size]);
-        // Read one byte past expected size so a file that grew during read is
-        // caught by the exact size check inside `from_bytes`.
-        let remaining = size - expected_hdr_size as u64;
-        (&mut file)
-            .take(remaining.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|_| LmError::Io)?;
+        let backing =
+            BackingBytes::load_file_after_header(&mut file, size, &header_buf[..expected_hdr_size])
+                .map_err(|err| match err {
+                    LoadBytesError::Io => LmError::Io,
+                    LoadBytesError::TooLarge => LmError::TooLarge,
+                    LoadBytesError::SizeChanged => LmError::SizeMismatch,
+                })?;
 
-        let lm = SohLm::from_bytes(bytes)?;
+        let lm = SohLm::from_backing(backing)?;
         lm.warmup_runtime_buffers();
         Ok(lm)
     }
 
-    /// Pre-allocates and pre-faults `PrefixKvCache` (~66–82 MiB), activation
-    /// scratch buffers, and `LmPool` worker thread tile buffers (+ interactive
-    /// thread priority) during [`SohLm::open`] (which runs off the typing path
-    /// on background loader threads in macOS, Linux, and Windows hosts), then
-    /// immediately exits the conversion scope so all touched slots are zeroized.
+    /// Pre-allocates and pre-faults warm `PrefixKvCache` (`256` nodes, ~13.0 MiB),
+    /// activation scratch buffers, and `LmPool` worker thread tile buffers (+
+    /// interactive thread priority) during [`SohLm::open`] (which runs off the
+    /// typing path on background loader threads in macOS, Linux, and Windows
+    /// hosts), then immediately exits the conversion scope so all touched slots
+    /// are zeroized.
     ///
     /// Prevents a user's very first conversion from paying ~50 ms of OS
     /// `VirtualAlloc`/`mmap` zero-page faults inside the 80 ms interactive budget.
@@ -156,7 +154,14 @@ impl SohLm {
     /// Validates and constructs a [`SohLm`] from an in-memory `.sohlm` image.
     /// Performs no file I/O and never panics on malformed bytes.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<SohLm, LmError> {
-        let parsed = parse_file(&bytes)?;
+        Self::from_backing(BackingBytes::Owned(bytes))
+    }
+
+    /// Validates and constructs a [`SohLm`] from pre-loaded [`BackingBytes`]
+    /// (read-only memory map or owned buffer). Performs no file I/O and never
+    /// panics on malformed bytes.
+    pub fn from_backing(bytes: BackingBytes) -> Result<SohLm, LmError> {
+        let parsed = parse_file(bytes.as_slice())?;
         let header = parsed.header;
         let label = parsed.label.to_owned();
         let tokenizer = Tokenizer::build(&header, &parsed.pieces, parsed.charsmap)?;
@@ -178,6 +183,13 @@ impl SohLm {
             deadline_override_ms,
             scratch: Mutex::new(model::ScratchBuffers::with_threads(pool_threads)),
         })
+    }
+
+    /// True when the model weights are backed by a read-only OS memory map
+    /// (`0` bytes of process Dirty heap RAM).
+    #[inline]
+    pub fn is_memory_mapped(&self) -> bool {
+        self.bytes.is_mapped()
     }
 
     /// Short ASCII label identifying the loaded model (safe to log).
@@ -398,7 +410,7 @@ impl SohLm {
                 guard.kv_cache.set_owner_scope_id(caller_scope_id);
             }
             model::score_sequences_cached(
-                &self.bytes,
+                self.bytes.as_slice(),
                 &self.header,
                 &self.weights,
                 sequences,
@@ -410,7 +422,7 @@ impl SohLm {
         } else {
             let mut local = model::ScratchBuffers::default();
             model::score_sequences(
-                &self.bytes,
+                self.bytes.as_slice(),
                 &self.header,
                 &self.weights,
                 sequences,
@@ -1575,6 +1587,9 @@ mod tests {
             }
             fn conversion_deadline_override_ms(&self) -> Option<u32> {
                 Some(5_000)
+            }
+            fn bos_dummy_prefix_content_chars(&self, surface: &str) -> Option<usize> {
+                soh_core::SentenceReranker::bos_dummy_prefix_content_chars(&self.0, surface)
             }
             fn label(&self) -> &str {
                 self.0.label()
@@ -2872,6 +2887,9 @@ mod tests {
             fn conversion_deadline_override_ms(&self) -> Option<u32> {
                 Some(5_000)
             }
+            fn bos_dummy_prefix_content_chars(&self, surface: &str) -> Option<usize> {
+                soh_core::SentenceReranker::bos_dummy_prefix_content_chars(&self.0, surface)
+            }
             fn label(&self) -> &str {
                 self.0.label()
             }
@@ -2999,15 +3017,209 @@ mod tests {
             Some(2)
         );
         let glm = GenerousLm(lm);
-        for (reading_str, expected) in [
-            ("たいえきする", "退役する"),
-            ("たいえきする。", "退役する。"),
-            ("たいえきした。", "退役した。"),
+        for (ctx, reading_str, expected) in [
+            (None, "たいえきする", "退役する"),
+            (None, "たいえきする。", "退役する。"),
+            (None, "たいえきした。", "退役した。"),
+            (None, "たいえきさせる", "退役させる"),
+            (None, "たいえきをおねがいします", "退役をお願いします"),
+            (
+                None,
+                "たいえきだけおねがいできませんか",
+                "退役だけお願いできませんか",
+            ),
+            (Some("このスレッドの、旧SWQoS "), "たいえきだけ", "退役だけ"),
+            (Some("旧 v0.7.2 "), "たいえきだけ", "退役だけ"),
+            (Some("旧v0.7.2の"), "たいえき", "退役"),
+            (Some("旧 .sohlm の"), "たいえき", "退役"),
+            (Some("旧 API-v2.1 "), "たいえきだけ", "退役だけ"),
+            (
+                Some("このスレッドの、旧SWQoS "),
+                "たいえきだけおねがいできませんか",
+                "退役だけお願いできませんか",
+            ),
+            (Some("- "), "たいえきする", "退役する"),
+            (Some("1. "), "たいえきする", "退役する"),
+            (
+                Some("PR #145 "),
+                "きどうせっていのへんこう",
+                "起動設定の変更",
+            ),
+            (None, "たいえきをさいしゅする", "体液を採取する"),
+            (
+                None,
+                "たいえきのけんさをおねがいします",
+                "体液の検査をお願いします",
+            ),
+            (
+                None,
+                "たいえきのさいしゅだけおねがいできませんか",
+                "体液の採取だけお願いできませんか",
+            ),
+            (Some("患者の"), "たいえきだけ", "体液だけ"),
         ] {
             let r = soh_core::Reading::untyped(reading_str);
-            let plan = engine.plan_with_lm(&r, 0..r.len(), Some(&glm));
+            let plan = engine.plan_with_context_and_lm(&r, 0..r.len(), ctx, Some(&glm));
             let shown: String = plan.segments.iter().map(|s| s.shown.as_str()).collect();
-            assert_eq!(shown, expected, "reading={reading_str}");
+            assert_eq!(shown, expected, "ctx={ctx:?} reading={reading_str}");
         }
+    }
+
+    #[test]
+    fn prefix_kv_cache_grows_across_256_to_1536_boundary_saturates_and_shrinks_zeroized() {
+        let bytes =
+            tiny_synthetic_llama_sohlm("test-kv-grow+123456789abc", QUANT_Q8_0, 1, true, 1.15);
+        let lm = SohLm::from_bytes(bytes).expect("open synthetic llama");
+
+        // Build distinct `<= n_positions` sequences diverging right after BOS so
+        // multi-pass trie insertion crosses `256 -> 512 -> 1024 -> 1536` and
+        // overflows past `1536`.
+        let vocab = lm.header.vocab_size;
+        let seq_tokens = (lm.header.n_positions as usize).min(25);
+        let body_len = seq_tokens - 1;
+        let mk_batch = |batch_offset: usize, count: usize| -> Vec<Vec<u32>> {
+            (0..count)
+                .map(|i| {
+                    let mut seq = Vec::with_capacity(seq_tokens);
+                    seq.push(lm.header.bos_id);
+                    for t in 0..body_len {
+                        let id = 4
+                            + (((batch_offset + i) * 13 + t * 7 + ((batch_offset + i) ^ t)) as u32)
+                                % (vocab - 4);
+                        seq.push(id);
+                    }
+                    seq
+                })
+                .collect()
+        };
+        let batch1 = mk_batch(0, 16); // > 300 unique nodes -> crosses 256 -> 512
+        let batch2 = mk_batch(100, 32); // + > 600 nodes -> crosses 512 -> 1024
+        let batch3 = mk_batch(300, 48); // + > 900 nodes -> crosses 1024 -> 1536 and saturates past 1536
+
+        let mut uncached_scratch = model::ScratchBuffers::default();
+        let ref1 = model::score_sequences_with_stats_cached(
+            lm.bytes.as_slice(),
+            &lm.header,
+            &lm.weights,
+            &batch1,
+            0,
+            None,
+            &mut uncached_scratch,
+            false,
+        )
+        .unwrap()
+        .0;
+        let ref2 = model::score_sequences_with_stats_cached(
+            lm.bytes.as_slice(),
+            &lm.header,
+            &lm.weights,
+            &batch2,
+            0,
+            None,
+            &mut uncached_scratch,
+            false,
+        )
+        .unwrap()
+        .0;
+        let ref3 = model::score_sequences_with_stats_cached(
+            lm.bytes.as_slice(),
+            &lm.header,
+            &lm.weights,
+            &batch3,
+            0,
+            None,
+            &mut uncached_scratch,
+            false,
+        )
+        .unwrap()
+        .0;
+
+        let mut cached_scratch = model::ScratchBuffers::default();
+        let got1 = model::score_sequences_with_stats_cached(
+            lm.bytes.as_slice(),
+            &lm.header,
+            &lm.weights,
+            &batch1,
+            0,
+            None,
+            &mut cached_scratch,
+            true,
+        )
+        .unwrap()
+        .0;
+        assert_eq!(cached_scratch.kv_cache.allocated_node_capacity(), 512);
+        assert!(cached_scratch.kv_cache.cached_token_count() > 256);
+
+        let got2 = model::score_sequences_with_stats_cached(
+            lm.bytes.as_slice(),
+            &lm.header,
+            &lm.weights,
+            &batch2,
+            0,
+            None,
+            &mut cached_scratch,
+            true,
+        )
+        .unwrap()
+        .0;
+        assert!(cached_scratch.kv_cache.allocated_node_capacity() >= 1024);
+
+        let got3 = model::score_sequences_with_stats_cached(
+            lm.bytes.as_slice(),
+            &lm.header,
+            &lm.weights,
+            &batch3,
+            0,
+            None,
+            &mut cached_scratch,
+            true,
+        )
+        .unwrap()
+        .0;
+        assert_eq!(cached_scratch.kv_cache.allocated_node_capacity(), 1536);
+        assert_eq!(cached_scratch.kv_cache.cached_token_count(), 1536);
+
+        // Re-scoring a cross-batch subset spanning nodes `< 256`, `256..1536`, and `> 1536`
+        // must match uncached log-likelihoods within floating-point tolerance.
+        let mixed = vec![batch1[0].clone(), batch2[5].clone(), batch3[47].clone()];
+        let ref_mixed = model::score_sequences_with_stats_cached(
+            lm.bytes.as_slice(),
+            &lm.header,
+            &lm.weights,
+            &mixed,
+            0,
+            None,
+            &mut uncached_scratch,
+            false,
+        )
+        .unwrap()
+        .0;
+        let (got_mixed, st_mixed) = model::score_sequences_with_stats_cached(
+            lm.bytes.as_slice(),
+            &lm.header,
+            &lm.weights,
+            &mixed,
+            0,
+            None,
+            &mut cached_scratch,
+            true,
+        )
+        .unwrap();
+        assert!(st_mixed.cached_prefix_nodes >= 45);
+        for (a, b) in ref1
+            .iter()
+            .zip(&got1)
+            .chain(ref2.iter().zip(&got2))
+            .chain(ref3.iter().zip(&got3))
+            .chain(ref_mixed.iter().zip(&got_mixed))
+        {
+            assert!((a - b).abs() < 1e-4, "ref={a} got={b}");
+        }
+
+        // Scope exit must zeroize all 1,536 slots and shrink back to 256 warm nodes.
+        cached_scratch.clear_kv_cache();
+        assert_eq!(cached_scratch.kv_cache.allocated_node_capacity(), 256);
+        assert_eq!(cached_scratch.kv_cache.cached_token_count(), 0);
+        assert!(!cached_scratch.kv_cache.has_nonzero_kv());
     }
 }
