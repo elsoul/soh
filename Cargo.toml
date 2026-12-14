@@ -6,7 +6,7 @@ members = ["crates/*"]
 exclude = ["tools"]
 
 [workspace.package]
-version = "0.7.2"
+version = "0.8.0"
 edition = "2021"
 publish = false
 
@@ -14,6 +14,12 @@ publish = false
 # SOH_STATUS_PANIC instead of crossing the language boundary.
 [profile.dev]
 panic = "unwind"
+
+# Optimize pure-Rust SIMD GEMM inner loops in dev/test builds on Linux and
+# Windows (while preserving debug assertions and overflow checks) so real-LM
+# tests meet the 80 ms budget when target/lm/system.sohlm is present.
+[profile.dev.package.soh-lm]
+opt-level = 3
 
 [profile.release]
 panic = "unwind"

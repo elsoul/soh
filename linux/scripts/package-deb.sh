@@ -4,7 +4,7 @@
 # Debian/Ubuntu binary package (`target/packages/soh-ibus_<version>_<arch>.deb`).
 #
 # Run `linux/scripts/build.sh` and `linux/scripts/check.sh` on Ubuntu first, then:
-#   linux/scripts/package-deb.sh [--version 0.7.2] [--arch amd64]
+#   linux/scripts/package-deb.sh [--version 0.8.0] [--arch amd64]
 #
 # Use `--stage-only` to stage and validate the package tree, control metadata,
 # icons, and legal files without invoking `dpkg-deb` (works on non-Linux hosts
@@ -15,8 +15,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE_SRC="$ROOT/target/linux"
 PKG_DIR="$ROOT/target/packages"
 WORK="$STAGE_SRC/deb-work"
-VERSION="0.7.2"
-RELEASE_DATE="${SOH_RELEASE_DATE:-2026-12-13}"
+VERSION="0.8.0"
+RELEASE_DATE="${SOH_RELEASE_DATE:-2026-12-14}"
 ARCH=""
 STAGE_ONLY=0
 ALLOW_MISSING_BIN=0
@@ -221,7 +221,7 @@ License: BSD-3-Clause and Apache-2.0 and others
 Files: usr/share/soh/system.sohlm
 License: Apache-2.0 (Soh-LM v5 / Soh-LM v4 / Soh-LM v2) or Apache-2.0 and MIT (Soh-LM v1 / baseline rinna)
  Compiled local LM weights:
-  - Default (v0.7.2): Soh-LM v5 (or Soh-LM v4 / Soh-LM v2; 102.4 MB Q8_0 .sohlm v2,
+  - Default (v0.8.0): Soh-LM v5 (or Soh-LM v4 / Soh-LM v2; 102.4 MB Q8_0 .sohlm v2,
     100% Apache-2.0 initialized from llm-jp/llm-jp-3-150m).
     See /usr/share/soh/notices/llm-jp-3-Apache-2.0-LICENSE and
     /usr/share/soh/notices/soh-lm-v5-NOTICE.txt (or soh-lm-v{4,2}-NOTICE.txt).

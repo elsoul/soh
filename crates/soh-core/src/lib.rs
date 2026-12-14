@@ -20,12 +20,13 @@
 //! - [`ranking`]: static collocation and reading-preference `PairRanker`.
 //! - [`generate`]: the lattice generator (including OOV loanword katakana nodes)
 //!   and the script-form generator.
-//! - [`engine`]: the immutable pipeline shared by sessions (`engine/{mod,lm_rerank,veto,stray}`):
+//! - [`engine`]: the immutable pipeline shared by sessions
+//!   (`engine/{mod,scoring_ctx,priors,shortlist,probes,splice,beam,lm_rerank,veto,stray}`):
 //!   segmentation, candidate lists, LM reranking/veto, stray-consonant recovery,
 //!   and readings of committed text.
 //! - [`context`]: optional session work context, ephemeral vocabulary, and
-//!   in-memory short-term explicit-selection adaptation (contract sections
-//!   4.9 and 4.10; disabled by default).
+//!   in-memory short-term explicit-selection adaptation (`context/{mod,work,bias}`;
+//!   contract sections 4.9 and 4.10; disabled by default).
 //! - [`learner`]: controllable on-device personal learning (`PersonalLearner`,
 //!   pair-separated LRU + guarded OOV lattice injection + `.sohlearn` v1 binary
 //!   serialization; contract section 4.12; disabled by default).

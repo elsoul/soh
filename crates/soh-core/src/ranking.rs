@@ -79,6 +79,14 @@ impl PairRanker {
 /// tokenized for cross-boundary `PairRanker` cue forwarding.
 const MAX_INTRA_CLAUSE_LEFT_CHARS: usize = 20;
 
+/// Maximum UTF-8 byte length of a single inline ASCII/alphanumeric identifier
+/// span (`SWQoS`, `API v2`, `TLS 1.3`) across which a bound Japanese prefix
+/// (`接頭詞,名詞接続`, e.g. `旧`, `新`, `現`) may forward a `PairRanker` cue.
+const MAX_INLINE_ASCII_ID_BYTES: usize = 24;
+
+/// Maximum atomic surface tokens collapsed into one inline ASCII identifier span.
+const MAX_INLINE_ASCII_ID_PIECES: u8 = 4;
+
 /// One trailing token from the unfinished sub-clause before the cursor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IntraClauseLeftWord {
@@ -87,6 +95,118 @@ pub(crate) struct IntraClauseLeftWord {
     pub right: u16,
     pub pos_cls: u8,
     pub is_bridge: bool,
+    pub is_ascii_id: bool,
+    pub is_ascii_barrier: bool,
+    pub ascii_pieces: u8,
+}
+
+#[inline]
+fn is_inline_ascii_id_piece(surface: &str) -> bool {
+    !surface.is_empty()
+        && surface
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+#[inline]
+fn has_ascii_alphanumeric(surface: &str) -> bool {
+    surface.bytes().any(|b| b.is_ascii_alphanumeric())
+}
+
+fn push_opaque_barrier(tokens: &mut Vec<IntraClauseLeftWord>, is_ascii_barrier: bool) {
+    tokens.push(IntraClauseLeftWord {
+        surface: String::new(),
+        reading: String::new(),
+        right: 0,
+        pos_cls: POS_OTHER,
+        is_bridge: false,
+        is_ascii_id: false,
+        is_ascii_barrier,
+        ascii_pieces: 0,
+    });
+}
+
+fn push_intra_clause_token(
+    tokens: &mut Vec<IntraClauseLeftWord>,
+    surf: &str,
+    reading: String,
+    right: u16,
+    pos_cls: u8,
+    is_bridge: bool,
+) {
+    if is_inline_ascii_id_piece(surf) {
+        if !has_ascii_alphanumeric(surf) {
+            push_opaque_barrier(tokens, false);
+            return;
+        }
+        if let Some(prev) = tokens.last_mut() {
+            if prev.is_ascii_barrier {
+                return;
+            }
+            if prev.is_ascii_id {
+                let new_len = prev.surface.len().saturating_add(surf.len());
+                let new_pieces = prev.ascii_pieces.saturating_add(1);
+                if new_len <= MAX_INLINE_ASCII_ID_BYTES && new_pieces <= MAX_INLINE_ASCII_ID_PIECES
+                {
+                    prev.surface.push_str(surf);
+                    prev.reading.push_str(&reading);
+                    prev.right = 0;
+                    prev.pos_cls = POS_OTHER;
+                    prev.is_bridge = false;
+                    prev.ascii_pieces = new_pieces;
+                } else {
+                    // Overlong multi-word English span latches as an opaque barrier.
+                    prev.surface.clear();
+                    prev.reading.clear();
+                    prev.right = 0;
+                    prev.pos_cls = POS_OTHER;
+                    prev.is_bridge = false;
+                    prev.is_ascii_id = false;
+                    prev.is_ascii_barrier = true;
+                    prev.ascii_pieces = 0;
+                }
+                return;
+            }
+        }
+        if surf.len() <= MAX_INLINE_ASCII_ID_BYTES {
+            tokens.push(IntraClauseLeftWord {
+                surface: surf.to_owned(),
+                reading,
+                right,
+                pos_cls,
+                is_bridge: false,
+                is_ascii_id: true,
+                is_ascii_barrier: false,
+                ascii_pieces: 1,
+            });
+        } else {
+            push_opaque_barrier(tokens, true);
+        }
+        return;
+    }
+    tokens.push(IntraClauseLeftWord {
+        surface: surf.to_owned(),
+        reading,
+        right,
+        pos_cls,
+        is_bridge,
+        is_ascii_id: false,
+        is_ascii_barrier: false,
+        ascii_pieces: 0,
+    });
+}
+
+fn flush_pending_ascii_run(tokens: &mut Vec<IntraClauseLeftWord>, pending_ascii: &mut String) {
+    if pending_ascii.is_empty() {
+        return;
+    }
+    if has_ascii_alphanumeric(pending_ascii) {
+        let reading = pending_ascii.clone();
+        push_intra_clause_token(tokens, pending_ascii, reading, 0, POS_OTHER, false);
+    } else {
+        push_opaque_barrier(tokens, false);
+    }
+    pending_ascii.clear();
 }
 
 #[inline]
@@ -159,14 +279,26 @@ pub(crate) fn extract_intra_clause_left_words(
     let Some(raw) = raw_left_ctx else {
         return Vec::new();
     };
-    let raw_no_ctrl = raw.trim_end_matches(['\r', '\n']);
-    if raw_no_ctrl.is_empty()
-        || raw_no_ctrl
-            .chars()
-            .next_back()
-            .is_some_and(is_closing_or_phrase_break_tail)
-    {
+    if raw.is_empty() || raw.ends_with(['\r', '\n', '\u{2028}', '\u{2029}']) {
         return Vec::new();
+    }
+    if let Some(last_ch) = raw.chars().next_back() {
+        if matches!(last_ch, ' ' | '\t') {
+            // Trailing horizontal ASCII space after a Japanese word marks a
+            // phrase/column break (`発表した | きしゃは`), whereas trailing
+            // ASCII space immediately after an ASCII alphanumeric identifier
+            // (`旧SWQoS `, `旧 API v2 `) is normal mixed-script token spacing.
+            let before_space = raw.trim_end_matches([' ', '\t']);
+            if !before_space
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                return Vec::new();
+            }
+        } else if is_closing_or_phrase_break_tail(last_ch) {
+            return Vec::new();
+        }
     }
     let Some(clause) = clause_left_ctx else {
         return Vec::new();
@@ -190,97 +322,106 @@ pub(crate) fn extract_intra_clause_left_words(
         return Vec::new();
     }
     let keep = 3usize.min(window.saturating_add(1));
-    let lattice = Lattice::build(dict_view, tail, IndexKind::Surface);
-    let start_left = (tail.len() == clause.len()).then_some(dict_view.specials().bos_right);
-    let forward = lattice.forward(start_left);
-    if let Some(node_ids) = lattice.best_path(&forward, None) {
-        let mut tokens: Vec<IntraClauseLeftWord> = Vec::with_capacity(node_ids.len());
-        for node_id in node_ids {
-            let Some(node) = lattice.node(node_id) else {
-                continue;
-            };
-            let surf = lattice.covered(node);
-            if surf.is_empty() || surf.chars().all(char::is_whitespace) {
-                continue;
-            }
-            let mut reading = String::new();
-            lattice.write_output(node, &mut reading);
-            let cls = ranking.pos_class(node.left);
-            let is_bridge =
-                cls == POS_PART_CONJ || is_bridging_particle_surface(surf, &reading, cls);
-            tokens.push(IntraClauseLeftWord {
-                surface: surf.to_owned(),
-                reading,
-                right: node.right,
-                pos_cls: cls,
-                is_bridge,
-            });
-        }
-        if tokens.len() > keep {
-            tokens.drain(0..tokens.len() - keep);
-        }
-        return tokens;
-    }
-
     let mut tokens: Vec<IntraClauseLeftWord> = Vec::new();
-    let mut offset = 0usize;
-    while offset < tail.len() {
-        let rest = &tail[offset..];
-        let Some(first_ch) = rest.chars().next() else {
-            break;
-        };
-        if first_ch.is_whitespace() {
-            offset += first_ch.len_utf8();
+    let mut pending_ascii = String::new();
+    for (chunk_idx, chunk) in tail.split_whitespace().enumerate() {
+        if chunk.is_empty() {
             continue;
         }
-        let mut best: Option<(usize, u32)> = None;
-        dict_view.walk_prefixes(IndexKind::Surface, rest, &mut |_chars, key| {
-            let key_len = dict_view.key(IndexKind::Surface, key).len();
-            if best.is_none_or(|(prev_len, _)| key_len > prev_len) {
-                best = Some((key_len, key));
-            }
-        });
-        if let Some((best_bytes, key)) = best.filter(|&(b, _)| b > 0) {
-            if let Some(matched) = rest.get(..best_bytes) {
-                let mut best_entry: Option<(i32, u16, u16, &str)> = None;
-                dict_view.for_each_entry(IndexKind::Surface, key, &mut |entry| {
-                    if let Some(cls) = dict_view.entry_class(entry) {
-                        if best_entry.is_none_or(|(c, _, _, _)| cls.cost < c) {
-                            best_entry = Some((
-                                cls.cost,
-                                cls.left,
-                                cls.right,
-                                dict_view.entry_reading(entry),
-                            ));
-                        }
-                    }
-                });
-                let (lid, rid, reading) = best_entry
-                    .map_or((0u16, 0u16, matched.to_owned()), |(_, l, r_id, r)| {
-                        (l, r_id, r.to_owned())
-                    });
-                let cls = ranking.pos_class(lid);
+        if is_inline_ascii_id_piece(chunk) {
+            pending_ascii.push_str(chunk);
+            flush_pending_ascii_run(&mut tokens, &mut pending_ascii);
+            continue;
+        }
+        let lattice = Lattice::build(dict_view, chunk, IndexKind::Surface);
+        let start_left = (chunk_idx == 0 && tail.len() == clause.len())
+            .then_some(dict_view.specials().bos_right);
+        let forward = lattice.forward(start_left);
+        if let Some(node_ids) = lattice.best_path(&forward, None) {
+            for node_id in node_ids {
+                let Some(node) = lattice.node(node_id) else {
+                    continue;
+                };
+                let surf = lattice.covered(node);
+                if surf.is_empty() || surf.chars().all(char::is_whitespace) {
+                    continue;
+                }
+                if is_inline_ascii_id_piece(surf) {
+                    pending_ascii.push_str(surf);
+                    continue;
+                }
+                flush_pending_ascii_run(&mut tokens, &mut pending_ascii);
+                let mut reading = String::new();
+                lattice.write_output(node, &mut reading);
+                let cls = ranking.pos_class(node.left);
                 let is_bridge =
-                    cls == POS_PART_CONJ || is_bridging_particle_surface(matched, &reading, cls);
-                tokens.push(IntraClauseLeftWord {
-                    surface: matched.to_owned(),
-                    reading,
-                    right: rid,
-                    pos_cls: cls,
-                    is_bridge,
-                });
-                offset += best_bytes;
+                    cls == POS_PART_CONJ || is_bridging_particle_surface(surf, &reading, cls);
+                push_intra_clause_token(&mut tokens, surf, reading, node.right, cls, is_bridge);
+            }
+            flush_pending_ascii_run(&mut tokens, &mut pending_ascii);
+            continue;
+        }
+
+        let mut offset = 0usize;
+        while offset < chunk.len() {
+            let rest = &chunk[offset..];
+            let Some(first_ch) = rest.chars().next() else {
+                break;
+            };
+            let mut best: Option<(usize, u32)> = None;
+            dict_view.walk_prefixes(IndexKind::Surface, rest, &mut |_chars, key| {
+                let key_len = dict_view.key(IndexKind::Surface, key).len();
+                if best.is_none_or(|(prev_len, _)| key_len > prev_len) {
+                    best = Some((key_len, key));
+                }
+            });
+            if let Some((best_bytes, key)) = best.filter(|&(b, _)| b > 0) {
+                if let Some(matched) = rest.get(..best_bytes) {
+                    if is_inline_ascii_id_piece(matched) {
+                        pending_ascii.push_str(matched);
+                        offset += best_bytes;
+                        continue;
+                    }
+                    flush_pending_ascii_run(&mut tokens, &mut pending_ascii);
+                    let mut best_entry: Option<(i32, u16, u16, &str)> = None;
+                    dict_view.for_each_entry(IndexKind::Surface, key, &mut |entry| {
+                        if let Some(cls) = dict_view.entry_class(entry) {
+                            if best_entry.is_none_or(|(c, _, _, _)| cls.cost < c) {
+                                best_entry = Some((
+                                    cls.cost,
+                                    cls.left,
+                                    cls.right,
+                                    dict_view.entry_reading(entry),
+                                ));
+                            }
+                        }
+                    });
+                    let (lid, rid, reading) = best_entry
+                        .map_or((0u16, 0u16, matched.to_owned()), |(_, l, r_id, r)| {
+                            (l, r_id, r.to_owned())
+                        });
+                    let cls = ranking.pos_class(lid);
+                    let is_bridge = cls == POS_PART_CONJ
+                        || is_bridging_particle_surface(matched, &reading, cls);
+                    push_intra_clause_token(&mut tokens, matched, reading, rid, cls, is_bridge);
+                    offset += best_bytes;
+                    continue;
+                }
+            }
+            let ascii_len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                .count();
+            if ascii_len > 0 {
+                pending_ascii.push_str(&rest[..ascii_len]);
+                offset += ascii_len;
                 continue;
             }
+            flush_pending_ascii_run(&mut tokens, &mut pending_ascii);
+            push_opaque_barrier(&mut tokens, false);
+            offset += first_ch.len_utf8();
         }
-        tokens.push(IntraClauseLeftWord {
-            surface: String::new(),
-            reading: String::new(),
-            right: 0,
-            pos_cls: POS_OTHER,
-            is_bridge: false,
-        });
-        offset += first_ch.len_utf8();
+        flush_pending_ascii_run(&mut tokens, &mut pending_ascii);
     }
     if tokens.len() > keep {
         tokens.drain(0..tokens.len() - keep);
@@ -323,21 +464,56 @@ pub(crate) fn intra_clause_sentence_pair_deltas(
     }
 
     let dict_view = dictionary.view();
+    let n_left = left_words.len();
     let left_ends_with_bridge = last_left.is_bridge;
-    let left_take = if left_ends_with_bridge {
-        2usize.min(window).min(left_words.len())
-    } else {
-        1usize
+    let is_bound_prefix_token = |tok: &IntraClauseLeftWord| -> bool {
+        !tok.is_ascii_id
+            && !tok.is_bridge
+            && !tok.surface.is_empty()
+            && tok.right != 0
+            && tok.pos_cls == POS_OTHER
     };
-    let left_start = left_words.len() - left_take;
-    let left_before = (left_start > 0).then(|| {
-        let prev = &left_words[left_start - 1];
-        (prev.surface.as_str(), prev.reading.as_str())
-    });
-    let left_ctx: Vec<(&str, &str)> = left_words[left_start..]
-        .iter()
-        .map(|w| (w.surface.as_str(), w.reading.as_str()))
-        .collect();
+
+    // Detect `[bound_prefix, inline_ascii_id, bridge_particle]` (e.g. `旧 API v2 の | 退役`)
+    // and `[bound_prefix, inline_ascii_id]` (e.g. `旧SWQoS | 退役だけ`, `旧SWQoS | の退役`).
+    let bridged_prefix_before_ascii_and_particle = left_ends_with_bridge
+        && n_left >= 3
+        && left_words[n_left - 2].is_ascii_id
+        && is_bound_prefix_token(&left_words[n_left - 3])
+        && !dict_view.is_boundary(
+            left_words[n_left - 3].right,
+            dict_view.specials().literal.left,
+        );
+    let prefix_before_trailing_ascii = !left_ends_with_bridge
+        && last_left.is_ascii_id
+        && n_left >= 2
+        && is_bound_prefix_token(&left_words[n_left - 2]);
+
+    let mut default_left_ctx: Vec<(&str, &str)> = Vec::with_capacity(3);
+    let default_left_before: Option<(&str, &str)>;
+    if bridged_prefix_before_ascii_and_particle {
+        let pfx = &left_words[n_left - 3];
+        default_left_ctx.push((pfx.surface.as_str(), pfx.reading.as_str()));
+        default_left_ctx.push((last_left.surface.as_str(), last_left.reading.as_str()));
+        default_left_before = (n_left > 3).then(|| {
+            let prev = &left_words[n_left - 4];
+            (prev.surface.as_str(), prev.reading.as_str())
+        });
+    } else {
+        let left_take = if left_ends_with_bridge {
+            2usize.min(window).min(n_left)
+        } else {
+            1usize
+        };
+        let left_start = n_left - left_take;
+        default_left_before = (left_start > 0).then(|| {
+            let prev = &left_words[left_start - 1];
+            (prev.surface.as_str(), prev.reading.as_str())
+        });
+        for w in &left_words[left_start..] {
+            default_left_ctx.push((w.surface.as_str(), w.reading.as_str()));
+        }
+    }
 
     let mut cache: MatchCache<'_> = HashMap::new();
     let mut head_words: Vec<(&str, &str)> = Vec::with_capacity(3);
@@ -349,6 +525,7 @@ pub(crate) fn intra_clause_sentence_pair_deltas(
             out.push(0);
             continue;
         };
+        let mut active_prefix_override: Option<usize> = None;
         let head_len = if left_ends_with_bridge {
             // Include `window + 1` only if `TE_AUX` guard could affect `w0` pairs;
             // otherwise strictly govern `w0` (1 word).
@@ -364,6 +541,16 @@ pub(crate) fn intra_clause_sentence_pair_deltas(
             let right_starts_with_bridge = cls0 == POS_PART_CONJ
                 || is_bridging_particle_surface(&w0.surface, &w0.reading, cls0);
             if right_starts_with_bridge && path.words.len() >= 2 {
+                if prefix_before_trailing_ascii {
+                    let w1 = &path.words[1];
+                    let cls1 = ranking.pos_class(w1.left);
+                    if w1.from_dictionary
+                        && matches!(cls1, POS_NOMINAL | POS_PROPER_NOUN)
+                        && !dict_view.is_boundary(left_words[n_left - 2].right, w1.left)
+                    {
+                        active_prefix_override = Some(n_left - 2);
+                    }
+                }
                 2usize.min(window + 1)
             } else if matches!(last_left.pos_cls, POS_NOMINAL | POS_PROPER_NOUN)
                 && last_left.right != 0
@@ -373,6 +560,24 @@ pub(crate) fn intra_clause_sentence_pair_deltas(
             {
                 // Bridge 3: intra-bunsetsu bound suffix split across a commit
                 // boundary (`プレスリリース | 調の方を採用`).
+                1usize
+            } else if is_bound_prefix_token(last_left)
+                && w0.from_dictionary
+                && matches!(cls0, POS_NOMINAL | POS_PROPER_NOUN)
+                && !dict_view.is_boundary(last_left.right, w0.left)
+            {
+                // Bridge 4a: bound Japanese noun-prefix split directly across a
+                // commit boundary (`旧 | 退役だけ`).
+                1usize
+            } else if prefix_before_trailing_ascii
+                && w0.from_dictionary
+                && matches!(cls0, POS_NOMINAL | POS_PROPER_NOUN)
+                && !dict_view.is_boundary(left_words[n_left - 2].right, w0.left)
+            {
+                // Bridge 4b: bound Japanese noun-prefix forwarding across a single
+                // inline ASCII/alphanumeric identifier span (`旧SWQoS | 退役だけ`,
+                // `旧 API v2 | 退役スケジュール`).
+                active_prefix_override = Some(n_left - 2);
                 1usize
             } else {
                 out.push(0);
@@ -395,7 +600,17 @@ pub(crate) fn intra_clause_sentence_pair_deltas(
             &mut cache,
         );
         local.clear();
-        local.extend_from_slice(&left_ctx);
+        let eff_left_before = if let Some(pfx_idx) = active_prefix_override {
+            let pfx = &left_words[pfx_idx];
+            local.push((pfx.surface.as_str(), pfx.reading.as_str()));
+            (pfx_idx > 0).then(|| {
+                let prev = &left_words[pfx_idx - 1];
+                (prev.surface.as_str(), prev.reading.as_str())
+            })
+        } else {
+            local.extend_from_slice(&default_left_ctx);
+            default_left_before
+        };
         let cand_start = local.len();
         local.extend_from_slice(&head_words);
         let cand_end = local.len();
@@ -404,7 +619,7 @@ pub(crate) fn intra_clause_sentence_pair_deltas(
             ranking,
             &local,
             cand_start..cand_end,
-            left_before,
+            eff_left_before,
             &mut cache,
         );
         out.push(contextual - isolated);
@@ -2495,5 +2710,215 @@ mod tests {
         assert_eq!(shown(&engine, "にはいく"), "には｜行く");
         // Counter attachment `ににんはいく` -> `2人は｜行く` remains completely untouched.
         assert_eq!(shown(&engine, "ににんはいく"), "2人は｜行く");
+    }
+
+    #[test]
+    fn bound_prefix_bridges_across_single_inline_ascii_identifier_without_adversarial_leakage() {
+        use crate::composer::Reading;
+        use crate::dict::compile::{build, PartEntry, Parts};
+        use crate::dict::ranking::POS_OTHER;
+        use crate::dict::{Image, Specials, WordClass};
+
+        // POS 0: BOS/EOS/Literal, POS 1: bound noun-prefix (`接頭詞,名詞接続`, `旧`),
+        // POS 2: common nominal (`退役`, `体液`, `血液`), POS 3: particle (`の`, `だけ`).
+        let n = 4usize;
+        let connection = vec![100i16; n * n];
+        let mut boundary = vec![true; n * n];
+        // Mozc `接頭詞,名詞接続 * false`: bound prefix attaches without bunsetsu boundary.
+        for dst in 0..n {
+            boundary[n + dst] = false;
+        }
+        // Particle attaches to preceding word without boundary.
+        for src in 0..n {
+            boundary[src * n + 3] = false;
+        }
+
+        let specials = Specials {
+            bos_right: 0,
+            eos_left: 0,
+            unknown_kana: WordClass {
+                left: 0,
+                right: 0,
+                cost: 8_000,
+            },
+            unknown_kana_per_char: 2_000,
+            unknown_kana_max_chars: 6,
+            number: WordClass {
+                left: 0,
+                right: 0,
+                cost: 1_000,
+            },
+            literal: WordClass {
+                left: 0,
+                right: 0,
+                cost: 1_000,
+            },
+            symbol: WordClass {
+                left: 0,
+                right: 0,
+                cost: 1_000,
+            },
+            path_cost_margin: 8_000,
+        };
+        let entries = vec![
+            PartEntry {
+                reading: "きゅう".into(),
+                surface: "旧".into(),
+                left: 1,
+                right: 1,
+                cost: 1_400,
+            },
+            PartEntry {
+                reading: "けつえき".into(),
+                surface: "血液".into(),
+                left: 2,
+                right: 2,
+                cost: 2_000,
+            },
+            // Make `体液` cheaper statically so `退役` only wins when `旧` pair bonus bridges.
+            PartEntry {
+                reading: "たいえき".into(),
+                surface: "体液".into(),
+                left: 2,
+                right: 2,
+                cost: 3_000,
+            },
+            PartEntry {
+                reading: "たいえき".into(),
+                surface: "退役".into(),
+                left: 2,
+                right: 2,
+                cost: 4_200,
+            },
+            PartEntry {
+                reading: "の".into(),
+                surface: "の".into(),
+                left: 3,
+                right: 3,
+                cost: 500,
+            },
+            PartEntry {
+                reading: "だけ".into(),
+                surface: "だけ".into(),
+                left: 3,
+                right: 3,
+                cost: 600,
+            },
+        ];
+        let pos_classes = vec![POS_OTHER, POS_OTHER, POS_NOMINAL, POS_PART_CASE_TOPIC];
+        let compiled = build(Parts {
+            label: "ascii-id-bridge".into(),
+            specials,
+            right_count: n,
+            left_count: n,
+            connection,
+            boundary,
+            entries,
+            ranking: Some(RankingParts {
+                config: RankingConfig::default(),
+                pairs: vec![
+                    RankingPair {
+                        target_surface: "退役".into(),
+                        target_reading: "たいえき".into(),
+                        cue_surface: "旧".into(),
+                        cue_reading: "きゅう".into(),
+                        position: PairPosition::Before,
+                        weight: 3,
+                    },
+                    RankingPair {
+                        target_surface: "体液".into(),
+                        target_reading: "たいえき".into(),
+                        cue_surface: "血液".into(),
+                        cue_reading: "けつえき".into(),
+                        position: PairPosition::Either,
+                        weight: 3,
+                    },
+                ],
+                preferences: Vec::new(),
+                pos_classes,
+            }),
+        })
+        .unwrap();
+        let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+        let engine = Engine::with_dictionary(dict);
+
+        let convert_ctx = |ctx: Option<&str>, r_str: &str| -> String {
+            let r = Reading::untyped(r_str);
+            let plan = engine.plan_with_context_and_lm(&r, 0..r.len(), ctx, None);
+            plan.segments.iter().map(|s| s.shown.as_str()).collect()
+        };
+
+        // Baseline without context prefers cheaper `体液だけ`.
+        assert_eq!(convert_ctx(None, "たいえきだけ"), "体液だけ");
+
+        // Positive bridges: direct prefix + inline ASCII identifier spans (with or without space / particle).
+        assert_eq!(convert_ctx(Some("旧"), "たいえきだけ"), "退役だけ");
+        assert_eq!(convert_ctx(Some("旧SWQoS"), "たいえきだけ"), "退役だけ");
+        assert_eq!(
+            convert_ctx(Some("このスレッドの、旧SWQoS "), "たいえきだけ"),
+            "退役だけ"
+        );
+        assert_eq!(convert_ctx(Some("旧 API v2 "), "たいえきだけ"), "退役だけ");
+        assert_eq!(convert_ctx(Some("旧 API v2 の"), "たいえき"), "退役");
+        assert_eq!(convert_ctx(Some("旧SWQoS"), "のたいえき"), "の退役");
+        assert_eq!(convert_ctx(Some("旧 v0.7.2 "), "たいえきだけ"), "退役だけ");
+        assert_eq!(convert_ctx(Some("旧v0.7.2の"), "たいえき"), "退役");
+        assert_eq!(convert_ctx(Some("旧 .sohlm の"), "たいえき"), "退役");
+        assert_eq!(
+            convert_ctx(Some("旧 API-v2.1 "), "たいえきだけ"),
+            "退役だけ"
+        );
+        assert_eq!(convert_ctx(Some("旧 TLS 1.3 の"), "たいえき"), "退役");
+
+        // Adversarial / boundary isolation checks:
+        // 1. Standalone noun (`血液`, `is_boundary == true`) before ASCII ID must NOT bridge,
+        //    and comma/ellipsis break (`旧、SWQoS `, `旧...`) or trailing space after Japanese (`旧 `) must NOT bridge.
+        assert_eq!(convert_ctx(Some("旧、SWQoS "), "たいえきだけ"), "体液だけ");
+        assert_eq!(convert_ctx(Some("旧..."), "たいえきだけ"), "体液だけ");
+        assert_eq!(convert_ctx(Some("旧 "), "たいえきだけ"), "体液だけ");
+        assert_eq!(
+            convert_ctx(Some("旧 one two three four five six "), "たいえきだけ"),
+            "体液だけ"
+        );
+        assert_eq!(
+            convert_ctx(
+                Some("旧 This is an unrelated multi word English clause "),
+                "たいえきだけ"
+            ),
+            "体液だけ"
+        );
+        // 2. Non-prefix noun `血液 CSV ` / `血液の CSV ` must NOT forward `血液` across `CSV`!
+        let _ = Reading::untyped("たいえきだけ");
+        let dv = engine.dictionary.view();
+        let lw_adv1 = extract_intra_clause_left_words(dv, Some("血液 CSV "), Some("血液 CSV"));
+        let lw_adv2 = extract_intra_clause_left_words(dv, Some("血液の CSV "), Some("血液の CSV"));
+        let mk_word = |r: &str, s: &str, id: u16| Word {
+            reading: r.to_owned(),
+            surface: s.to_owned(),
+            left: id,
+            right: id,
+            cost: 1_000,
+            from_dictionary: true,
+        };
+        let paths = vec![
+            SentencePath {
+                words: vec![mk_word("たいえき", "体液", 2)],
+                segments: std::iter::once(0..1).collect(),
+                cost: 1_000,
+            },
+            SentencePath {
+                words: vec![mk_word("たいえき", "退役", 2)],
+                segments: std::iter::once(0..1).collect(),
+                cost: 1_000,
+            },
+        ];
+        assert_eq!(
+            intra_clause_sentence_pair_deltas(&engine.dictionary, &paths, &lw_adv1),
+            vec![0, 0]
+        );
+        assert_eq!(
+            intra_clause_sentence_pair_deltas(&engine.dictionary, &paths, &lw_adv2),
+            vec![0, 0]
+        );
     }
 }

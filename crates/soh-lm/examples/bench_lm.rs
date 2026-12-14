@@ -13,9 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use soh_core::{
-    Dictionary, Engine, Image, Key, KeyEvent, Reading, SentenceReranker, Session, SessionFeatures,
-};
+use soh_core::{Engine, Key, KeyEvent, Reading, SentenceReranker, Session, SessionFeatures};
 use soh_lm::SohLm;
 
 fn main() {
@@ -103,6 +101,25 @@ fn run() -> Result<(), String> {
         let info = lm.info();
         println!("label: {}", lm.label());
         println!("load_ms: {load_ms:.2}");
+        println!("lm_mmap: {}", lm.is_memory_mapped());
+        if let Some(dp) = dict_path.as_deref() {
+            if !mode_bench_k8 && !mode_eval {
+                let dt0 = Instant::now();
+                let (dict, dict_mapped) = soh_lm::open_dictionary_readonly(dp)
+                    .ok_or_else(|| format!("open dict {} failed", dp.display()))?;
+                println!(
+                    "dict: {} (load {:.2}ms, mmap: {dict_mapped})",
+                    dict.label(),
+                    dt0.elapsed().as_secs_f64() * 1000.0
+                );
+                let engine = Engine::with_dictionary(dict);
+                let r = Reading::untyped("このすれっどのきゅうたいえきだけおねがいします");
+                let _ = engine.plan_with_lm(&r, 0..r.len(), Some(lm.as_ref()));
+                report_process_footprint();
+            }
+        } else {
+            report_process_footprint();
+        }
         println!(
             "version: {}, arch: {}, bytes: {}, vocab: {}, n_positions: {}, n_embd: {}, n_layer: {}, n_head: {}, n_kv_head: {}, n_inner: {}, quant: {}, bos: {}, unk: {}, rope_theta: {}, rms_norm_eps: {}, score_scale: {}, lower: {}, dummy_prefix: {}, wpe_f16: {}, byte_fallback: {}, untied_lm_head: {}, reading_conditioned: {}",
             info.version,
@@ -272,8 +289,8 @@ fn run_bench_k8(
     // Build realistic K=8 shortlists (from dev cases + system dict when given,
     // otherwise synthetic Japanese IME shortlists).
     let batches: Vec<Vec<String>> = if let (Some(dp), Some(devp)) = (dict_path, dev_path) {
-        let dict_bytes = fs::read(dp).map_err(|e| e.to_string())?;
-        let dict = Dictionary::from_image(Image::new(dict_bytes)).map_err(|e| format!("{e:?}"))?;
+        let (dict, _) = soh_lm::open_dictionary_readonly(dp)
+            .ok_or_else(|| format!("open dict {} failed", dp.display()))?;
         let engine = Engine::with_dictionary(dict);
         let cases = load_cases(devp)?;
         let mut out = Vec::new();
@@ -661,12 +678,13 @@ fn run_eval(
     budget_ms: u32,
 ) -> Result<(), String> {
     let t0 = Instant::now();
-    let dict_bytes = fs::read(dict_path).map_err(|e| format!("{}: {e}", dict_path.display()))?;
-    let dict = Dictionary::from_image(Image::new(dict_bytes)).map_err(|e| format!("{e:?}"))?;
+    let (dict, dict_mapped) = soh_lm::open_dictionary_readonly(dict_path)
+        .ok_or_else(|| format!("open dict {} failed", dict_path.display()))?;
     println!(
-        "dict: {} (load {:.2}ms)",
+        "dict: {} (load {:.2}ms, dict_mmap={dict_mapped}, lm_mmap={})",
         dict.label(),
-        t0.elapsed().as_secs_f64() * 1000.0
+        t0.elapsed().as_secs_f64() * 1000.0,
+        lm.is_memory_mapped()
     );
     let engine = Arc::new(Engine::with_dictionary(dict));
 
@@ -1034,6 +1052,59 @@ impl<'a> JsonParser<'a> {
                     return Ok(Json::Obj(out));
                 }
                 _ => return Err("expected ',' or '}'".to_owned()),
+            }
+        }
+    }
+}
+
+fn report_process_footprint() {
+    #[cfg(target_os = "macos")]
+    {
+        const TASK_VM_INFO: u32 = 22;
+        const PHYS_FOOTPRINT_BYTE_OFFSET: usize = 144;
+        unsafe extern "C" {
+            fn mach_task_self() -> u32;
+            fn task_info(
+                target_task: u32,
+                flavor: u32,
+                task_info_out: *mut i32,
+                task_info_out_cnt: *mut u32,
+            ) -> i32;
+        }
+        #[repr(align(8))]
+        struct AlignedVmBuf([u8; 512]);
+        let mut buf = AlignedVmBuf([0u8; 512]);
+        let mut count: u32 = 93;
+        let kr = unsafe {
+            task_info(
+                mach_task_self(),
+                TASK_VM_INFO,
+                buf.0.as_mut_ptr().cast::<i32>(),
+                &mut count,
+            )
+        };
+        if kr == 0 && (count as usize) * 4 >= PHYS_FOOTPRINT_BYTE_OFFSET + 8 {
+            let mut raw = [0u8; 8];
+            raw.copy_from_slice(&buf.0[PHYS_FOOTPRINT_BYTE_OFFSET..PHYS_FOOTPRINT_BYTE_OFFSET + 8]);
+            let bytes = u64::from_le_bytes(raw);
+            println!(
+                "phys_footprint_bytes: {bytes} ({:.2} MiB)",
+                (bytes as f64) / (1024.0 * 1024.0)
+            );
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(rollup) = fs::read_to_string("/proc/self/smaps_rollup") {
+            for line in rollup.lines() {
+                if line.starts_with("Rss:")
+                    || line.starts_with("Pss:")
+                    || line.starts_with("Private_Dirty:")
+                    || line.starts_with("Private_Clean:")
+                    || line.starts_with("Shared_Clean:")
+                {
+                    println!("smaps_rollup: {}", line.trim());
+                }
             }
         }
     }

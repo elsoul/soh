@@ -21,7 +21,7 @@ use std::time::Instant;
 
 use soh_core::dict::{IndexKind, View};
 use soh_core::text::to_katakana;
-use soh_core::{Dictionary, Engine, Image, Reading, SentenceReranker};
+use soh_core::{Engine, Reading, SentenceReranker};
 use soh_lm::SohLm;
 
 fn main() {
@@ -333,8 +333,8 @@ fn run() -> Result<(), String> {
     let lm_path = lm_path.ok_or("missing --lm")?;
     let items_path = items_path.ok_or("missing --items")?;
 
-    let dict_bytes = fs::read(&dict_path).map_err(|e| format!("read dict: {e}"))?;
-    let dict = Dictionary::from_image(Image::new(dict_bytes)).map_err(|e| format!("{e:?}"))?;
+    let (dict, _) = soh_lm::open_dictionary_readonly(&dict_path)
+        .ok_or_else(|| format!("open dict {} failed", dict_path.display()))?;
     let engine = Engine::with_dictionary(dict);
     let raw_lm = SohLm::open(&lm_path).map_err(|e| format!("open lm: {e}"))?;
     let lm: Arc<dyn SentenceReranker> = match budget_ms {

@@ -32,10 +32,15 @@ use crate::format::{
 use crate::pool::{LmPool, WorkerScratch};
 
 /// Minimum FMA operations (`m * total_n * k`) required before dispatching a
-/// `linear_quant_group` across worker threads (keeps `< 420 KB` projections on
-/// the hot caller P-core without `Condvar` round-trips in production while
-/// exercising parallel dispatch across small `m <= 3` matrices in unit tests).
-#[cfg(not(test))]
+/// `linear_quant_group` across worker threads.
+/// - On macOS (`Accelerate` AMX + zero busy-spin `Condvar` barriers), keeps
+///   `< 8M`-MAC projections on the caller's hot AMX unit so `2–15 µs` GEMMs do
+///   not pay `48` XNU `psynch_cvwait` round-trips per conversion under load,
+///   while parallelizing wide prefills and `49k`-vocab `lm_head` across P-cores.
+/// - On Linux/Windows (`PAUSE` micro-spin, no AMX), dispatches at `>= 1M` MACs.
+#[cfg(all(not(test), target_os = "macos"))]
+const PARALLEL_LINEAR_MIN_OPS: usize = 8 * 1024 * 1024;
+#[cfg(all(not(test), not(target_os = "macos")))]
 const PARALLEL_LINEAR_MIN_OPS: usize = 1024 * 1024;
 #[cfg(test)]
 const PARALLEL_LINEAR_MIN_OPS: usize = 64 * 1024;

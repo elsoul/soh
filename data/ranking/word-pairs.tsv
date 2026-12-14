@@ -21860,6 +21860,14 @@ target_surface	target_reading	cue_surface	cue_reading	position	weight	group
 退役	たいえき	車両	しゃりょう	before	3	たいえき
 退役	たいえき	機体	きたい	before	3	たいえき
 退役	たいえき	旧	きゅう	before	3	たいえき
+退役	たいえき	お願い	おねがい	after	3	たいえき
+退役	たいえき	依頼	いらい	after	3	たいえき
+退役	たいえき	対応	たいおう	after	3	たいえき
+退役	たいえき	処理	しょり	after	3	たいえき
+退役	たいえき	実施	じっし	after	3	たいえき
+退役	たいえき	進める	すすめる	after	3	たいえき
+退役	たいえき	させる	させる	after	3	たいえき
+退役	たいえき	扱い	あつかい	after	3	たいえき
 体液	たいえき	採取	さいしゅ	after	3	たいえき
 体液	たいえき	血液	けつえき	either	3	たいえき
 体液	たいえき	検査	けんさ	either	3	たいえき

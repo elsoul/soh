@@ -41,12 +41,23 @@ const PARALLEL_LM_HEAD_MIN_ELEMS: usize = 32_768;
 /// an unusual long input permanently bloat resident memory.
 const MAX_CACHED_ACT_FLOATS: usize = 512 * 1024;
 
+/// Warm pre-allocated prefix-trie node capacity (~13.0 MiB at `d = 512, L = 12`)
+/// kept hot across conversions so everyday phrases incur zero page-fault churn,
+/// while long multi-clause paragraphs grow dynamically in-place up to
+/// [`MAX_CONV_CACHE_NODES`] and shrink back to warm capacity on scope exit.
+const WARM_CONV_CACHE_NODES: usize = 256;
+
 /// Maximum prefix-tree nodes cached across LM passes within a single
 /// conversion scope (`Pass 1 -> Pass 2 -> Pass 3 -> Stage 5/7 vetoes -> stray recovery`).
 /// Zeroized and cleared unconditionally when the conversion scope ends.
 const MAX_CONV_CACHE_NODES: usize = 1536;
 
 /// Ephemeral intra-conversion Llama prefix-trie `(K_l, V_l, x_final, x_norm, lse)` cache.
+///
+/// Stored in **node-major layout** (`[cap_nodes, n_layer, kv_dim]`) so dynamic
+/// capacity growth (`256 -> 512 -> 1024 -> 1536`) preserves all existing node
+/// offsets in-place without transposition, and everyday conversions fault only
+/// the touched prefix pages instead of all `1,536` slots.
 ///
 /// Active strictly while an outer [`soh_core::SentenceReranker::begin_conversion_scope`]
 /// RAII guard is live; zeroized (`fill(0)` / `fill(0.0)` / `fill(false)`) and
@@ -60,16 +71,17 @@ pub(crate) struct PrefixKvCache {
     root_first: u32,
     count: usize,
     dirty: usize,
+    cap_nodes: usize,
     n_layer: usize,
     c: usize,
     kv_dim: usize,
-    /// Flat `[n_layer, MAX_CONV_CACHE_NODES, kv_dim]` post-RoPE keys.
+    /// Flat node-major `[cap_nodes, n_layer, kv_dim]` post-RoPE keys.
     k: Vec<f32>,
-    /// Flat `[n_layer, MAX_CONV_CACHE_NODES, kv_dim]` values.
+    /// Flat node-major `[cap_nodes, n_layer, kv_dim]` values.
     v: Vec<f32>,
-    /// Flat `[MAX_CONV_CACHE_NODES, c]` post-layer-N hidden states (pre-Final-RMSNorm).
+    /// Flat `[cap_nodes, c]` post-layer-N hidden states (pre-Final-RMSNorm).
     x_final: Vec<f32>,
-    /// Flat `[MAX_CONV_CACHE_NODES, c]` post-Final-RMSNorm states (for `has_lse` nodes).
+    /// Flat `[cap_nodes, c]` post-Final-RMSNorm states (for `has_lse` nodes).
     x_norm: Vec<f32>,
     /// Cached `log(sum_v exp(logit_v))` per node (`valid iff has_lse[cid]`).
     lse: Vec<f64>,
@@ -86,6 +98,7 @@ impl Default for PrefixKvCache {
             root_first: u32::MAX,
             count: 0,
             dirty: 0,
+            cap_nodes: 0,
             n_layer: 0,
             c: 0,
             kv_dim: 0,
@@ -101,13 +114,15 @@ impl Default for PrefixKvCache {
 
 impl PrefixKvCache {
     fn prepare(&mut self, n_layer: usize, c: usize, kv_dim: usize) {
-        let kv_total = n_layer * MAX_CONV_CACHE_NODES * kv_dim;
-        let x_total = MAX_CONV_CACHE_NODES * c;
+        let node_kv_stride = n_layer * kv_dim;
+        let warm_kv = WARM_CONV_CACHE_NODES * node_kv_stride;
+        let warm_x = WARM_CONV_CACHE_NODES * c;
         if self.n_layer != n_layer
             || self.c != c
             || self.kv_dim != kv_dim
-            || self.k.len() != kv_total
-            || self.x_final.len() != x_total
+            || self.cap_nodes < WARM_CONV_CACHE_NODES
+            || self.k.len() < warm_kv
+            || self.x_final.len() < warm_x
         {
             self.tokens.clear();
             self.first_child.clear();
@@ -115,22 +130,43 @@ impl PrefixKvCache {
             self.root_first = u32::MAX;
             self.count = 0;
             self.dirty = 0;
+            self.cap_nodes = WARM_CONV_CACHE_NODES;
             self.n_layer = n_layer;
             self.c = c;
             self.kv_dim = kv_dim;
             self.k.clear();
-            self.k.resize(kv_total, 0.0);
+            self.k.resize(warm_kv, 0.0);
             self.v.clear();
-            self.v.resize(kv_total, 0.0);
+            self.v.resize(warm_kv, 0.0);
             self.x_final.clear();
-            self.x_final.resize(x_total, 0.0);
+            self.x_final.resize(warm_x, 0.0);
             self.x_norm.clear();
-            self.x_norm.resize(x_total, 0.0);
+            self.x_norm.resize(warm_x, 0.0);
             self.lse.clear();
-            self.lse.resize(MAX_CONV_CACHE_NODES, 0.0);
+            self.lse.resize(WARM_CONV_CACHE_NODES, 0.0);
             self.has_lse.clear();
-            self.has_lse.resize(MAX_CONV_CACHE_NODES, false);
+            self.has_lse.resize(WARM_CONV_CACHE_NODES, false);
         }
+    }
+
+    fn ensure_node_capacity(&mut self, needed_nodes: usize) {
+        let target = needed_nodes.min(MAX_CONV_CACHE_NODES);
+        if target <= self.cap_nodes {
+            return;
+        }
+        let mut new_cap = self.cap_nodes.max(WARM_CONV_CACHE_NODES);
+        while new_cap < target {
+            new_cap = (new_cap * 2).min(MAX_CONV_CACHE_NODES);
+        }
+        let kv_len = new_cap * self.n_layer * self.kv_dim;
+        let x_len = new_cap * self.c;
+        self.k.resize(kv_len, 0.0);
+        self.v.resize(kv_len, 0.0);
+        self.x_final.resize(x_len, 0.0);
+        self.x_norm.resize(x_len, 0.0);
+        self.lse.resize(new_cap, 0.0);
+        self.has_lse.resize(new_cap, false);
+        self.cap_nodes = new_cap;
     }
 
     #[inline]
@@ -160,14 +196,14 @@ impl PrefixKvCache {
     #[inline]
     fn mark_dirty(&mut self, end_slot: usize) {
         if end_slot > self.dirty {
-            self.dirty = end_slot.min(MAX_CONV_CACHE_NODES);
+            self.dirty = end_slot.min(self.cap_nodes);
         }
     }
 
     #[inline]
     fn insert_committed_node(&mut self, parent_cid: u32, tok: u32) -> usize {
         let cid = self.count;
-        debug_assert!(cid < MAX_CONV_CACHE_NODES);
+        debug_assert!(cid < self.cap_nodes && cid < MAX_CONV_CACHE_NODES);
         debug_assert_eq!(self.tokens.len(), cid);
         let cid_u32 = cid as u32;
         self.tokens.push(tok);
@@ -198,13 +234,14 @@ impl PrefixKvCache {
         self.owner_scope_id = scope_id;
     }
 
-    fn layer_stride(&self) -> usize {
-        MAX_CONV_CACHE_NODES * self.kv_dim
+    #[inline]
+    fn node_kv_stride(&self) -> usize {
+        self.n_layer * self.kv_dim
     }
 
     pub(crate) fn clear_and_zeroize(&mut self) {
         self.owner_scope_id = 0;
-        let used = self.dirty.max(self.count).min(MAX_CONV_CACHE_NODES);
+        let used = self.dirty.max(self.count).min(self.cap_nodes);
         self.tokens.fill(0);
         self.tokens.clear();
         self.first_child.fill(0);
@@ -213,16 +250,12 @@ impl PrefixKvCache {
         self.next_sibling.clear();
         self.root_first = u32::MAX;
         if used > 0 {
-            let stride = self.layer_stride();
-            let kv_used = used * self.kv_dim;
-            for l in 0..self.n_layer {
-                let base = l * stride;
-                if base + kv_used <= self.k.len() {
-                    self.k[base..base + kv_used].fill(0.0);
-                }
-                if base + kv_used <= self.v.len() {
-                    self.v[base..base + kv_used].fill(0.0);
-                }
+            let kv_used = used * self.node_kv_stride();
+            if kv_used <= self.k.len() {
+                self.k[..kv_used].fill(0.0);
+            }
+            if kv_used <= self.v.len() {
+                self.v[..kv_used].fill(0.0);
             }
             let x_used = used * self.c;
             if x_used <= self.x_final.len() {
@@ -238,6 +271,23 @@ impl PrefixKvCache {
                 self.has_lse[..used].fill(false);
             }
         }
+        if self.cap_nodes > WARM_CONV_CACHE_NODES {
+            let warm_kv = WARM_CONV_CACHE_NODES * self.node_kv_stride();
+            let warm_x = WARM_CONV_CACHE_NODES * self.c;
+            self.k.truncate(warm_kv);
+            self.k.shrink_to_fit();
+            self.v.truncate(warm_kv);
+            self.v.shrink_to_fit();
+            self.x_final.truncate(warm_x);
+            self.x_final.shrink_to_fit();
+            self.x_norm.truncate(warm_x);
+            self.x_norm.shrink_to_fit();
+            self.lse.truncate(WARM_CONV_CACHE_NODES);
+            self.lse.shrink_to_fit();
+            self.has_lse.truncate(WARM_CONV_CACHE_NODES);
+            self.has_lse.shrink_to_fit();
+            self.cap_nodes = WARM_CONV_CACHE_NODES;
+        }
         self.count = 0;
         self.dirty = 0;
     }
@@ -245,6 +295,11 @@ impl PrefixKvCache {
     #[cfg(test)]
     pub(crate) fn cached_token_count(&self) -> usize {
         self.count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allocated_node_capacity(&self) -> usize {
+        self.cap_nodes
     }
 
     #[cfg(test)]
@@ -763,28 +818,64 @@ pub(crate) fn score_sequences_with_stats_cached(
         }
     };
 
-    // 4. Tiled `lm_head` (Q8_0 or Q6_0) with online log-sum-exp over only the
-    // `unswept_count` uncached scored nodes, plus direct single-row dot products
-    // for targets whose parent node already has `(x_norm, lse)` cached.
-    let mut target_logits = vec![0.0f32; targets.len()];
-    let mut filtered_targets: Vec<(usize, usize, u32)> = Vec::new();
-    let mut filtered_slot_map: Vec<usize> = Vec::new();
+    // 4. Deduplicate `(lm_u, target_id)` tree edges across all candidates so
+    //    shared prefix/middle branches compute single-row cached dot products
+    //    and `lm_head` tile target extraction once per unique edge (zero HashMap,
+    //    exact `0.0`-ULP parity with per-sequence evaluation).
+    let max_unique_est = lm_u_count.saturating_add(sequences.len());
+    let mut unique_edges: Vec<(usize, u32)> = Vec::with_capacity(max_unique_est);
+    let mut first_edge_of_lm_u = vec![u32::MAX; lm_u_count];
+    let mut next_edge: Vec<u32> = Vec::with_capacity(max_unique_est);
+    let mut occ_edges: Vec<(usize, usize)> = Vec::with_capacity(targets.len());
+    for &(b, lm_u, tid) in &targets {
+        let mut cur = first_edge_of_lm_u[lm_u];
+        let mut found = None;
+        while cur != u32::MAX {
+            let idx = cur as usize;
+            if unique_edges[idx].1 == tid {
+                found = Some(idx);
+                break;
+            }
+            cur = next_edge[idx];
+        }
+        let edge_idx = match found {
+            Some(idx) => idx,
+            None => {
+                let idx = unique_edges.len();
+                unique_edges.push((lm_u, tid));
+                next_edge.push(first_edge_of_lm_u[lm_u]);
+                first_edge_of_lm_u[lm_u] = idx as u32;
+                idx
+            }
+        };
+        occ_edges.push((b, edge_idx));
+    }
+
+    // Tiled `lm_head` (`Q8_0` / `Q6_0` / `Q5_0` / `Q4_0`) with online log-sum-exp
+    // over only the `unswept_count` uncached scored nodes, plus direct single-row
+    // dot products once per unique `(lm_u, tid)` edge whose parent already has
+    // `(x_norm, lse)` cached.
+    let mut edge_logits = vec![0.0f32; unique_edges.len()];
+    let mut unswept_edges: Vec<(usize, usize, usize)> = Vec::with_capacity(unique_edges.len());
     if cached_lse_nodes > 0 {
         if scratch.worker_scratch.w_tile.len() < c {
             scratch.worker_scratch.w_tile.resize(c, 0.0);
         }
         let q6_tmp = &mut scratch.worker_scratch.w_tile[..c];
-        for (slot_idx, &(b, lm_u, tid)) in targets.iter().enumerate() {
+        for (edge_idx, &(lm_u, tid)) in unique_edges.iter().enumerate() {
             let r = lm_u_to_unswept[lm_u];
             if r == usize::MAX {
                 let cid = local_cid[lm_nodes[lm_u]] as usize;
                 let x_norm_row = &scratch.kv_cache.x_norm[cid * c..(cid + 1) * c];
-                target_logits[slot_idx] =
+                edge_logits[edge_idx] =
                     dot_quant_row(buf, lm_head_weight, tid as usize, x_norm_row, q6_tmp);
             } else {
-                filtered_slot_map.push(slot_idx);
-                filtered_targets.push((b, r, tid));
+                unswept_edges.push((edge_idx, r, tid as usize));
             }
+        }
+    } else if unswept_count > 0 {
+        for (edge_idx, &(lm_u, tid)) in unique_edges.iter().enumerate() {
+            unswept_edges.push((edge_idx, lm_u, tid as usize));
         }
     }
 
@@ -792,12 +883,8 @@ pub(crate) fn score_sequences_with_stats_cached(
     let mut row_sum_exp = vec![0.0f32; unswept_count];
     if unswept_count > 0 {
         let lm_norm = &scratch.norm_buf[..unswept_count * c];
-        let active_targets: &[(usize, usize, u32)] = if cached_lse_nodes > 0 {
-            &filtered_targets
-        } else {
-            &targets
-        };
         let tile_n = tile_rows_for_lm_head(c).min(vocab_size);
+        let tile_buckets = TileEdgeBuckets::build(vocab_size, tile_n, &unswept_edges);
         let threads = scratch.pool.total_threads();
         if threads <= 1
             || vocab_size < 64
@@ -813,7 +900,7 @@ pub(crate) fn score_sequences_with_stats_cached(
                 0,
                 vocab_size,
                 tile_n,
-                active_targets,
+                &tile_buckets,
                 deadline,
                 None,
                 &mut scratch.worker_scratch,
@@ -823,24 +910,32 @@ pub(crate) fn score_sequences_with_stats_cached(
             ) {
                 return None;
             }
-            for (hit_idx, val) in target_hits {
-                let slot_idx = if cached_lse_nodes > 0 {
-                    filtered_slot_map[hit_idx]
-                } else {
-                    hit_idx
-                };
-                target_logits[slot_idx] = val;
+            for (edge_idx, val) in target_hits {
+                edge_logits[edge_idx] = val;
             }
         } else {
-            let blocks = vocab_size.div_ceil(4);
+            let num_tiles = tile_buckets.num_tiles();
             let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(threads);
-            for tid in 0..threads {
-                let b0 = (tid * blocks) / threads;
-                let b1 = ((tid + 1) * blocks) / threads;
-                let v0 = (b0 * 4).min(vocab_size);
-                let v1 = (b1 * 4).min(vocab_size);
-                if v0 < v1 {
-                    ranges.push((v0, v1));
+            if num_tiles >= threads {
+                for tid in 0..threads {
+                    let t0 = (tid * num_tiles) / threads;
+                    let t1 = ((tid + 1) * num_tiles) / threads;
+                    let v0 = (t0 * tile_n).min(vocab_size);
+                    let v1 = (t1 * tile_n).min(vocab_size);
+                    if v0 < v1 {
+                        ranges.push((v0, v1));
+                    }
+                }
+            } else {
+                let blocks = vocab_size.div_ceil(4);
+                for tid in 0..threads {
+                    let b0 = (tid * blocks) / threads;
+                    let b1 = ((tid + 1) * blocks) / threads;
+                    let v0 = (b0 * 4).min(vocab_size);
+                    let v1 = (b1 * 4).min(vocab_size);
+                    if v0 < v1 {
+                        ranges.push((v0, v1));
+                    }
                 }
             }
 
@@ -861,20 +956,20 @@ pub(crate) fn score_sequences_with_stats_cached(
                     .lm_shard_ok
                     .resize_with(task_count, || AtomicBool::new(false));
             }
-            if scratch.lm_target_bits.len() < targets.len() {
+            if scratch.lm_target_bits.len() < unique_edges.len() {
                 scratch
                     .lm_target_bits
-                    .resize_with(targets.len(), || AtomicU32::new(0));
+                    .resize_with(unique_edges.len(), || AtomicU32::new(0));
             }
-            for (slot_idx, &v) in target_logits.iter().enumerate() {
-                scratch.lm_target_bits[slot_idx].store(v.to_bits(), Ordering::Relaxed);
+            for (edge_idx, &v) in edge_logits.iter().enumerate() {
+                scratch.lm_target_bits[edge_idx].store(v.to_bits(), Ordering::Relaxed);
             }
 
             let shard_max_bits = &scratch.lm_shard_max_bits[..total_shard_rows];
             let shard_sum_bits = &scratch.lm_shard_sum_bits[..total_shard_rows];
             let shard_ok = &scratch.lm_shard_ok[..task_count];
-            let target_bits = &scratch.lm_target_bits[..targets.len()];
-            let slot_map_ref: &[usize] = &filtered_slot_map;
+            let target_bits = &scratch.lm_target_bits[..unique_edges.len()];
+            let buckets_ref = &tile_buckets;
             let aborted = AtomicBool::new(false);
 
             scratch
@@ -899,7 +994,7 @@ pub(crate) fn score_sequences_with_stats_cached(
                         v0,
                         v1,
                         tile_n,
-                        active_targets,
+                        buckets_ref,
                         deadline,
                         Some(&aborted),
                         ws,
@@ -917,13 +1012,8 @@ pub(crate) fn score_sequences_with_stats_cached(
                             shard_sum_bits[base + r]
                                 .store(local_sum[r].to_bits(), Ordering::Relaxed);
                         }
-                        for &(hit_idx, val) in &local_hits {
-                            let slot_idx = if cached_lse_nodes > 0 {
-                                slot_map_ref[hit_idx]
-                            } else {
-                                hit_idx
-                            };
-                            target_bits[slot_idx].store(val.to_bits(), Ordering::Relaxed);
+                        for &(edge_idx, val) in &local_hits {
+                            target_bits[edge_idx].store(val.to_bits(), Ordering::Relaxed);
                         }
                     }
                     shard_ok[tid].store(ok, Ordering::Relaxed);
@@ -958,8 +1048,8 @@ pub(crate) fn score_sequences_with_stats_cached(
                     row_sum_exp[r] = carry + s_s * fast_exp_neg(m_s - new_max);
                 }
             }
-            for (slot_idx, dst) in target_logits.iter_mut().enumerate() {
-                *dst = f32::from_bits(target_bits[slot_idx].load(Ordering::Relaxed));
+            for (edge_idx, dst) in edge_logits.iter_mut().enumerate() {
+                *dst = f32::from_bits(target_bits[edge_idx].load(Ordering::Relaxed));
             }
         }
     }
@@ -996,8 +1086,9 @@ pub(crate) fn score_sequences_with_stats_cached(
     scratch.shrink_if_oversized();
 
     let mut sums = vec![0.0f64; sequences.len()];
-    for (slot_idx, &(b, lm_u, _tid)) in targets.iter().enumerate() {
-        sums[b] += f64::from(target_logits[slot_idx]) - lse[lm_u];
+    for &(b, edge_idx) in &occ_edges {
+        let lm_u = unique_edges[edge_idx].0;
+        sums[b] += f64::from(edge_logits[edge_idx]) - lse[lm_u];
     }
 
     let score_scale = f64::from(header.score_scale);
@@ -1017,6 +1108,114 @@ pub(crate) fn score_sequences_with_stats_cached(
     }
 }
 
+/// CSR-bucketed unswept `(edge_idx, r, tid)` targets indexed by `tid / tile_n`
+/// so each `lm_head` tile inspects only the `O(1)` targets falling in its span
+/// instead of linearly scanning every target on every vocabulary tile.
+struct TileEdgeBuckets<'a> {
+    tile_n: usize,
+    offsets: Vec<usize>,
+    bucketed: Vec<(usize, usize, usize)>,
+    raw: &'a [(usize, usize, usize)],
+}
+
+impl<'a> TileEdgeBuckets<'a> {
+    fn build(vocab_size: usize, tile_n: usize, raw: &'a [(usize, usize, usize)]) -> Self {
+        let tile_n = tile_n.max(1);
+        let num_tiles = vocab_size.div_ceil(tile_n);
+        let mut counts = vec![0usize; num_tiles];
+        for &(_edge_idx, _r, tid) in raw {
+            if let Some(slot) = counts.get_mut(tid / tile_n) {
+                *slot += 1;
+            }
+        }
+        let mut offsets = Vec::with_capacity(num_tiles + 1);
+        offsets.push(0);
+        let mut running = 0usize;
+        for &cnt in &counts {
+            running += cnt;
+            offsets.push(running);
+        }
+        let mut cursors = offsets[..num_tiles].to_vec();
+        let mut bucketed = vec![(0usize, 0usize, 0usize); running];
+        for &(edge_idx, r, tid) in raw {
+            let t = tid / tile_n;
+            if let Some(cursor) = cursors.get_mut(t) {
+                let dst = *cursor;
+                bucketed[dst] = (edge_idx, r, tid);
+                *cursor = dst + 1;
+            }
+        }
+        Self {
+            tile_n,
+            offsets,
+            bucketed,
+            raw,
+        }
+    }
+
+    #[inline]
+    fn num_tiles(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    #[inline]
+    fn record_hits_in_tile(
+        &self,
+        tile_start: usize,
+        tile_end: usize,
+        tn: usize,
+        y_tile: &[f32],
+        scales: Option<&[f32]>,
+        target_hits: &mut Vec<(usize, f32)>,
+    ) {
+        if tile_start.is_multiple_of(self.tile_n)
+            && (tile_end - tile_start == self.tile_n
+                || tile_end >= self.num_tiles() * self.tile_n
+                || (tile_start / self.tile_n) + 1 == self.num_tiles())
+        {
+            let t_idx = tile_start / self.tile_n;
+            let slice = &self.bucketed[self.offsets[t_idx]..self.offsets[t_idx + 1]];
+            match scales {
+                Some(sc) => {
+                    for &(edge_idx, lm_u, tid) in slice {
+                        if tid >= tile_start && tid < tile_end {
+                            let local = tid - tile_start;
+                            target_hits.push((edge_idx, y_tile[lm_u * tn + local] * sc[local]));
+                        }
+                    }
+                }
+                None => {
+                    for &(edge_idx, lm_u, tid) in slice {
+                        if tid >= tile_start && tid < tile_end {
+                            let local = tid - tile_start;
+                            target_hits.push((edge_idx, y_tile[lm_u * tn + local]));
+                        }
+                    }
+                }
+            }
+        } else {
+            match scales {
+                Some(sc) => {
+                    for &(edge_idx, lm_u, tid) in self.raw {
+                        if tid >= tile_start && tid < tile_end {
+                            let local = tid - tile_start;
+                            target_hits.push((edge_idx, y_tile[lm_u * tn + local] * sc[local]));
+                        }
+                    }
+                }
+                None => {
+                    for &(edge_idx, lm_u, tid) in self.raw {
+                        if tid >= tile_start && tid < tile_end {
+                            let local = tid - tile_start;
+                            target_hits.push((edge_idx, y_tile[lm_u * tn + local]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Sweeps vocabulary rows `vocab_start..vocab_end` in L2-hot tiles of `tile_n`
 /// rows, accumulating online log-sum-exp into `(row_max, row_sum_exp)` and
 /// recording target logits for any target inside `vocab_start..vocab_end`.
@@ -1030,7 +1229,7 @@ fn sweep_lm_head_shard(
     vocab_start: usize,
     vocab_end: usize,
     tile_n: usize,
-    targets: &[(usize, usize, u32)],
+    targets: &TileEdgeBuckets<'_>,
     deadline: Option<Instant>,
     aborted: Option<&AtomicBool>,
     ws: &mut WorkerScratch,
@@ -1088,13 +1287,14 @@ fn sweep_lm_head_shard(
                 let scales = &w.scales[tile_start..tile_end];
                 // Capture scaled target logits before `lm_head_tile_lse_row`
                 // overwrites `y_tile` in-place with shifted exponentials.
-                for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
-                    let tid = target_id as usize;
-                    if tid >= tile_start && tid < tile_end {
-                        let local = tid - tile_start;
-                        target_hits.push((slot_idx, y_tile[lm_u * tn + local] * scales[local]));
-                    }
-                }
+                targets.record_hits_in_tile(
+                    tile_start,
+                    tile_end,
+                    tn,
+                    y_tile,
+                    Some(scales),
+                    target_hits,
+                );
                 for lm_u in 0..lm_u_count {
                     let row = &mut y_tile[lm_u * tn..(lm_u + 1) * tn];
                     if !lm_head_tile_lse_row(
@@ -1119,15 +1319,7 @@ fn sweep_lm_head_shard(
                     &mut ws.y_tile[..lm_u_count * tn],
                 );
                 let y_tile = &mut ws.y_tile;
-
-                // Q6_0 unpacking already applied per-block scales.
-                for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
-                    let tid = target_id as usize;
-                    if tid >= tile_start && tid < tile_end {
-                        let local = tid - tile_start;
-                        target_hits.push((slot_idx, y_tile[lm_u * tn + local]));
-                    }
-                }
+                targets.record_hits_in_tile(tile_start, tile_end, tn, y_tile, None, target_hits);
                 for lm_u in 0..lm_u_count {
                     let row = &mut y_tile[lm_u * tn..(lm_u + 1) * tn];
                     if !lm_head_tile_lse_row_unscaled(
@@ -1151,13 +1343,7 @@ fn sweep_lm_head_shard(
                     &mut ws.y_tile[..lm_u_count * tn],
                 );
                 let y_tile = &mut ws.y_tile;
-                for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
-                    let tid = target_id as usize;
-                    if tid >= tile_start && tid < tile_end {
-                        let local = tid - tile_start;
-                        target_hits.push((slot_idx, y_tile[lm_u * tn + local]));
-                    }
-                }
+                targets.record_hits_in_tile(tile_start, tile_end, tn, y_tile, None, target_hits);
                 for lm_u in 0..lm_u_count {
                     let row = &mut y_tile[lm_u * tn..(lm_u + 1) * tn];
                     if !lm_head_tile_lse_row_unscaled(
@@ -1181,13 +1367,7 @@ fn sweep_lm_head_shard(
                     &mut ws.y_tile[..lm_u_count * tn],
                 );
                 let y_tile = &mut ws.y_tile;
-                for (slot_idx, &(_b, lm_u, target_id)) in targets.iter().enumerate() {
-                    let tid = target_id as usize;
-                    if tid >= tile_start && tid < tile_end {
-                        let local = tid - tile_start;
-                        target_hits.push((slot_idx, y_tile[lm_u * tn + local]));
-                    }
-                }
+                targets.record_hits_in_tile(tile_start, tile_end, tn, y_tile, None, target_hits);
                 for lm_u in 0..lm_u_count {
                     let row = &mut y_tile[lm_u * tn..(lm_u + 1) * tn];
                     if !lm_head_tile_lse_row_unscaled(
@@ -1492,6 +1672,11 @@ fn forward_llama(
     } else {
         0
     };
+    if store_delta > 0 {
+        scratch
+            .kv_cache
+            .ensure_node_capacity(prev_cache_count + store_delta);
+    }
 
     // 1. Restore cached layer-N `x_final` for trie-cache hits `0..hit_count`,
     //    and compute token embeddings for uncached miss nodes `hit_count..u_count`.
@@ -1547,8 +1732,8 @@ fn forward_llama(
 
     // 2. Llama transformer layers over uncached miss nodes `hit_count..u_count`,
     //    attending across both trie-cached keys/values `0..hit_count` and fresh nodes.
-    let layer_stride = if allow_kv_cache {
-        kv_cache.layer_stride()
+    let node_kv_stride = if allow_kv_cache {
+        kv_cache.node_kv_stride()
     } else {
         0
     };
@@ -1571,9 +1756,9 @@ fn forward_llama(
         );
 
         if hit_count > 0 {
-            let l_base = layer_idx * layer_stride;
+            let l_off = layer_idx * kv_dim;
             for (u, &cid) in hit_cids.iter().enumerate().take(hit_count) {
-                let src = l_base + cid * kv_dim;
+                let src = cid * node_kv_stride + l_off;
                 k[u * kv_dim..(u + 1) * kv_dim].copy_from_slice(&kv_cache.k[src..src + kv_dim]);
                 v[u * kv_dim..(u + 1) * kv_dim].copy_from_slice(&kv_cache.v[src..src + kv_dim]);
             }
@@ -1629,11 +1814,14 @@ fn forward_llama(
         );
 
         if store_delta > 0 {
-            let dst_off = layer_idx * layer_stride + prev_cache_count * kv_dim;
-            let src_off = hit_count * kv_dim;
-            let len = store_delta * kv_dim;
-            kv_cache.k[dst_off..dst_off + len].copy_from_slice(&k[src_off..src_off + len]);
-            kv_cache.v[dst_off..dst_off + len].copy_from_slice(&v[src_off..src_off + len]);
+            let l_off = layer_idx * kv_dim;
+            for i in 0..store_delta {
+                let cid = prev_cache_count + i;
+                let dst = cid * node_kv_stride + l_off;
+                let src = (hit_count + i) * kv_dim;
+                kv_cache.k[dst..dst + kv_dim].copy_from_slice(&k[src..src + kv_dim]);
+                kv_cache.v[dst..dst + kv_dim].copy_from_slice(&v[src..src + kv_dim]);
+            }
             kv_cache.mark_dirty(prev_cache_count + store_delta);
         }
 
