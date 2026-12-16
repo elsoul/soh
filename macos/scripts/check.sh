@@ -14,6 +14,8 @@
 #      never via direct Swift file I/O or key handling
 #   8. a bundle that carries the system dictionary and/or local LM (third-party
 #      data/weights) carries all matching notices built with them
+#   9. core conversion, context, and ranking modules stay within line-count
+#      budgets (scripts/check-module-budgets.sh)
 #
 # These checks say nothing about whether input works on a Mac.
 #
@@ -294,6 +296,9 @@ elif [ -n "$(notice_files "$notices")" ]; then
 else
   echo "no third-party data in the bundle; no notices needed"
 fi
+
+echo "== 9. core module line-count budgets"
+"$SOH_ROOT/scripts/check-module-budgets.sh" || fail "core module line-count budgets"
 
 echo
 if [ "$failures" = 0 ]; then

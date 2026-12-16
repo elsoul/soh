@@ -7,7 +7,7 @@ use crate::dict::View;
 
 use super::priors::{
     compute_tapered_effective_base_cost, corrupts_interior_particle_to_content_word,
-    extract_disjoint_word_span_edits, is_auxiliary_kanji_inflation,
+    extract_disjoint_word_span_edits, is_auxiliary_kanji_inflation, is_ord_num_compound_split,
     is_syntactic_compound_decomposition, should_clamp_to_base_score_with_context,
     shreds_kanji_compound_with_context, ReadingSpan, TaperCandInput, TaperRefPath, WordPriorCache,
 };
@@ -96,19 +96,17 @@ pub(super) fn compute_shortlist_sort_costs(
     if !allow_ctx_short_sort && (p0_path.segments.len() < 3 || p0_char_count < 21) {
         return base_costs.to_vec();
     }
-    let p0_ref = TaperRefPath::new(view, p0_path, prior_cache);
+    let p0_ref = TaperRefPath::new(view, p0_path, left_context, prior_cache);
     let mut sort_costs = base_costs.to_vec();
     for (idx, cp) in paths.iter().enumerate() {
-        if idx == p0_idx || base_costs[idx] <= p0_cost {
+        if idx == p0_idx
+            || base_costs[idx] <= p0_cost
+            || base_costs[idx].saturating_sub(p0_cost) > 7_500
+            || should_clamp_to_base_score_with_context(view, p0_path, cp, left_context)
+        {
             continue;
         }
-        if base_costs[idx].saturating_sub(p0_cost) > 7_500 {
-            continue;
-        }
-        if should_clamp_to_base_score_with_context(view, p0_path, cp, left_context) {
-            continue;
-        }
-        let prior = prior_cache.path_prior(view, cp);
+        let prior = prior_cache.path_prior_relative_to(view, p0_path, cp, left_context);
         let edits = extract_disjoint_word_span_edits(&p0_ref.words, cp);
         let tapered = compute_tapered_effective_base_cost(
             view,
@@ -201,6 +199,13 @@ pub(super) fn select_diverse_lm_shortlist(
         .map(|w| w.reading.chars().count())
         .sum();
     let p0_full_surf = base_path.surface();
+    let is_valid_decomp = |cp: &SentencePath| -> bool {
+        is_ord_num_compound_split(base_path, cp, active_ctx)
+            || (((base_path.segments.len() >= 3 && base_char_count >= 21)
+                || (active_ctx.is_some_and(|c| c.chars().count() >= 15) && base_char_count >= 5))
+                && cp.words.len() != base_path.words.len()
+                && !shreds_kanji_compound_with_context(view, base_path, cp, active_ctx))
+    };
     let cand_edits: Vec<RankedCandEdits> = order[1..]
         .iter()
         .map(|&idx| {
@@ -226,10 +231,6 @@ pub(super) fn select_diverse_lm_shortlist(
                             && w.surface.chars().all(crate::text::is_katakana))
                 })
                 .count();
-            let valid_multi_seg_decomp = ((base_path.segments.len() >= 3 && base_char_count >= 21)
-                || (active_ctx.is_some_and(|c| c.chars().count() >= 15) && base_char_count >= 5))
-                && cp.words.len() != base_path.words.len()
-                && !shreds_kanji_compound_with_context(view, base_path, cp, active_ctx);
             let is_clean_lexical = !is_aux_only
                 && edits.len() == 1
                 && cand_non_dict <= base_non_dict_words
@@ -237,7 +238,7 @@ pub(super) fn select_diverse_lm_shortlist(
                     && base_word_span_set.contains(&edits[0].0))
                     || merges_words
                     || is_syntactic_compound_decomposition(view, base_path, cp)
-                    || valid_multi_seg_decomp
+                    || is_valid_decomp(cp)
                     || active_ctx.is_some_and(|ctx| {
                         cp.words.iter().any(|w| {
                             w.from_dictionary
@@ -306,16 +307,7 @@ pub(super) fn select_diverse_lm_shortlist(
     let is_multi_seg_span_decomp = |idx: usize, edits: &[(ReadingSpan, String)]| -> bool {
         edits.len() == 1
             && (is_syntactic_compound_decomposition(view, base_path, &paths[idx])
-                || ((base_path.segments.len() >= 3 && base_char_count >= 21
-                    || (active_ctx.is_some_and(|c| c.chars().count() >= 15)
-                        && base_char_count >= 5))
-                    && paths[idx].words.len() != base_path.words.len()
-                    && !shreds_kanji_compound_with_context(
-                        view,
-                        base_path,
-                        &paths[idx],
-                        active_ctx,
-                    )))
+                || is_valid_decomp(&paths[idx]))
     };
 
     let admit = |idx: usize,
@@ -409,7 +401,9 @@ pub(super) fn select_diverse_lm_shortlist(
         if base_costs[idx].saturating_sub(base_cost) > DIVERSE_PASS1_MAX_COST_GAP {
             break;
         }
-        if span_counts.get(&edits[0].0).copied().unwrap_or(0) == 0 {
+        let need_ord_decomp = is_ord_num_compound_split(base_path, &paths[idx], active_ctx)
+            && decomp_span_counts.get(&edits[0].0).copied().unwrap_or(0) == 0;
+        if span_counts.get(&edits[0].0).copied().unwrap_or(0) == 0 || need_ord_decomp {
             let c_chars: Vec<char> = paths[idx].surface().chars().collect();
             let added = marginal_tree_chars(&admitted_chars, &c_chars);
             if selected.len() < LM_RERANK_TOP_K || tree_chars + added <= max_tree_chars {
@@ -481,7 +475,9 @@ pub(super) fn select_diverse_lm_shortlist(
         if base_costs[idx].saturating_sub(base_cost) > DIVERSE_PASS1_MAX_COST_GAP {
             break;
         }
-        if span_counts.get(&edits[0].0).copied().unwrap_or(0) == 0 {
+        let need_ord_decomp = is_ord_num_compound_split(base_path, &paths[idx], active_ctx)
+            && decomp_span_counts.get(&edits[0].0).copied().unwrap_or(0) == 0;
+        if span_counts.get(&edits[0].0).copied().unwrap_or(0) == 0 || need_ord_decomp {
             let c_chars: Vec<char> = paths[idx].surface().chars().collect();
             let added = marginal_tree_chars(&admitted_chars, &c_chars);
             if selected.len() < LM_RERANK_TOP_K || tree_chars + added <= max_tree_chars {
@@ -598,7 +594,7 @@ pub(super) fn select_diverse_lm_shortlist(
         let pass2c_span_cap = if left_ctx_chars >= 15 && base_path.segments.len() <= 2 {
             10
         } else {
-            7
+            9
         };
         for &(idx, ref edits, is_aux_only, is_clean_lexical) in &cand_edits {
             if admitted_flag[idx]

@@ -16,6 +16,7 @@
 //!   16-entry undo history (`forget_last`), per-reading deletion
 //!   (`forget_reading`), and full wipe (`clear`).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Mutex, MutexGuard};
@@ -200,6 +201,51 @@ impl LearnerSnapshot {
             .map(|(_, _, e)| e)
     }
 
+    /// Resolves a context-conditioned `M4` pair `(prev_surface, seg_reading)`
+    /// exactly first, or generalizes a learned `>= 2`-mora non-hiragana stem
+    /// under the exact same `prev_surface` across attached grammatical case/topic
+    /// particles and copula endings (`完全|解 -> 完全|解が`, `この|意図でした -> この|意図は`).
+    #[cfg(test)]
+    pub(crate) fn effective_pair_surface(
+        &self,
+        prev_surface: &str,
+        seg_reading: &str,
+    ) -> Option<Cow<'_, str>> {
+        self.effective_pair_surface_in(None, prev_surface, seg_reading)
+    }
+
+    pub(crate) fn effective_pair_surface_in(
+        &self,
+        view: Option<crate::dict::View<'_>>,
+        prev_surface: &str,
+        seg_reading: &str,
+    ) -> Option<Cow<'_, str>> {
+        if let Some(exact) = self.pair_entry(prev_surface, seg_reading) {
+            return Some(Cow::Borrowed(exact.surface.as_str()));
+        }
+        let q_splits = split_reading_grammatical_tails(seg_reading);
+        let mut best: Option<(u64, String)> = None;
+        for (p_prev, p_read, p_entry) in &self.pairs {
+            if p_prev != prev_surface {
+                continue;
+            }
+            let (p_stem_r, p_stem_s, p_tail) =
+                strip_pair_grammatical_tail_in(view, p_read, &p_entry.surface);
+            if p_stem_s == p_stem_r || p_stem_r.chars().count() < 2 {
+                continue;
+            }
+            for &(q_stem_r, q_tail) in &q_splits {
+                if (p_tail.is_empty() && q_tail.is_empty()) || p_stem_r != q_stem_r {
+                    continue;
+                }
+                if best.as_ref().is_none_or(|(seq, _)| p_entry.last_seq > *seq) {
+                    best = Some((p_entry.last_seq, format!("{p_stem_s}{q_tail}")));
+                }
+            }
+        }
+        best.map(|(_, s)| Cow::Owned(s))
+    }
+
     pub(crate) fn unigram_entry(&self, reading: &str) -> Option<&UnigramEntry> {
         self.unigrams
             .iter()
@@ -234,6 +280,7 @@ impl LearnerSnapshot {
     /// take priority (`PERSONAL_PAIR_BONUS = 6_000` on matching boundaries).
     /// When no pair matches and session-level adaptation did not fire on this
     /// reading, falls back to the smoothly decayed unigram bonus.
+    #[cfg(test)]
     pub(crate) fn segment_bonus(
         &self,
         prev_surface: Option<&str>,
@@ -242,9 +289,28 @@ impl LearnerSnapshot {
         same_boundaries: bool,
         session_adaptation_active_for_reading: bool,
     ) -> i64 {
+        self.segment_bonus_in(
+            None,
+            prev_surface,
+            seg_reading,
+            seg_surface,
+            same_boundaries,
+            session_adaptation_active_for_reading,
+        )
+    }
+
+    pub(crate) fn segment_bonus_in(
+        &self,
+        view: Option<crate::dict::View<'_>>,
+        prev_surface: Option<&str>,
+        seg_reading: &str,
+        seg_surface: &str,
+        same_boundaries: bool,
+        session_adaptation_active_for_reading: bool,
+    ) -> i64 {
         if let Some(prev) = prev_surface {
-            if let Some(pair) = self.pair_entry(prev, seg_reading) {
-                if pair.surface == seg_surface {
+            if let Some(pair_surf) = self.effective_pair_surface_in(view, prev, seg_reading) {
+                if pair_surf == seg_surface {
                     return if same_boundaries {
                         PERSONAL_PAIR_BONUS
                     } else {
@@ -268,19 +334,206 @@ impl LearnerSnapshot {
 
     /// Returns the preferred learned `(surface, max_bonus)` for a segment when
     /// checking whether a rare learned candidate was pruned outside top-N paths.
-    pub(crate) fn preferred_for(
+    pub(crate) fn preferred_for_in(
         &self,
+        view: Option<crate::dict::View<'_>>,
         prev_surface: Option<&str>,
         seg_reading: &str,
-    ) -> Option<(&str, i64)> {
+    ) -> Option<(Cow<'_, str>, i64)> {
         if let Some(prev) = prev_surface {
-            if let Some(pair) = self.pair_entry(prev, seg_reading) {
-                return Some((pair.surface.as_str(), PERSONAL_PAIR_BONUS));
+            if let Some(pair_surf) = self.effective_pair_surface_in(view, prev, seg_reading) {
+                return Some((pair_surf, PERSONAL_PAIR_BONUS));
             }
         }
-        self.unigram_entry(seg_reading)
-            .map(|u| (u.surface.as_str(), self.unigram_bonus(u, true)))
+        self.unigram_entry(seg_reading).map(|u| {
+            (
+                Cow::Borrowed(u.surface.as_str()),
+                self.unigram_bonus(u, true),
+            )
+        })
     }
+}
+
+/// Grammatical case/topic/postpositional particles, compound particle chains,
+/// and copula endings across which a learned `>= 2`-mora `M4` pair stem
+/// generalizes under the identical `prev_surface`. Ordered longest-first so
+/// `strip_pair_grammatical_tail` strips compound tails in one pass without
+/// generating ungrammatical Cartesian 2-particle combinations (`*かを`, `*がを`, `*だに`).
+const ATTACHED_GRAMMATICAL_TAILS: &[&str] = &[
+    "でしたか",
+    "だったか",
+    "からは",
+    "からも",
+    "からの",
+    "までは",
+    "までも",
+    "までの",
+    "よりは",
+    "よりも",
+    "でした",
+    "だった",
+    "ですか",
+    "です",
+    "から",
+    "まで",
+    "より",
+    "では",
+    "でも",
+    "での",
+    "には",
+    "にも",
+    "へは",
+    "へも",
+    "への",
+    "とは",
+    "とも",
+    "との",
+    "だ",
+    "が",
+    "は",
+    "を",
+    "の",
+    "に",
+    "へ",
+    "で",
+    "と",
+    "も",
+    "や",
+    "か",
+];
+
+pub(crate) fn strip_pair_grammatical_tail<'a>(
+    reading: &'a str,
+    surface: &'a str,
+) -> (&'a str, &'a str, &'a str) {
+    strip_pair_grammatical_tail_in(None, reading, surface)
+}
+
+fn has_nominal_base_entry(v: crate::dict::View<'_>, reading: &str, surface: &str) -> bool {
+    let Some(r_key) = v.find(crate::dict::IndexKind::Reading, reading) else {
+        return false;
+    };
+    let ranking = v.ranking();
+    let mut found = false;
+    v.for_each_entry(crate::dict::IndexKind::Reading, r_key, &mut |eid| {
+        if !found
+            && v.entry_surface(eid) == surface
+            && v.entry_class(eid).is_some_and(|c| {
+                ranking
+                    .as_ref()
+                    .is_none_or(|rk| rk.pos_class(c.left) == crate::dict::ranking::POS_NOMINAL)
+            })
+        {
+            found = true;
+        }
+    });
+    found
+}
+
+fn in_vocab(v: crate::dict::View<'_>, reading: &str, surface: &str) -> bool {
+    crate::context::has_base_entry(v, reading, surface)
+        || crate::ranking::is_decomposable_in_dictionary(v, surface, reading)
+}
+
+fn slices_trailing_base_entry(
+    v: crate::dict::View<'_>,
+    reading: &str,
+    surface: &str,
+    tail_bytes: usize,
+) -> bool {
+    for (ri, _) in reading.char_indices() {
+        let r_word = &reading[ri..];
+        if r_word.len() <= tail_bytes {
+            break;
+        }
+        for (si, _) in surface.char_indices() {
+            let s_word = &surface[si..];
+            if s_word != r_word
+                && crate::context::has_base_entry(v, r_word, s_word)
+                && ((ri == 0 && si == 0)
+                    || (ri > 0 && si > 0 && in_vocab(v, &reading[..ri], &surface[..si])))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ends_with_nominal_word(v: crate::dict::View<'_>, r_pre: &str, s_pre: &str) -> bool {
+    for (ri, _) in r_pre.char_indices() {
+        let r_word = &r_pre[ri..];
+        if r_word.chars().count() < 2 {
+            break;
+        }
+        for (si, _) in s_pre.char_indices() {
+            let s_word = &s_pre[si..];
+            if s_word.chars().count() >= 2
+                && has_nominal_base_entry(v, r_word, s_word)
+                && ((ri == 0 && si == 0)
+                    || (ri > 0 && si > 0 && in_vocab(v, &r_pre[..ri], &s_pre[..si])))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn strip_pair_grammatical_tail_in<'a>(
+    view: Option<crate::dict::View<'_>>,
+    reading: &'a str,
+    surface: &'a str,
+) -> (&'a str, &'a str, &'a str) {
+    if let Some(v) = view {
+        if crate::context::has_base_entry(v, reading, surface) {
+            return (reading, surface, "");
+        }
+    }
+    let full_in_dict =
+        view.map(|v| crate::ranking::is_decomposable_in_dictionary(v, surface, reading));
+    for &tail in ATTACHED_GRAMMATICAL_TAILS {
+        if let (Some(r_pre), Some(s_pre)) = (reading.strip_suffix(tail), surface.strip_suffix(tail))
+        {
+            if r_pre.chars().count() < 2 || s_pre == r_pre {
+                continue;
+            }
+            if let (Some(v), Some(in_dict)) = (view, full_in_dict) {
+                let ends_hira = s_pre
+                    .chars()
+                    .next_back()
+                    .is_some_and(crate::text::is_hiragana);
+                let ok = if in_dict {
+                    !slices_trailing_base_entry(v, reading, surface, tail.len())
+                        && (has_nominal_base_entry(v, r_pre, s_pre)
+                            || (!ends_hira
+                                && s_pre.chars().count() >= 2
+                                && crate::ranking::is_decomposable_in_dictionary(v, s_pre, r_pre))
+                            || (ends_hira && ends_with_nominal_word(v, r_pre, s_pre)))
+                } else {
+                    !ends_hira && s_pre.chars().count() >= 2 && tail != "か"
+                };
+                if !ok {
+                    continue;
+                }
+            }
+            return (r_pre, s_pre, &reading[r_pre.len()..]);
+        }
+    }
+    (reading, surface, "")
+}
+
+fn split_reading_grammatical_tails(seg_reading: &str) -> Vec<(&str, &str)> {
+    let mut out = Vec::with_capacity(4);
+    out.push((seg_reading, ""));
+    for &tail in ATTACHED_GRAMMATICAL_TAILS {
+        if let Some(r_pre) = seg_reading.strip_suffix(tail) {
+            if r_pre.chars().count() >= 2 {
+                out.push((r_pre, &seg_reading[r_pre.len()..]));
+            }
+        }
+    }
+    out
 }
 
 impl PersonalLearner {
@@ -508,7 +761,10 @@ impl PersonalLearner {
             .sort_by(|(ra, ea), (rb, eb)| eb.last_seq.cmp(&ea.last_seq).then_with(|| ra.cmp(rb)));
         let mut pairs = Vec::new();
         for ((prev, r), entry) in &state.pairs {
-            if reading_text.contains(r.as_str()) {
+            let (r_stem, s_stem, _) = strip_pair_grammatical_tail(r, &entry.surface);
+            let stem_matches =
+                s_stem != r_stem && r_stem.chars().count() >= 2 && reading_text.contains(r_stem);
+            if reading_text.contains(r.as_str()) || stem_matches {
                 pairs.push((prev.clone(), r.clone(), entry.clone()));
             }
         }
@@ -940,294 +1196,4 @@ fn checksum(bytes: &[u8]) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn learner_is_send_and_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<PersonalLearner>();
-    }
-
-    #[test]
-    fn record_overwrite_forget_last_forget_reading_and_clear() {
-        let learner = PersonalLearner::new();
-        assert_eq!(learner.stats().unwrap(), LearnerStats::default());
-        assert!(!learner.forget_last().unwrap());
-
-        // Record ("宇宙", "こうせき") -> "鉱石": writes ONLY pairs, zero unigram pollution!
-        learner
-            .record_explicit_choice(Some("宇宙"), "こうせき", "鉱石")
-            .unwrap();
-        let st1 = learner.stats().unwrap();
-        assert_eq!(st1.unigram_count, 0);
-        assert_eq!(st1.pair_count, 1);
-        assert_eq!(st1.revision, 1);
-
-        // Repeat same choice increments pair count, still 0 unigrams.
-        learner
-            .record_explicit_choice(Some("宇宙"), "こうせき", "鉱石")
-            .unwrap();
-        let snap = learner.snapshot_for("うちゅうこうせき").unwrap();
-        assert!(snap.unigram_entry("こうせき").is_none());
-        assert_eq!(snap.pair_entry("宇宙", "こうせき").unwrap().count, 2);
-        assert_eq!(
-            snap.segment_bonus(Some("宇宙"), "こうせき", "鉱石", true, false),
-            PERSONAL_PAIR_BONUS
-        );
-        // Without "宇宙" left context, bonus is strictly 0 (zero contamination!).
-        assert_eq!(snap.segment_bonus(None, "こうせき", "鉱石", true, false), 0);
-        assert_eq!(
-            snap.segment_bonus(Some("大きな"), "こうせき", "鉱石", true, false),
-            0
-        );
-
-        // 1-step overwrite recovery on pair: choosing "功績" resets count to 1.
-        learner
-            .record_explicit_choice(Some("宇宙"), "こうせき", "功績")
-            .unwrap();
-        let snap2 = learner.snapshot_for("うちゅうこうせき").unwrap();
-        assert!(snap2.unigram_entry("こうせき").is_none());
-        assert_eq!(
-            snap2.pair_entry("宇宙", "こうせき").unwrap().surface,
-            "功績"
-        );
-        assert_eq!(snap2.pair_entry("宇宙", "こうせき").unwrap().count, 1);
-
-        // forget_last restores ("宇宙", "こうせき") -> "鉱石" (count 2)!
-        assert!(learner.forget_last().unwrap());
-        let snap3 = learner.snapshot_for("うちゅうこうせき").unwrap();
-        assert!(snap3.unigram_entry("こうせき").is_none());
-        assert_eq!(
-            snap3.pair_entry("宇宙", "こうせき").unwrap().surface,
-            "鉱石"
-        );
-        assert_eq!(snap3.pair_entry("宇宙", "こうせき").unwrap().count, 2);
-
-        // Now also record a standalone unigram for "こうせき" -> "功績", then
-        // record a different pair and undo it: forget_last must preserve the unigram!
-        learner
-            .record_explicit_choice(None, "こうせき", "功績")
-            .unwrap();
-        assert_eq!(learner.stats().unwrap().unigram_count, 1);
-        assert_eq!(learner.stats().unwrap().pair_count, 1);
-        learner
-            .record_explicit_choice(Some("銀河"), "こうせき", "鉱石")
-            .unwrap();
-        assert_eq!(learner.stats().unwrap().pair_count, 2);
-        assert!(learner.forget_last().unwrap());
-        let snap4 = learner.snapshot_for("こうせき").unwrap();
-        assert_eq!(snap4.unigram_entry("こうせき").unwrap().surface, "功績");
-        assert!(snap4.pair_entry("銀河", "こうせき").is_none());
-        assert_eq!(
-            snap4.pair_entry("宇宙", "こうせき").unwrap().surface,
-            "鉱石"
-        );
-
-        // forget_reading removes both unigram and pair and cleans history so
-        // forget_last cannot resurrect it.
-        assert_eq!(learner.forget_reading("こうせき").unwrap(), 2);
-        assert_eq!(learner.forget_reading("こうせき").unwrap(), 0);
-        assert!(!learner.forget_last().unwrap());
-        assert!(learner.snapshot_for("うちゅうこうせき").is_none());
-
-        // Clear wipes everything and bumps revision only when non-empty.
-        learner
-            .record_explicit_choice(None, "かんじ", "幹事")
-            .unwrap();
-        let before = learner.stats().unwrap();
-        assert_eq!(before.unigram_count, 1);
-        assert_eq!(before.pair_count, 0);
-        learner.clear().unwrap();
-        let after = learner.stats().unwrap();
-        assert_eq!(after.unigram_count, 0);
-        assert_eq!(after.pair_count, 0);
-        assert_eq!(after.revision, before.revision + 1);
-        learner.clear().unwrap();
-        assert_eq!(learner.stats().unwrap().revision, after.revision);
-    }
-
-    #[test]
-    fn unigram_bonus_decays_smoothly_and_invalid_inputs_are_ignored() {
-        let learner = PersonalLearner::new();
-        // Empty, control chars, or >32 chars are ignored (including invalid prev_surface).
-        learner.record_explicit_choice(None, "", "あ").unwrap();
-        learner.record_explicit_choice(None, "あ", "").unwrap();
-        learner
-            .record_explicit_choice(None, "あ\nい", "愛")
-            .unwrap();
-        let too_long = "あ".repeat(MAX_LEARNER_TEXT_CHARS + 1);
-        learner
-            .record_explicit_choice(None, &too_long, "愛")
-            .unwrap();
-        learner
-            .record_explicit_choice(Some(&too_long), "こうせき", "鉱石")
-            .unwrap();
-        assert_eq!(learner.stats().unwrap().unigram_count, 0);
-        assert_eq!(learner.stats().unwrap().pair_count, 0);
-
-        // Fresh standalone choice (age=0) -> PERSONAL_UNIGRAM_BASE_BONUS (6000).
-        learner
-            .record_explicit_choice(None, "こうせき", "鉱石")
-            .unwrap();
-        let fresh = learner.snapshot_for("こうせき").unwrap();
-        assert_eq!(
-            fresh.segment_bonus(None, "こうせき", "鉱石", true, false),
-            PERSONAL_UNIGRAM_BASE_BONUS
-        );
-        assert_eq!(
-            fresh.segment_bonus(None, "こうせき", "鉱石", false, false),
-            PERSONAL_UNIGRAM_CROSS_BOUNDARY_BONUS
-        );
-
-        // Advance seq by 256 unrelated recordings -> age=256 halves 6000 -> 3000.
-        for i in 0..256u32 {
-            learner
-                .record_explicit_choice(None, &format!("よみ{i}"), "語")
-                .unwrap();
-        }
-        let aged = learner.snapshot_for("こうせき").unwrap();
-        assert_eq!(
-            aged.segment_bonus(None, "こうせき", "鉱石", true, false),
-            3_000
-        );
-
-        // Advance much further -> clamped at PERSONAL_UNIGRAM_MIN_BONUS (1800).
-        for i in 256..1000u32 {
-            learner
-                .record_explicit_choice(None, &format!("よみ{i}"), "語")
-                .unwrap();
-        }
-        let very_aged = learner.snapshot_for("こうせき").unwrap();
-        assert_eq!(
-            very_aged.segment_bonus(None, "こうせき", "鉱石", true, false),
-            PERSONAL_UNIGRAM_MIN_BONUS
-        );
-
-        // 1-step overwrite recovery immediately restores full 6000 bonus (age=0).
-        learner
-            .record_explicit_choice(None, "こうせき", "功績")
-            .unwrap();
-        let recovered = learner.snapshot_for("こうせき").unwrap();
-        assert_eq!(
-            recovered.segment_bonus(None, "こうせき", "功績", true, false),
-            PERSONAL_UNIGRAM_BASE_BONUS
-        );
-    }
-
-    #[test]
-    fn lru_bounds_unigrams_pairs_and_history() {
-        let learner = PersonalLearner::new();
-        for i in 0..(MAX_LEARNER_UNIGRAMS + 10) {
-            learner
-                .record_explicit_choice(None, &format!("単{i}"), "表")
-                .unwrap();
-        }
-        for i in 0..(MAX_LEARNER_PAIRS + 10) {
-            learner
-                .record_explicit_choice(Some(&format!("前{i}")), &format!("対{i}"), "表")
-                .unwrap();
-        }
-        let st = learner.stats().unwrap();
-        assert_eq!(st.unigram_count as usize, MAX_LEARNER_UNIGRAMS);
-        assert_eq!(st.pair_count as usize, MAX_LEARNER_PAIRS);
-        // Oldest entries (0..10) were evicted, newest retained.
-        assert!(learner.snapshot_for("単0").is_none());
-        assert!(learner
-            .snapshot_for(&format!("単{}", MAX_LEARNER_UNIGRAMS + 9))
-            .is_some());
-        assert!(learner.snapshot_for("対0").is_none());
-        assert!(learner
-            .snapshot_for(&format!("対{}", MAX_LEARNER_PAIRS + 9))
-            .is_some());
-
-        // Only MAX_LEARNER_HISTORY events can be undone.
-        let mut undone = 0;
-        while learner.forget_last().unwrap() {
-            undone += 1;
-        }
-        assert_eq!(undone, MAX_LEARNER_HISTORY);
-    }
-
-    #[test]
-    fn binary_format_roundtrips_deterministically_and_rejects_corruption() {
-        let learner = PersonalLearner::new();
-        learner
-            .record_explicit_choice(Some("宇宙"), "こうせき", "鉱石")
-            .unwrap();
-        learner
-            .record_explicit_choice(None, "かんじ", "幹事")
-            .unwrap();
-        learner
-            .record_explicit_choice(Some("宇宙"), "こうせき", "功績")
-            .unwrap();
-
-        let bytes = learner.to_bytes().unwrap();
-        assert_eq!(bytes, learner.to_bytes().unwrap());
-        assert_eq!(
-            PersonalLearner::check_header(&bytes).unwrap(),
-            bytes.len() as u64
-        );
-
-        let restored = PersonalLearner::from_bytes(&bytes).unwrap();
-        let st = restored.stats().unwrap();
-        assert_eq!(st.unigram_count, 1);
-        assert_eq!(st.pair_count, 1);
-        assert_eq!(st.revision, 0);
-        // History survives serialization so forget_last restores 鉱石 without
-        // disturbing the unigram table!
-        assert!(restored.forget_last().unwrap());
-        let snap = restored.snapshot_for("うちゅうこうせき").unwrap();
-        assert!(snap.unigram_entry("こうせき").is_none());
-        assert_eq!(snap.pair_entry("宇宙", "こうせき").unwrap().surface, "鉱石");
-        assert_eq!(
-            restored
-                .snapshot_for("かんじ")
-                .unwrap()
-                .unigram_entry("かんじ")
-                .unwrap()
-                .surface,
-            "幹事"
-        );
-
-        // Corruption checks: truncated, bad magic, unsupported version, bad checksum, trailing byte.
-        assert_eq!(
-            PersonalLearner::from_bytes(&bytes[..20]).err(),
-            Some(LearnerError::TooSmall)
-        );
-        assert_eq!(
-            PersonalLearner::from_bytes(&bytes[..bytes.len() - 1]).err(),
-            Some(LearnerError::SizeMismatch)
-        );
-        let mut bad_magic = bytes.clone();
-        bad_magic[0] = b'X';
-        assert_eq!(
-            PersonalLearner::from_bytes(&bad_magic).err(),
-            Some(LearnerError::BadMagic)
-        );
-        let mut bad_ver = bytes.clone();
-        bad_ver[at::VERSION..at::VERSION + 4].copy_from_slice(&2u32.to_le_bytes());
-        assert_eq!(
-            PersonalLearner::from_bytes(&bad_ver).err(),
-            Some(LearnerError::UnsupportedVersion(2))
-        );
-        let mut bad_csum = bytes.clone();
-        let last = bad_csum.len() - 1;
-        bad_csum[last] ^= 0xFF;
-        assert_eq!(
-            PersonalLearner::from_bytes(&bad_csum).err(),
-            Some(LearnerError::BadChecksum)
-        );
-        // Trailing garbage with updated file_size + checksum -> BadPayload.
-        let mut extra = bytes.clone();
-        extra.push(0);
-        let new_sz = extra.len() as u64;
-        extra[at::FILE_SIZE..at::FILE_SIZE + 8].copy_from_slice(&new_sz.to_le_bytes());
-        let new_sum = checksum(&extra[at::CHECKSUM_START..]);
-        extra[at::CHECKSUM..at::CHECKSUM + 8].copy_from_slice(&new_sum.to_le_bytes());
-        assert_eq!(
-            PersonalLearner::from_bytes(&extra).err(),
-            Some(LearnerError::BadPayload)
-        );
-    }
-}
+mod tests;

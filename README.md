@@ -10,21 +10,21 @@
 > **Website:** https://soh.elsoul.nl &nbsp;·&nbsp; **Roadmap:** [ROADMAP.md](ROADMAP.md) &nbsp;·&nbsp; **License:** [Apache-2.0](LICENSE) ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md))
 
 **Japanese input that reads intent — local-first Japanese IME in Rust with an on-device contextual LM for macOS, Linux & Windows.**  
-Fast, zero-network, open-source Japanese input method for **macOS (Apple Silicon / InputMethodKit)**, **Linux (Ubuntu 26.04 / IBus)**, and **Windows 10/11 (x64 / TSF)** — powered by a single memory-safe Rust core (`#![forbid(unsafe_code)]`), a `1,378,699`-entry reading-exact dictionary (`rules 15`), a local `102.4 MB` **100% Apache-2.0** quantized Llama language model (**`Soh-LM v5`** default; compact **`39.2 MB Soh-LM v1`** via `--v1`), and controllable, pollution-free personal learning.
+Fast, zero-network, open-source Japanese input method for **macOS (Apple Silicon / InputMethodKit)**, **Linux (Ubuntu 26.04 / IBus)**, and **Windows 10/11 (x64 / TSF)** — powered by a single memory-safe Rust core (`#![forbid(unsafe_code)]`), a `1,378,706`-entry reading-exact dictionary (`rules 15`), a local `102.4 MB` **100% Apache-2.0** quantized Llama language model (**`Soh-LM v5`** default; compact **`39.2 MB Soh-LM v1`** via `--v1`), and controllable, pollution-free personal learning.
 
 ---
 
-## Why Soh (`v0.8.0`)
+## Why Soh (`v0.8.1`)
 
 1. **Highest reported accuracy & lowest character error rate on [`AJIMEE-Bench`](https://github.com/azooKey/AJIMEE-Bench) — on pure CPU under 100% Apache-2.0**:
-   - Reaches **`87.0%` Acc@1 (`174/200`; `91.0%` context-free, `83.0%` with left context)** and **`1.36%` Micro CER (`0.0134` MinCER, `−80.2%` vs. Mozc OSS)** at a strict zero-learning baseline — surpassing reproduced OSS engines (`17.5%–52.0%`), Google CGI API (`54.0%`), cloud `GPT-4o` (`56.0%`), cloud `gpt-4.5-preview` (`80.5%`, `2.8%` CER), GPU `Zenzai small L=∞` (`80.0%`, `2.6%` CER), and `237.2 MB` Wikipedia-trained GPU `Zenzai medium` (`86.5%`, `1.7%` CER; `−20.0%` relative CER reduction at `< 44%` model footprint on pure CPU).
+   - Reaches **`87.0%` Acc@1 (`174/200`; `91.0%` context-free, `83.0%` with left context; `+B3` context-free `80.5%` [`161/200`])** and **`1.41%` Micro CER (`0.0136` MinCER, `−79.9%` vs. Mozc OSS)** at a strict zero-learning baseline — surpassing reproduced OSS engines (`17.5%–52.0%`), Google CGI API (`54.0%`), cloud `GPT-4o` (`56.0%`), cloud `gpt-4.5-preview` (`80.5%`, `2.8%` CER), GPU `Zenzai small L=∞` (`80.0%`, `2.6%` CER), and `237.2 MB` Wikipedia-trained GPU `Zenzai medium` (`86.5%`, `1.7%` CER; `−17.1%` relative CER reduction at `< 44%` model footprint on pure CPU).
    - Outperforms commercial Google Japanese Input (`77.9% → 97.8%`, `p = 1.23e-43`) and Apple Kotoeri (`90.2% → 97.8%`, `p = 3.16e-12`) across 786 controlled live macOS GUI conversions (`SohGuiBench`), while holding **`98.7%` (`602/610`)** on unseen general Japanese (`measured`) and **`100%` (`98/98`, `0` timeouts)** on `required`.
 2. **Sub-millisecond typing + ergonomics-grounded `80 ms` SIMD conversion**:
    - Character typing (`romaji → hiragana`) never invokes the LM (`< 1 ms` end-to-end).
    - Discrete `Space` conversion keeps everyday `≤ 20`-char phrases inside an HCI-grounded **`80 ms` core budget** (below the `100 ms` key-to-glass instantaneous threshold; scaling linearly up to `900 ms` on long multi-clause paragraphs), completing in **`~10.8–11.7 ms` `conv_p50` (`0/840` timeouts & `42.7 ms` `lm_p99` even at `vm.loadavg = 14.3–17.9`)** on Apple Silicon (2-worker P-core `TASK_FOREGROUND_APPLICATION` + `QOS_CLASS_USER_INTERACTIVE` hybrid `aarch64` NEON + Apple `Accelerate` AMX) and **`~13.3–15.4 ms` p50 (`0/820` timeouts at `loadavg = 13.0`)** on zero-dependency multi-threaded `x86_64` AVX2+FMA & `aarch64` NEON Linux/Windows, with immediate `< 1 ms` lattice fallback on expiry.
    - Cross-platform zero-copy read-only `mmap` (`PROT_READ` / `PAGE_READONLY` with clean PTE warm-up and automatic heap fallback, while keeping `#![forbid(unsafe_code)]` in `soh-core`) + a node-major dynamic-warm (`256 → 1,536`-node) `PrefixKvCache` reduces steady-state Dirty RAM by **`−83.9%` to `−89.6%`** (**`47.4 MiB`** macOS kernel `phys_footprint`, **`30.7 MiB`** Linux `Private_Dirty`) while sharing the `201.5 MiB` `.sohdict` + `.sohlm` image across clean OS page-cache pages.
 3. **Zero-hallucination reading-exact lattice (`rules 15`) + unified `ScoringContext` multi-pass `K ≤ 40 → 28 → 24` prefix-tree beam**:
-   - Combines `1,378,699` entries (Mozc OSS + `147,038` collision-safe & boundary-energy-guarded Tier-1/2/3 `SudachiDict 20261015` entries [`99.0%` `AJIMEE-Bench` DP recall] + `4,827` hiragana-indexed symbols [`€`, `→`, `±`] ranked ahead of emoji + `283`-entry Apache-2.0 technical/geographical lexicon + `22,050` `PairRanker` collocations across `835` groups, including grammar-table-driven inline ASCII identifier bridging such as `旧SWQoS 退役`) without ever banning valid words.
+   - Combines `1,378,706` entries (Mozc OSS + `147,038` collision-safe & boundary-energy-guarded Tier-1/2/3 `SudachiDict 20261015` entries [`99.0%` `AJIMEE-Bench` DP recall] + `4,827` hiragana-indexed symbols [`€`, `→`, `±`] ranked ahead of emoji + `283`-entry Apache-2.0 technical/geographical lexicon + `22,050` `PairRanker` collocations across `835` groups, including grammar-table-driven inline ASCII identifier bridging such as `旧SWQoS 退役`) without ever banning valid words.
    - Folds exact `BOS`/`EOS` CRF transitions into gauge-invariant nominal (`POS 12`) and single-kanji proper-noun (`POS 13`) heteronym priors, enumerates boundary-straddling compounds via two-state forward-backward DP, splices disjoint improving spans across unscored paths, deduplicates `(lm_u, target)` tree edges with CSR tile bucketing, skips Final Norm and `lm_head` across shared prefix tokens with an ephemeral RAII node-major `256 → 1,536`-node trie KV+LSE cache (`0` bytes retained on `Drop`), and resolves unpunctuated clause-final `しよう` vs. `使用` (`Skeetと同じにしよう`, while protecting `状況下` / `スポーツ化`).
 4. **192-char paragraph context, `Soh 英数` Direct-mode continuity & counterfactual typo recovery**:
    - Conditions **`Soh-LM v5`** (rank-`17` activation-covariance Null-Space 4-teacher `33B+13.7B+2×8B` Pure-Base PoE Llama) on up to `192` trailing paragraph characters — **including English/code typed via `Soh 英数` (Direct mode)** (`main に追いついて`) — while guarding against prior-sentence stale-topic echoes (`100%` blind adversarial non-pollution, `30/30`).
@@ -66,7 +66,7 @@ Install Soh (100% on-device Japanese IME, https://github.com/elsoul/soh/releases
 
 #### macOS (Apple Silicon, macOS 12+)
 
-Double-clicking **`Install Soh.pkg`** inside `Soh-0.8.0-arm64.dmg` installs `/Library/Input Methods/Soh.app` (upgrading any older release in place while preserving personal learning) and automatically opens **`Soh Easy Setup`** (`Soh かんたん初期設定`), which guides input-source activation, auto-detects when `Soh` is added, switches your active input to Soh, and provides an inline test typing box. Existing installs can also upgrade via `./scripts/upgrade-soh.sh --install` (enforcing SHA-256, Apple Team ID `WQKVF95A8W` notarization, and pre-install zero-network binary air-gap verification; see [docs/architecture/secure-updates.md](docs/architecture/secure-updates.md)).
+Double-clicking **`Install Soh.pkg`** inside `Soh-0.8.1-arm64.dmg` installs `/Library/Input Methods/Soh.app` (upgrading any older release in place while preserving personal learning) and automatically opens **`Soh Easy Setup`** (`Soh かんたん初期設定`), which guides input-source activation, auto-detects when `Soh` is added, switches your active input to Soh, and provides an inline test typing box. Existing installs can also upgrade via `./scripts/upgrade-soh.sh --install` (enforcing SHA-256, Apple Team ID `WQKVF95A8W` notarization, and pre-install zero-network binary air-gap verification; see [docs/architecture/secure-updates.md](docs/architecture/secure-updates.md)).
 
 **Build and install from source** (`./scripts/build-lm.sh --fetch` downloads the SHA-256 verified **102.4 MB 100% Apache-2.0 `Soh-LM v5`** default [falling back cleanly to `Soh-LM v4` / `Soh-LM v2` prior to `soh-lm-v5` release tag publication]; pass `--from-fp32` to recompile bit-for-bit from FP32 `safetensors` with Python 3, `--v4` for `Soh-LM v4`, `--v2` for `Soh-LM v2`, `--v1` for the compact 39.2 MB `Soh-LM v1`, or `--baseline-rinna` to reproduce the initial `rinna` baseline):
 
@@ -81,7 +81,7 @@ Double-clicking **`Install Soh.pkg`** inside `Soh-0.8.0-arm64.dmg` installs `/Li
 Then enable **both `Soh` and `Soh 英数`** in **System Settings → Keyboard → Text Input → Input Sources → Edit… → + → Japanese**.  
 > **Tip:** Using **`Soh 英数`** for alphanumeric input (instead of switching out to macOS `ABC`) keeps your preceding English/code tokens in Soh's ephemeral 192-character paragraph buffer, improving conversion accuracy on the Japanese phrase immediately following English text.
 
-**Build distributable installers (`target/packages/Soh-0.8.0-arm64.{pkg,dmg}`):**
+**Build distributable installers (`target/packages/Soh-0.8.1-arm64.{pkg,dmg}`):**
 
 ```bash
 ./macos/scripts/package-pkg.sh
@@ -90,7 +90,7 @@ Then enable **both `Soh` and `Soh 英数`** in **System Settings → Keyboard �
 
 #### Linux (Ubuntu 26.04 / IBus)
 
-After installing `soh-ibus_0.8.0_amd64.deb`, click **"Soh Easy Setup" (`Soh かんたん初期設定`)** in Ubuntu Applications (or run `soh-setup --yes` as your normal desktop user) to append Soh to GNOME Input Sources and activate IBus in one click.
+After installing `soh-ibus_0.8.1_amd64.deb`, click **"Soh Easy Setup" (`Soh かんたん初期設定`)** in Ubuntu Applications (or run `soh-setup --yes` as your normal desktop user) to append Soh to GNOME Input Sources and activate IBus in one click.
 
 To build from source (`sudo apt install build-essential pkg-config libibus-1.0-dev libglib2.0-dev`):
 
@@ -103,18 +103,18 @@ sudo ./linux/scripts/install.sh
 soh-setup --yes
 ```
 
-See [linux/README.md](linux/README.md) and [docs/architecture/linux-ibus.md](docs/architecture/linux-ibus.md). Package `.deb` (`target/packages/soh-ibus_0.8.0_<arch>.deb`) via `./linux/scripts/package-deb.sh`.
+See [linux/README.md](linux/README.md) and [docs/architecture/linux-ibus.md](docs/architecture/linux-ibus.md). Package `.deb` (`target/packages/soh-ibus_0.8.1_<arch>.deb`) via `./linux/scripts/package-deb.sh`.
 
 #### Windows 10/11 (x64 / TSF)
 
-> **Release status (`v0.8.0`):** Full native Windows 10/11 (x64) TSF source code, CI verification, branded HiDPI Inno Setup packaging, and 1-click Finish-page active-IME switching (`ActivateSohImeW`) are included in `v0.8.0`. The prebuilt Authenticode-signed **`Soh-0.8.0-x64-setup.exe`** (`ELSOUL LABO B.V.`) will be attached to the GitHub Release as soon as Microsoft Azure Artifact Signing identity validation completes; in the meantime you can build and package locally from source below.
+> **Release status (`v0.8.1`):** Full native Windows 10/11 (x64) TSF source code, CI verification, branded HiDPI Inno Setup packaging, and 1-click Finish-page active-IME switching (`ActivateSohImeW`) are included in `v0.8.1`. The prebuilt Authenticode-signed **`Soh-0.8.1-x64-setup.exe`** (`ELSOUL LABO B.V.`) will be attached to the GitHub Release as soon as Microsoft Azure Artifact Signing identity validation completes; in the meantime you can build and package locally from source below.
 
-Once published, run **`Soh-0.8.0-x64-setup.exe`** from [GitHub Releases](https://github.com/elsoul/soh/releases) (bundles `soh_tsf.dll`, `soh-server.exe` with static CRT / zero VC++ Redistributable required, `system.sohdict`, and `Soh-LM v5`) and click **Finish** with *"Set Soh as my active Japanese input method now"* checked (`Win + Space` switches anytime).
+Once published, run **`Soh-0.8.1-x64-setup.exe`** from [GitHub Releases](https://github.com/elsoul/soh/releases) (bundles `soh_tsf.dll`, `soh-server.exe` with static CRT / zero VC++ Redistributable required, `system.sohdict`, and `Soh-LM v5`) and click **Finish** with *"Set Soh as my active Japanese input method now"* checked (`Win + Space` switches anytime).
 
 ```powershell
 bash -lc "./scripts/fetch-dictionary.sh && ./scripts/build-dictionary.sh && ./scripts/build-lm.sh --fetch"
 pwsh -File windows/scripts/build.ps1
-pwsh -File windows/scripts/package-installer.ps1 -Version 0.8.0
+pwsh -File windows/scripts/package-installer.ps1 -Version 0.8.1
 ```
 
 See [windows/README.md](windows/README.md) and [docs/architecture/windows-tsf.md](docs/architecture/windows-tsf.md).
@@ -128,7 +128,7 @@ All conversion benchmarks below run with personal learning disabled (strict zero
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks/soh-progression-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="assets/benchmarks/soh-progression-light.png">
-  <img alt="Soh v0.1.0 to v0.8.0 Stepwise Accuracy and MinCER Trajectory on AJIMEE-Bench under <= 102.4 MB / <= 80 ms CPU budget" src="assets/benchmarks/soh-progression-light.png" width="100%">
+  <img alt="Soh v0.1.0 to v0.8.1 Stepwise Accuracy and MinCER Trajectory on AJIMEE-Bench under <= 102.4 MB / <= 80 ms CPU budget" src="assets/benchmarks/soh-progression-light.png" width="100%">
 </picture>
 
 ### 1. External Public Benchmark: [`AJIMEE-Bench`](https://github.com/azooKey/AJIMEE-Bench) (`JWTD_v2/v1`, 200 cases)
@@ -147,12 +147,12 @@ All conversion benchmarks below run with personal learning disabled (strict zero
 | Soh `v0.5.0` (+ Gauge CRF & 2-Stage Beam, `v2`) | 100% Apache-2.0 · CPU `K≤16/9` | 83.5% (167/200) | 86.0% | 81.0% | `0.0177` (`1.93%`) | `42.41 / 65.85 ms` |
 | Soh `v0.6.0` (`Soh-LM v2` + `K≤40/28/24` Beam) | 100% Apache-2.0 · CPU Beam | 86.0% (172/200) | 89.0% | 83.0% | `0.0148` (`1.51%`) | `63.12 / 283.65 ms` |
 | Soh `v0.6.0` (`Soh-LM v4` 33B-PoE + `rules 14`) | 100% Apache-2.0 · CPU Beam | 86.5% (173/200) | 90.0% | 83.0% | `0.0138` (`1.46%`) | `58.18 / 244.02 ms` |
-| Soh `v0.8.0` (`Soh-LM v5` + `rules 15`, `+B3` no ctx) | 100% Apache-2.0 · CPU Beam | 79.5% (159/200) | **91.0%** | 68.0% | `0.0300` (`2.09%`) | `54.3 / 203.9 ms` |
-| **Soh `v0.8.0` (`Soh-LM v5` 102.4 MB + `rules 15`, Full)** | **100% Apache-2.0 · CPU Beam** | **87.0% (174/200)** | **91.0%** | **83.0%** | **`0.0134` (`1.36%`)** | **`59.4 / 236.5 ms`** |
+| Soh `v0.8.1` (`Soh-LM v5` + `rules 15`, `+B3` no ctx) | 100% Apache-2.0 · CPU Beam | 80.5% (161/200) | **91.0%** | 70.0% | `0.0288` (`2.05%`) | `55.4 / 212.2 ms` |
+| **Soh `v0.8.1` (`Soh-LM v5` 102.4 MB + `rules 15`, Full)** | **100% Apache-2.0 · CPU Beam** | **87.0% (174/200)** | **91.0%** | **83.0%** | **`0.0136` (`1.41%`)** | **`57.6 / 226.0 ms`** |
 
 > **Comparison against published external systems on identical `AJIMEE-Bench` (`JWTD_v2/v1`, `n = 200`, `Micro CER = sum(EditDistance) / sum(Length)`):**  
 > Miwa & Takahashi ([NLP2025 `P1-19`](https://www.anlp.jp/proceedings/annual_meeting/2025/pdf_dir/P1-19.pdf); [Sakura Knowledge 2025](https://knowledge.sakura.ad.jp/42901/)) report `gpt-4o-mini` (`19.0%` Acc@1, `21.8%` Micro CER), `Google Japanese Input` Web CGI API (`54.0%`, `6.7%`), `gpt-4o-2024-08-06` (`56.0%`, `7.7%`), `Zenzai xsmall` 19.9 MB GPU CC BY-SA 4.0 (`66.5%`, `4.6%`), `Zenzai small` 72.3 MB GPU CC BY-SA 4.0 (`L=1/2/3`: `69.5% / 75.5% / 77.0%`, `3.9–3.3%` CER; unbounded `L=∞`: `80.0%`, `2.6%` CER, `6.0 ms/char`, trained directly on Japanese Wikipedia), `gpt-4.5-preview` frontier cloud LLM (`80.5%`, `2.8%`), and `237.2 MB` GPU `Zenzai medium L=∞` (`86.5%`, `1.7%` CER); Elvez ([IXV-LM 2026](https://github.com/elvezjp/ixv-lm), 91.6M CC BY-SA 4.0) self-reports `73.0%`.  
-> Under **100% Apache-2.0 licensing, pure CPU execution (`0 B` network, `0` Wikipedia in distillation)**, **`Soh v0.8.0`** (`102.4 MB` `Soh-LM v5` + `rules 15`) reaches **`87.0%` Acc@1 (`174/200`, 95% CI `81.6–91.0%`; `no_ctx` `91.0%` [`0.0104`], `with_ctx` `83.0%` [`0.0164`])** and **`1.36%` Micro CER (`0.0134` MinCER, `−80.2%` vs. Mozc OSS)** — **achieving the highest reported Acc@1 and lowest Micro CER across all published `AJIMEE-Bench` evaluations, surpassing `237.2 MB` GPU `Zenzai medium` (`86.5%`, `1.7%` CER; `−20.0%` relative CER) at `< 44%` model footprint on pure CPU** (noting `n = 200` binomial CIs, distinct Apache-2.0 CPU lattice vs. CC BY-SA 4.0 GPU generative regimes, and upstream base-model Wikipedia pretraining).
+> Under **100% Apache-2.0 licensing, pure CPU execution (`0 B` network, `0` Wikipedia in distillation)**, **`Soh v0.8.1`** (`102.4 MB` `Soh-LM v5` + `rules 15`) reaches **`87.0%` Acc@1 (`174/200`, 95% CI `81.6–91.0%`; `no_ctx` `91.0%` [`0.0108`], `with_ctx` `83.0%` [`0.0164`]; `+B3` `80.5%` [`161/200`])** and **`1.41%` Micro CER (`0.0136` MinCER, `−79.9%` vs. Mozc OSS)** — **achieving the highest reported Acc@1 and lowest Micro CER across all published `AJIMEE-Bench` evaluations, surpassing `237.2 MB` GPU `Zenzai medium` (`86.5%`, `1.7%` CER; `−17.1%` relative CER) at `< 44%` model footprint on pure CPU** (noting `n = 200` binomial CIs, distinct Apache-2.0 CPU lattice vs. CC BY-SA 4.0 GPU generative regimes, and upstream base-model Wikipedia pretraining).
 
 Reproduce locally on Apple Silicon / Linux / Windows:
 
@@ -165,9 +165,9 @@ VECLIB_MAXIMUM_THREADS=1 cargo run --release -p soh-lm --example eval_ajimee -- 
   --items downloads/ajimee-bench/JWTD_v2/v1/evaluation_items.json
 ```
 
-### 2. Companion Non-Regression, Typo-Safety & Blind Holdout Gates (`v0.8.0`, `Soh-LM v5`)
+### 2. Companion Non-Regression, Typo-Safety & Blind Holdout Gates (`v0.8.1`, `Soh-LM v5`)
 
-| Suite (`C ABI v6`, Apple M2 Max & Linux x86\_64) | `v0.8.0` Result | Key Verified Invariant |
+| Suite (`C ABI v6`, Apple M2 Max & Linux x86\_64) | `v0.8.1` Result | Key Verified Invariant |
 | --- | ---: | --- |
 | `required` general grammar (`n = 98`) | **`98/98` (`100.0%`)** | `0` LM timeouts, `~11.7 ms` idle `conv_p50` |
 | `measured` unseen general Japanese (`n = 610`) | **`602/610` (`98.7%`)** | `+31/-1` over static base (`572/610`), `0` timeouts even at `loadavg = 11–13` |
@@ -192,7 +192,7 @@ We ship in strict priority order of user value:
 - **`v0.1.0`–`v0.5.0` (Shipped)**: Memory-safe Rust core + `39.2 MB` `Soh-LM v1` (`73.0%` `AJIMEE`), `102.4 MB` 100% Apache-2.0 `Soh-LM v2` + Apple-notarized `.dmg`/`.pkg` + Ubuntu `.deb` + stray-consonant recovery (`77.5%`), native Windows 10/11 TSF IME + clause-final disambiguation + 3-OS security/UX hardening (`v0.3.x`), diverse `K ≤ 13` confusion-set decoder + 3-OS 1-Click Easy Setup Wizards (`80.5%`, `v0.4.0`), and gauge-invariant CRF priors + 2-stage coupled beam + V-C reverse-typo rescue + zero-network update channels (`83.5%`, `v0.5.0`).
 - **`v0.6.0` (Shipped)**: Cross-platform hybrid NEON/AMX + AVX2+FMA `LmPool` (`11.7 ms` p50), 192-char `K ≤ 40 → 28 → 24` paragraph beam, boundary-crossing DP, subterm/sibling `WorkContext`, 1,536-node trie KV+LSE cache, `rules 14`, and 4-teacher 33B-PoE `Soh-LM v4` (`86.5%` / `1.46%` CER).
 - **`v0.7.0`–`v0.7.2` (Shipped)**: `rules 15` energy-guarded `SudachiDict` Tier-3 recall (`1.38M` entries, `99.0%` DP recall), `.sohlm v3` sub-byte fused SIMD kernels (L1d-resident `x86_64` AVX2+FMA `3×4` M-outer panels + `aarch64` NEON), prior-clause passive-`B2` guard, rank-`17` activation-covariance Null-Space **`Soh-LM v5`** (**`87.0%` `AJIMEE-Bench` [`91.0%` `no_ctx`] / `1.36%` Micro CER — #1 across all published systems**), candidate hygiene, and BOS `▁` subword-heteronym hijack calibration (`+B3` `79.5%`).
-- **`v0.8.0` (Current)**: Cross-platform 3-OS zero-copy read-only `mmap` (`PROT_READ` / `PAGE_READONLY` with `#![forbid(unsafe_code)]` preserved in `soh-core`) + node-major dynamic-warm (`256 → 1,536`-node) `PrefixKvCache` cutting Dirty RAM from `294 MiB` to **`47.4 MiB`** on macOS (`−83.9%`) and **`30.7 MiB`** on Linux (`−89.6%`); unified `ScoringContext` across Stage-4 beam, Stage-5/7 vetoes, and counterfactual typo rescue; grammar-table-driven inline ASCII identifier collocation bridging (`旧SWQoS 退役`, `旧 v0.7.2 退役`, `旧 .sohlm の退役`); and dual-P-core AMX `Soh-LM v5` scheduling (`TASK_FOREGROUND_APPLICATION`) + `(lm_u, target)` tree-edge deduplication & CSR tile bucketing + load-adaptive multi-pass beam budgets achieving **`0` timeouts** under heavy workstation CPU saturation (`vm.loadavg = 13–17.9`).
+- **`v0.8.0`–`v0.8.1` (Current)**: Cross-platform 3-OS zero-copy read-only `mmap` (`PROT_READ` / `PAGE_READONLY` with `#![forbid(unsafe_code)]` preserved in `soh-core`) + node-major dynamic-warm (`256 → 1,536`-node) `PrefixKvCache` cutting Dirty RAM from `294 MiB` to **`47.4 MiB`** on macOS (`−83.9%`) and **`30.7 MiB`** on Linux (`−89.6%`); unified `ScoringContext` across Stage-4 beam, Stage-5/7 vetoes, and counterfactual typo rescue; grammar-table-driven inline ASCII identifier collocation bridging (`旧SWQoS 退役`, `旧 v0.7.2 退役`, `旧 .sohlm の退役`); dual-P-core AMX `Soh-LM v5` scheduling (`TASK_FOREGROUND_APPLICATION`) + `(lm_u, target)` tree-edge deduplication & CSR tile bucketing + load-adaptive multi-pass beam budgets achieving **`0` timeouts** under heavy workstation CPU saturation (`vm.loadavg = 13–17.9`); and in **`v0.8.1`**, continuous `SudachiDict`-anchored 1-kanji heteronym/unigram cost calibration (`図が` vs. `*頭が`, `社が` vs. `*車が`, `癖が` vs. `*壁が`, `*解` compounds, and `M4` context-pair generalization without banning valid homophones), lifting context-free `+B3` `AJIMEE-Bench` to **`80.5%` (`161/200`)** while holding `Full` at **`87.0%` (`174/200`)**.
 - **Next (`v0.8.x+` → `v0.9` → `v1.0+`)**: Next-gen Apache-2.0 Pure-Base Japanese-CPT teacher distillation & QAT 4–5 bit `d = 1024` vessels toward `90%+` overall `AJIMEE-Bench` (`v0.8.x+`), **`Soh Voice` & Embedded App SDK (`v0.9`)**, and **Standalone `Soh for iOS` Keyboard (`v1.0+`)**. See **[ROADMAP.md](ROADMAP.md)**.
 
 ---

@@ -1089,7 +1089,7 @@ target_surface	target_reading	cue_surface	cue_reading	position	weight	group
 掛ける	かける	アイロン	あいろん	either	3	かける
 掛ける	かける	迷惑	めいわく	either	3	かける
 掛ける	かける	負担	ふたん	either	3	かける
-掛ける	かける	時間	じかん	either	3	かける
+掛ける	かける	時間	じかん	either	1	かける
 掛ける	かける	費用	ひよう	either	3	かける
 掛ける	かける	言葉	ことば	either	3	かける
 掛ける	かける	声	こえ	either	3	かける
@@ -10783,6 +10783,7 @@ target_surface	target_reading	cue_surface	cue_reading	position	weight	group
 量	りょう	増やす	ふやす	after	3	りょう
 量	りょう	減らす	へらす	after	3	りょう
 量	りょう	調整	ちょうせい	after	3	りょう
+量	りょう	組む	くむ	after	2	りょう
 量	りょう	質	しつ	either	3	りょう
 量	りょう	分量	ぶんりょう	either	3	りょう
 量	りょう	適量	てきりょう	either	3	りょう

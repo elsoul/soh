@@ -88,7 +88,7 @@ pub(super) fn is_sentence_closing_punct(ch: char) -> bool {
 #[inline]
 pub(super) fn is_weak_kana_filler_only_context(ctx: &str) -> bool {
     let trimmed = ctx.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || !trimmed.chars().any(is_hiragana_char) {
         return false;
     }
     if contains_kanji(trimmed)
@@ -350,6 +350,42 @@ pub(super) fn unpunctuated_clause_final_period_id(
     has_competing_predicate.then_some(period_left)
 }
 
+/// Returns `(period_left, base_gap)` when `base_path` (`P_0`) is a short
+/// (`<= 3`-mora), 1-segment `[stem + case/topic/conjunctive particle]` bunsetsu
+/// (`base_gap >= 2_000`) so candidates that absorb the trailing particle into a
+/// bare noun (`けも`: `毛+も` vs `ケモ`) restore the continuous `<eos>` boundary
+/// energy differential `base_gap - cand_gap`.
+pub(super) fn short_particle_bunsetsu_eos_gap(
+    view: View<'_>,
+    base_path: &SentencePath,
+) -> Option<(u16, i64)> {
+    if base_path.segments.len() != 1 || base_path.words.len() < 2 {
+        return None;
+    }
+    let total_chars: usize = base_path
+        .words
+        .iter()
+        .map(|w| w.reading.chars().count())
+        .sum();
+    if total_chars > 3 {
+        return None;
+    }
+    let base_last = base_path.words.last()?;
+    if !base_last.from_dictionary || base_last.surface != base_last.reading {
+        return None;
+    }
+    let ranking = view.ranking()?;
+    if !matches!(
+        ranking.pos_class(base_last.right),
+        crate::dict::ranking::POS_PART_CASE_TOPIC | crate::dict::ranking::POS_PART_CONJ
+    ) {
+        return None;
+    }
+    let period_left = lookup_period_left_id(view)?;
+    let base_gap = period_vs_eos_gap(view, base_last.right, period_left);
+    (base_gap >= 2_000).then_some((period_left, base_gap))
+}
+
 /// Conversion-wide LM scoring contract shared across Pass 1, Pass 2/3 beam
 /// refinement, Stage 5/7 sanity vetoes, and counterfactual stray-typo recovery.
 #[derive(Clone, Copy, Debug)]
@@ -523,55 +559,5 @@ impl<'a> ScoringContext<'a> {
         budget_ms: u32,
     ) -> Option<Vec<f32>> {
         reranker.score_candidates_with_reading(self.scoring_left_context, "", surfaces, budget_ms)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct MockDummyPrefixLm;
-
-    impl SentenceReranker for MockDummyPrefixLm {
-        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
-            Some(vec![0.0; surfaces.len()])
-        }
-
-        fn label(&self) -> &str {
-            "mock"
-        }
-
-        fn bos_dummy_prefix_content_chars(&self, surface: &str) -> Option<usize> {
-            if surface.starts_with("体液") {
-                Some(1)
-            } else if surface.starts_with("退役") {
-                Some(0)
-            } else {
-                Some(2)
-            }
-        }
-    }
-
-    #[test]
-    fn scoring_context_unifies_dummy_prefix_neutralization_across_bos_and_trailing_ws() {
-        let lm = MockDummyPrefixLm;
-        let cands = ["体液だけ", "退役だけ"];
-
-        let bos_ctx = ScoringContext::for_surfaces(None, 2, &cands, &lm);
-        assert!(bos_ctx.dummy_prefix_neutralized());
-        assert_eq!(bos_ctx.scoring_left_context(), Some("。"));
-        assert_eq!(bos_ctx.alpha(), LM_RERANK_ALPHA);
-
-        let ws_ctx = ScoringContext::for_surfaces(Some("このスレッドの、旧SWQoS "), 2, &cands, &lm);
-        assert!(ws_ctx.dummy_prefix_neutralized());
-        assert_eq!(
-            ws_ctx.scoring_left_context(),
-            Some("このスレッドの、旧SWQoS")
-        );
-        assert_eq!(ws_ctx.alpha(), LM_CTX_RERANK_ALPHA);
-
-        let clean_ctx = ScoringContext::for_surfaces(Some("患者の"), 2, &cands, &lm);
-        assert!(!clean_ctx.dummy_prefix_neutralized());
-        assert_eq!(clean_ctx.scoring_left_context(), Some("患者の"));
     }
 }

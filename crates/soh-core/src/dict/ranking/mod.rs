@@ -20,7 +20,8 @@
 //!                            bit 16 = FLAG_DECOMPOSE (default 1),
 //!                            bit 17 = FLAG_GUARD_TE_AUX (default 1),
 //!                            bit 18 = FLAG_MORPHOSYNTAX (v2 only, default 1),
-//!                            bits 19..32 = reserved (0)
+//!                            bit 19 = FLAG_HETERONYM_PRIORS (v2 only),
+//!                            bits 20..32 = reserved (0)
 //!  -- version 2 extension (20 bytes) --
 //!  36   4  pos_class_count u32
 //!  40   4  w_invalid_hojo i32 (default 1200)
@@ -41,7 +42,10 @@
 //!                     target_id u32, cue_id u32, w_before u8 (0..=3),
 //!                     w_after u8 (0..=3), pad u16 (0)
 //!   5. string_pool    deduplicated UTF-8 bytes (padded to 4-byte boundary in v2)
-//!   6. pos_classes    (v2 only) pos_class_count x 1 byte (each in 0..=13)
+//!   6. heteronym_priors (v2 FLAG_HETERONYM_PRIORS only):
+//!                     hp_count x 12 bytes (codepoint u32, read_off u32,
+//!                     read_len u16, delta_cost u16) + trailing hp_count u32
+//!   7. pos_classes    (v2 only) pos_class_count x 1 byte (each in 0..=13)
 //! ```
 //!
 //! Opening a dictionary parses only the mini-header and computes the slice
@@ -65,6 +69,7 @@ pub const DEFAULT_WINDOW: u16 = 3;
 pub const FLAG_DECOMPOSE: u32 = 1 << 16;
 pub const FLAG_GUARD_TE_AUX: u32 = 1 << 17;
 pub const FLAG_MORPHOSYNTAX: u32 = 1 << 18;
+pub const FLAG_HETERONYM_PRIORS: u32 = 1 << 19;
 pub const MAX_WEIGHT: u8 = 3;
 
 /// Default morphosyntactic structural penalty weights (System A).
@@ -73,7 +78,7 @@ pub const DEFAULT_W_BOS_FUNC: i32 = 800;
 pub const DEFAULT_W_DANGLING_GARU: i32 = 1_200;
 pub const DEFAULT_W_MID_SHUJOSHI: i32 = 800;
 
-/// Compact per-POS-id structural classes (`0..=12`) for morphosyntactic
+/// Compact per-POS-id structural classes (`0..=13`) for morphosyntactic
 /// penalties (System A) and gauge-invariant cross-POS nominal heteronym priors.
 /// Any POS id outside the table maps to [`POS_OTHER`].
 pub const POS_OTHER: u8 = 0;
@@ -96,7 +101,7 @@ pub const POS_PROPER_NOUN: u8 = 13;
 pub const MAX_POS_CLASS: u8 = POS_PROPER_NOUN;
 
 const KNOWN_FLAGS_MASK_V1: u32 = 0x0000_FFFF | FLAG_DECOMPOSE | FLAG_GUARD_TE_AUX;
-const KNOWN_FLAGS_MASK_V2: u32 = KNOWN_FLAGS_MASK_V1 | FLAG_MORPHOSYNTAX;
+const KNOWN_FLAGS_MASK_V2: u32 = KNOWN_FLAGS_MASK_V1 | FLAG_MORPHOSYNTAX | FLAG_HETERONYM_PRIORS;
 
 pub(crate) const RANKING_HEADER_SIZE_V1: usize = 36;
 pub(crate) const RANKING_HEADER_SIZE_V2: usize = 56;
@@ -104,6 +109,7 @@ pub(crate) const WORD_RECORD: usize = 16;
 pub(crate) const STEM_RECORD: usize = 12;
 pub(crate) const WORD_REF_RECORD: usize = 4;
 pub(crate) const PAIR_RECORD: usize = 12;
+pub(crate) const HETERONYM_PRIOR_RECORD: usize = 12;
 
 /// Configuration stored in `section::RANKING`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +173,17 @@ pub struct RankingPreference {
     pub surface: String,
     pub reading: String,
     pub weight: u8,
+}
+
+/// One 1-kanji standalone reading-prior cost delta (`>= 1`, in Mozc cost units)
+/// derived from Apache-2.0 `SudachiDict` standalone `普通名詞` frequencies to
+/// recover true `P(reading | surface)` log-odds where MeCab compound splitting
+/// flattened Mozc's standalone 1-kanji unigram costs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeteronymReadingPrior {
+    pub surface: char,
+    pub reading: String,
+    pub delta_cost: u16,
 }
 
 /// Uncompiled ranking table inputs attached to [`super::compile::Parts`].
@@ -254,6 +271,8 @@ pub(crate) struct RankingLayout {
     pub stem_word_refs: Range<usize>,
     pub pairs: Range<usize>,
     pub string_pool: Range<usize>,
+    pub heteronym_priors: Range<usize>,
+    pub heteronym_prior_count: u32,
     pub pos_classes: Range<usize>,
 }
 
@@ -331,16 +350,41 @@ impl RankingLayout {
             return Err(bad);
         }
 
-        let (string_pool, pos_classes) = if version == RANKING_VERSION {
-            let pos_len = pos_class_count as usize;
-            let pos_start = section.len().checked_sub(pos_len).ok_or(bad)?;
-            if pos_start < pairs_end || !pos_start.is_multiple_of(4) {
-                return Err(bad);
-            }
-            (pairs_end..pos_start, pos_start..section.len())
-        } else {
-            (pairs_end..section.len(), 0..0)
-        };
+        let (string_pool, heteronym_priors, heteronym_prior_count, pos_classes) =
+            if version == RANKING_VERSION {
+                let pos_len = pos_class_count as usize;
+                let pos_start = section.len().checked_sub(pos_len).ok_or(bad)?;
+                if pos_start < pairs_end || !pos_start.is_multiple_of(4) {
+                    return Err(bad);
+                }
+                if window_and_flags & FLAG_HETERONYM_PRIORS != 0 {
+                    let count_off = pos_start.checked_sub(4).ok_or(bad)?;
+                    if count_off < pairs_end {
+                        return Err(bad);
+                    }
+                    let hp_count = u32_at(section, count_off).ok_or(bad)?;
+                    if hp_count == 0 {
+                        return Err(bad);
+                    }
+                    let hp_bytes = (hp_count as usize)
+                        .checked_mul(HETERONYM_PRIOR_RECORD)
+                        .ok_or(bad)?;
+                    let hp_start = count_off.checked_sub(hp_bytes).ok_or(bad)?;
+                    if hp_start < pairs_end || !hp_start.is_multiple_of(4) {
+                        return Err(bad);
+                    }
+                    (
+                        pairs_end..hp_start,
+                        hp_start..count_off,
+                        hp_count,
+                        pos_start..section.len(),
+                    )
+                } else {
+                    (pairs_end..pos_start, 0..0, 0, pos_start..section.len())
+                }
+            } else {
+                (pairs_end..section.len(), 0..0, 0, 0..0)
+            };
 
         let morphosyntax = version == RANKING_VERSION
             && (window_and_flags & FLAG_MORPHOSYNTAX != 0)
@@ -374,6 +418,8 @@ impl RankingLayout {
             stem_word_refs: stems_end..refs_end,
             pairs: refs_end..pairs_end,
             string_pool,
+            heteronym_priors,
+            heteronym_prior_count,
             pos_classes,
         })
     }
@@ -470,7 +516,7 @@ impl<'a> RankingView<'a> {
             .unwrap_or(&[])
     }
 
-    /// O(1) lookup of the morphosyntactic class (`0..=12`) for a dictionary
+    /// O(1) lookup of the morphosyntactic class (`0..=13`) for a dictionary
     /// POS id. Out-of-range ids (or v1 ranking tables) map to [`POS_OTHER`].
     #[inline]
     pub fn pos_class(&self, id: u16) -> u8 {
@@ -505,6 +551,47 @@ impl<'a> RankingView<'a> {
         self.section
             .get(self.layout.string_pool.clone())
             .unwrap_or(&[])
+    }
+
+    fn heteronym_priors_bytes(&self) -> &'a [u8] {
+        self.section
+            .get(self.layout.heteronym_priors.clone())
+            .unwrap_or(&[])
+    }
+
+    /// Binary-search lookup of the calibrated 1-kanji standalone reading-prior
+    /// delta (`>= 1` Mozc cost units, or `0` if uncalibrated) for `(surface, reading)`.
+    pub fn heteronym_prior_delta(&self, surface: char, reading: &str) -> u16 {
+        let count = self.layout.heteronym_prior_count;
+        if count == 0 || reading.is_empty() {
+            return 0;
+        }
+        let priors = self.heteronym_priors_bytes();
+        let target_cp = surface as u32;
+        let target_read = reading.as_bytes();
+        let mut low = 0u32;
+        let mut high = count;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let at = mid as usize * HETERONYM_PRIOR_RECORD;
+            let (Some(cp), Some(r_off), Some(r_len), Some(delta)) = (
+                u32_at(priors, at),
+                u32_at(priors, at + 4),
+                u16_at(priors, at + 8),
+                u16_at(priors, at + 10),
+            ) else {
+                return 0;
+            };
+            let Some(r_bytes) = self.pool_slice(r_off, r_len) else {
+                return 0;
+            };
+            match cp.cmp(&target_cp).then_with(|| r_bytes.cmp(target_read)) {
+                std::cmp::Ordering::Less => low = mid + 1,
+                std::cmp::Ordering::Greater => high = mid,
+                std::cmp::Ordering::Equal => return delta,
+            }
+        }
+        0
     }
 
     fn pool_slice(&self, offset: u32, len: u16) -> Option<&'a [u8]> {
@@ -726,7 +813,7 @@ impl<'a> RankingView<'a> {
             previous_pair = Some(key);
         }
 
-        // 4. Verify v2 morphosyntax table alignment, bounds, and class range.
+        // 4. Verify v2 morphosyntax & optional 1-kanji heteronym-prior tables.
         if info.version == RANKING_VERSION {
             let pos = self.section.get(self.layout.pos_classes.clone())?;
             if !self.layout.pos_classes.start.is_multiple_of(4)
@@ -738,6 +825,35 @@ impl<'a> RankingView<'a> {
                 || pos.iter().any(|&c| c > MAX_POS_CLASS)
             {
                 return None;
+            }
+            let hp_count = self.layout.heteronym_prior_count;
+            if hp_count > 0 {
+                let priors = self.section.get(self.layout.heteronym_priors.clone())?;
+                if !self.layout.heteronym_priors.start.is_multiple_of(4)
+                    || priors.len() != (hp_count as usize) * HETERONYM_PRIOR_RECORD
+                {
+                    return None;
+                }
+                let mut prev_hp: Option<(u32, &[u8])> = None;
+                for i in 0..hp_count {
+                    let at = i as usize * HETERONYM_PRIOR_RECORD;
+                    let cp = u32_at(priors, at)?;
+                    let r_off = u32_at(priors, at + 4)?;
+                    let r_len = u16_at(priors, at + 8)?;
+                    let delta = u16_at(priors, at + 10)?;
+                    let ch = char::from_u32(cp)?;
+                    let r_bytes = self.pool_slice(r_off, r_len)?;
+                    let r_str = std::str::from_utf8(r_bytes).ok()?;
+                    if ch.is_control()
+                        || r_str.is_empty()
+                        || r_str.chars().any(char::is_control)
+                        || delta == 0
+                        || prev_hp.is_some_and(|(p_cp, p_rb)| (p_cp, p_rb) >= (cp, r_bytes))
+                    {
+                        return None;
+                    }
+                    prev_hp = Some((cp, r_bytes));
+                }
             }
         }
         Some(())
@@ -758,11 +874,23 @@ fn check_text(text: &str) -> Result<(), BuildError> {
 /// Returns an empty `Vec` when `pairs`, `preferences`, and `pos_classes` are
 /// all empty. Encodes `ranking_version = 1` when `pos_classes` is empty, and
 /// `ranking_version = 2` when `pos_classes` is non-empty.
+#[cfg(test)]
 pub(crate) fn encode(parts: &RankingParts) -> Result<Vec<u8>, BuildError> {
-    if parts.pairs.is_empty() && parts.preferences.is_empty() && parts.pos_classes.is_empty() {
+    encode_with_heteronym_priors(parts, &[])
+}
+
+pub(crate) fn encode_with_heteronym_priors(
+    parts: &RankingParts,
+    heteronym_priors: &[HeteronymReadingPrior],
+) -> Result<Vec<u8>, BuildError> {
+    if parts.pairs.is_empty()
+        && parts.preferences.is_empty()
+        && parts.pos_classes.is_empty()
+        && heteronym_priors.is_empty()
+    {
         return Ok(Vec::new());
     }
-    let has_v2 = !parts.pos_classes.is_empty();
+    let has_v2 = !parts.pos_classes.is_empty() || !heteronym_priors.is_empty();
     if has_v2 {
         let cfg = parts.config;
         if cfg.w_invalid_hojo < 0
@@ -934,6 +1062,34 @@ pub(crate) fn encode(parts: &RankingParts) -> Result<Vec<u8>, BuildError> {
         pair_bytes.extend_from_slice(&0u16.to_le_bytes());
     }
 
+    let mut hp_map: HashMap<(u32, &str), u16> = HashMap::new();
+    for hp in heteronym_priors {
+        if hp.surface.is_control() || hp.delta_cost == 0 {
+            return Err(BuildError::BadRanking);
+        }
+        check_text(&hp.reading)?;
+        let slot = hp_map
+            .entry((hp.surface as u32, hp.reading.as_str()))
+            .or_insert(0);
+        *slot = (*slot).max(hp.delta_cost);
+    }
+    let mut sorted_hp: Vec<(u32, &str, u16)> =
+        hp_map.into_iter().map(|((cp, r), d)| (cp, r, d)).collect();
+    sorted_hp.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
+    });
+    let hp_count = narrow(sorted_hp.len())?;
+    let mut hp_bytes: Vec<u8> = Vec::with_capacity(sorted_hp.len() * HETERONYM_PRIOR_RECORD);
+    for (cp, r_str, delta) in &sorted_hp {
+        let r_off = intern_str(r_str, &mut string_pool, &mut pool_offsets)?;
+        let r_len = u16::try_from(r_str.len()).map_err(|_| BuildError::TextTooLong)?;
+        hp_bytes.extend_from_slice(&cp.to_le_bytes());
+        hp_bytes.extend_from_slice(&r_off.to_le_bytes());
+        hp_bytes.extend_from_slice(&r_len.to_le_bytes());
+        hp_bytes.extend_from_slice(&delta.to_le_bytes());
+    }
+
     let config = parts.config;
     let mut window_and_flags = u32::from(config.window);
     if config.decompose {
@@ -942,8 +1098,11 @@ pub(crate) fn encode(parts: &RankingParts) -> Result<Vec<u8>, BuildError> {
     if config.guard_te_aux {
         window_and_flags |= FLAG_GUARD_TE_AUX;
     }
-    if has_v2 && config.morphosyntax {
+    if has_v2 && config.morphosyntax && !parts.pos_classes.is_empty() {
         window_and_flags |= FLAG_MORPHOSYNTAX;
+    }
+    if has_v2 && hp_count > 0 {
+        window_and_flags |= FLAG_HETERONYM_PRIORS;
     }
 
     let version = if has_v2 {
@@ -961,6 +1120,7 @@ pub(crate) fn encode(parts: &RankingParts) -> Result<Vec<u8>, BuildError> {
     } else {
         0
     };
+    let hp_footer_len = if hp_count > 0 { hp_bytes.len() + 4 } else { 0 };
     let total_size = header_size
         + word_bytes.len()
         + stem_bytes.len()
@@ -968,6 +1128,7 @@ pub(crate) fn encode(parts: &RankingParts) -> Result<Vec<u8>, BuildError> {
         + pair_bytes.len()
         + string_pool.len()
         + pool_pad
+        + hp_footer_len
         + parts.pos_classes.len();
     let mut out = Vec::with_capacity(total_size);
     out.extend_from_slice(&version.to_le_bytes());
@@ -993,306 +1154,14 @@ pub(crate) fn encode(parts: &RankingParts) -> Result<Vec<u8>, BuildError> {
     out.extend_from_slice(&string_pool);
     if has_v2 {
         out.resize(out.len() + pool_pad, 0);
+        if hp_count > 0 {
+            out.extend_from_slice(&hp_bytes);
+            out.extend_from_slice(&hp_count.to_le_bytes());
+        }
         out.extend_from_slice(&parts.pos_classes);
     }
     Ok(out)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stem_extraction_strips_common_trailing_kana_and_marks_empty_stems_exact() {
-        assert_eq!(extract_stem("見る", "みる"), ("見", "み", false));
-        assert_eq!(extract_stem("見て", "みて"), ("見", "み", false));
-        assert_eq!(extract_stem("食べる", "たべる"), ("食", "た", false));
-        assert_eq!(extract_stem("雨", "あめ"), ("雨", "あめ", false));
-        assert_eq!(extract_stem("みる", "みる"), ("みる", "みる", true));
-        assert_eq!(extract_stem("する", "する"), ("する", "する", true));
-        assert_eq!(extract_stem("ビル", "びる"), ("ビル", "びる", true));
-        assert_eq!(extract_stem("サボる", "さぼる"), ("サボ", "さぼ", false));
-        assert_eq!(
-            extract_stem("ポスター", "ぽすたー"),
-            ("ポスター", "ぽすたー", true)
-        );
-        assert_eq!(extract_stem("ー", "ー"), ("ー", "ー", true));
-        // If reading empties before surface, treat as exact so stem_reading is never empty.
-        assert_eq!(extract_stem("見る", "る"), ("見る", "る", true));
-    }
-
-    #[test]
-    fn encoded_ranking_roundtrips_merges_and_verifies() {
-        let parts = RankingParts {
-            config: RankingConfig::default(),
-            pairs: vec![
-                RankingPair {
-                    target_surface: "観る".to_owned(),
-                    target_reading: "みる".to_owned(),
-                    cue_surface: "映画".to_owned(),
-                    cue_reading: "えいが".to_owned(),
-                    position: PairPosition::Before,
-                    weight: 2,
-                },
-                RankingPair {
-                    target_surface: "観て".to_owned(),
-                    target_reading: "みて".to_owned(),
-                    cue_surface: "映画".to_owned(),
-                    cue_reading: "えいが".to_owned(),
-                    position: PairPosition::After,
-                    weight: 1,
-                },
-                RankingPair {
-                    target_surface: "みる".to_owned(),
-                    target_reading: "みる".to_owned(),
-                    cue_surface: "夢".to_owned(),
-                    cue_reading: "ゆめ".to_owned(),
-                    position: PairPosition::Either,
-                    weight: 3,
-                },
-            ],
-            preferences: vec![
-                RankingPreference {
-                    surface: "見る".to_owned(),
-                    reading: "みる".to_owned(),
-                    weight: 1,
-                },
-                RankingPreference {
-                    surface: "見て".to_owned(),
-                    reading: "みて".to_owned(),
-                    weight: 2,
-                },
-            ],
-            pos_classes: Vec::new(),
-        };
-        let bytes = encode(&parts).unwrap();
-        let layout = RankingLayout::parse(&bytes).unwrap();
-        let view = RankingView::new(&bytes, &layout);
-        assert_eq!(view.verify(), Some(()));
-        assert_eq!(view.info().version, RANKING_VERSION_V1);
-        assert_eq!(view.word_count(), 5); // 映画, 観, 見, 夢, みる
-        assert_eq!(view.stem_count(), 5);
-        assert_eq!(view.pair_count(), 2); // (観, 映画) merged + (みる, 夢)
-        assert_eq!(view.max_stem_chars(), 2);
-        assert_eq!(view.pos_class_count(), 0);
-        assert!(!view.morphosyntax());
-        assert_eq!(view.w_invalid_hojo(), 0);
-        assert_eq!(view.w_bos_func(), 0);
-        assert_eq!(view.w_dangling_garu(), 0);
-        assert_eq!(view.w_mid_shujoshi(), 0);
-        assert_eq!(view.pos_class(0), POS_OTHER);
-        assert_eq!(view.pos_class(999), POS_OTHER);
-        assert_eq!(view.rerank_n(), DEFAULT_RERANK_N);
-        assert_eq!(view.pair_bonus(), DEFAULT_PAIR_BONUS);
-        assert_eq!(view.pref_bonus(), DEFAULT_PREF_BONUS);
-        assert_eq!(view.window(), DEFAULT_WINDOW);
-        assert!(view.decompose());
-        assert!(view.guard_te_aux());
-
-        // Check merged pair weights on (観, 映画): w_before=2, w_after=1.
-        let mut watch_id = None;
-        let stem = view.find_stem("観").unwrap();
-        view.for_each_stem_word(stem, &mut |id| watch_id = Some(id));
-        let mut movie_id = None;
-        let stem = view.find_stem("映画").unwrap();
-        view.for_each_stem_word(stem, &mut |id| movie_id = Some(id));
-        assert_eq!(
-            view.pair_weights(watch_id.unwrap(), movie_id.unwrap()),
-            (2, 1)
-        );
-
-        // Check exact flag on みる and merged preference weight on 見.
-        let mut miru_id = None;
-        view.for_each_stem_word(view.find_stem("みる").unwrap(), &mut |id| {
-            miru_id = Some(id)
-        });
-        assert!(view.word(miru_id.unwrap()).unwrap().exact);
-        let mut see_id = None;
-        view.for_each_stem_word(view.find_stem("見").unwrap(), &mut |id| see_id = Some(id));
-        assert_eq!(view.word_pref_weight(see_id.unwrap()), 2);
-
-        // Encoding is deterministic regardless of input order.
-        let mut reversed = parts.clone();
-        reversed.pairs.reverse();
-        reversed.preferences.reverse();
-        assert_eq!(encode(&reversed).unwrap(), bytes);
-    }
-
-    #[test]
-    fn verify_detects_corrupt_ranking_section() {
-        let parts = RankingParts {
-            config: RankingConfig::default(),
-            pairs: vec![
-                RankingPair {
-                    target_surface: "雨".to_owned(),
-                    target_reading: "あめ".to_owned(),
-                    cue_surface: "降る".to_owned(),
-                    cue_reading: "ふる".to_owned(),
-                    position: PairPosition::After,
-                    weight: 2,
-                },
-                RankingPair {
-                    target_surface: "降る".to_owned(),
-                    target_reading: "ふる".to_owned(),
-                    cue_surface: "雨".to_owned(),
-                    cue_reading: "あめ".to_owned(),
-                    position: PairPosition::Before,
-                    weight: 1,
-                },
-            ],
-            preferences: Vec::new(),
-            pos_classes: Vec::new(),
-        };
-        let good = encode(&parts).unwrap();
-        let layout = RankingLayout::parse(&good).unwrap();
-        assert_eq!(RankingView::new(&good, &layout).verify(), Some(()));
-
-        // 1. Out-of-order stems.
-        let mut bad = good.clone();
-        let start = layout.stem_index.start;
-        let (a, b) = bad[start..start + 2 * STEM_RECORD].split_at_mut(STEM_RECORD);
-        a.swap_with_slice(b);
-        assert_eq!(RankingView::new(&bad, &layout).verify(), None);
-
-        // 2. Out-of-order pairs.
-        let mut bad = good.clone();
-        let start = layout.pairs.start;
-        let (a, b) = bad[start..start + 2 * PAIR_RECORD].split_at_mut(PAIR_RECORD);
-        a.swap_with_slice(b);
-        assert_eq!(RankingView::new(&bad, &layout).verify(), None);
-
-        // 3. Invalid preference weight (> 3).
-        let mut bad = good.clone();
-        bad[layout.words.start + 13] = 4;
-        assert_eq!(RankingView::new(&bad, &layout).verify(), None);
-
-        // 4. Invalid pair weight (> 3).
-        let mut bad = good.clone();
-        bad[layout.pairs.start + 8] = 5;
-        assert_eq!(RankingView::new(&bad, &layout).verify(), None);
-
-        // 5. Out-of-range string pool offset.
-        let mut bad = good.clone();
-        bad[layout.words.start..layout.words.start + 4].copy_from_slice(&999_999u32.to_le_bytes());
-        assert_eq!(RankingView::new(&bad, &layout).verify(), None);
-
-        // 6. Reserved header flag bit rejected at parse time (including bit 18 on v1).
-        for bit in [18u32, 20] {
-            let mut bad = good.clone();
-            let flags = u32_at(&bad, 32).unwrap() | (1 << bit);
-            bad[32..36].copy_from_slice(&flags.to_le_bytes());
-            assert_eq!(
-                RankingLayout::parse(&bad).err(),
-                Some(DictionaryError::BadHeader),
-                "v1 bit {bit}"
-            );
-        }
-    }
-
-    #[test]
-    fn v2_morphosyntax_roundtrips_aligns_and_detects_corruption() {
-        // v2 with both word pairs and pos_classes (odd string_pool length tests padding).
-        let pos_classes = vec![
-            POS_OTHER,
-            POS_VERB,
-            POS_VERB_HOJO,
-            POS_VERB_HOJO_CONTRACTED,
-            POS_VERB_HOJO_POLITE,
-            POS_ADJ,
-            POS_ADJ_GARU,
-            POS_AUX,
-            POS_PART_CONJ,
-            POS_PART_CASE_TOPIC,
-            POS_PART_FINAL,
-            POS_SYMBOL,
-            POS_NOMINAL,
-            POS_PROPER_NOUN,
-        ];
-        let parts = RankingParts {
-            config: RankingConfig::default(),
-            pairs: vec![RankingPair {
-                target_surface: "雨".to_owned(),
-                target_reading: "あめ".to_owned(),
-                cue_surface: "降る".to_owned(),
-                cue_reading: "ふる".to_owned(),
-                position: PairPosition::After,
-                weight: 2,
-            }],
-            preferences: Vec::new(),
-            pos_classes: pos_classes.clone(),
-        };
-        let bytes = encode(&parts).unwrap();
-        let layout = RankingLayout::parse(&bytes).unwrap();
-        assert_eq!(layout.pos_classes.start % 4, 0);
-        let view = RankingView::new(&bytes, &layout);
-        assert_eq!(view.verify(), Some(()));
-        assert_eq!(view.info().version, RANKING_VERSION);
-        assert_eq!(view.config(), RankingConfig::default());
-        assert!(view.morphosyntax());
-        assert_eq!(view.pos_class_count(), pos_classes.len() as u32);
-        for (id, &expected) in pos_classes.iter().enumerate() {
-            assert_eq!(view.pos_class(id as u16), expected);
-        }
-        assert_eq!(view.pos_class(100), POS_OTHER);
-
-        // v2 morphosyntax-only (0 words, 0 pairs, non-empty pos_classes).
-        let morph_only = RankingParts {
-            config: RankingConfig::default(),
-            pairs: Vec::new(),
-            preferences: Vec::new(),
-            pos_classes: pos_classes.clone(),
-        };
-        let morph_bytes = encode(&morph_only).unwrap();
-        let morph_layout = RankingLayout::parse(&morph_bytes).unwrap();
-        assert_eq!(morph_layout.pos_classes.start, RANKING_HEADER_SIZE_V2);
-        let morph_view = RankingView::new(&morph_bytes, &morph_layout);
-        assert_eq!(morph_view.verify(), Some(()));
-        assert_eq!(morph_view.word_count(), 0);
-        assert_eq!(morph_view.pair_count(), 0);
-        assert!(morph_view.morphosyntax());
-
-        // Corruption checks on v2:
-        // 1. Out-of-range POS class (> 11) rejected by encode and verify.
-        let mut bad_parts = morph_only.clone();
-        bad_parts.pos_classes[3] = MAX_POS_CLASS + 1;
-        assert_eq!(encode(&bad_parts).err(), Some(BuildError::BadRanking));
-        let mut bad = bytes.clone();
-        bad[layout.pos_classes.start + 3] = MAX_POS_CLASS + 1;
-        assert_eq!(RankingView::new(&bad, &layout).verify(), None);
-        // Defensive fallback on damaged read never panics and maps invalid class to POS_OTHER.
-        assert_eq!(RankingView::new(&bad, &layout).pos_class(3), POS_OTHER);
-
-        // 2. Negative weight rejected at parse time.
-        let mut bad = bytes.clone();
-        bad[40..44].copy_from_slice(&(-1i32).to_le_bytes());
-        assert_eq!(
-            RankingLayout::parse(&bad).err(),
-            Some(DictionaryError::BadHeader)
-        );
-
-        // 3. Unaligned pos_classes start rejected at parse time.
-        let mut bad = bytes.clone();
-        bad.push(0); // shifts pos_start by +1 -> not divisible by 4
-        assert_eq!(
-            RankingLayout::parse(&bad).err(),
-            Some(DictionaryError::BadHeader)
-        );
-
-        // 4. pos_class_count larger than remaining section rejected at parse time.
-        let mut bad = bytes.clone();
-        bad[36..40].copy_from_slice(&100_000u32.to_le_bytes());
-        assert_eq!(
-            RankingLayout::parse(&bad).err(),
-            Some(DictionaryError::BadHeader)
-        );
-
-        // 5. Reserved v2 flag bit 19 rejected at parse time.
-        let mut bad = bytes.clone();
-        let flags = u32_at(&bad, 32).unwrap() | (1 << 19);
-        bad[32..36].copy_from_slice(&flags.to_le_bytes());
-        assert_eq!(
-            RankingLayout::parse(&bad).err(),
-            Some(DictionaryError::BadHeader)
-        );
-    }
-}
+mod tests;

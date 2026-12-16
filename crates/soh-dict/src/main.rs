@@ -34,7 +34,9 @@ mod sudachi;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use soh_core::dict::compile::{build, compile, CompileError, Compiled, Source, SourceFile};
+use soh_core::dict::compile::{
+    build_with_heteronym_priors, compile, CompileError, Compiled, Source, SourceFile,
+};
 use soh_core::dict::ranking::RankingConfig;
 use soh_core::dict::FORMAT_VERSION;
 use soh_core::{Dictionary, Image};
@@ -505,6 +507,9 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
             None => read_input(&source, mozc::USER_POS, &mut manifest)?,
         };
         let mut batches = Vec::with_capacity(sudachi_csv_paths.len());
+        let mut single_kanji_standalone = std::collections::HashMap::new();
+        let mut single_kanji_any = std::collections::HashMap::new();
+        let mut lead_kanji_stats = sudachi::SudachiLeadKanjiStats::default();
         for path in &sudachi_csv_paths {
             let fname = path
                 .file_name()
@@ -524,9 +529,28 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
                 streamed.sha256, streamed.role, streamed.bytes, streamed.rows_read
             );
             manifest.push_str(&format!("{}  {}\n", streamed.sha256, streamed.role));
+            for (k, v) in streamed.single_kanji_standalone {
+                single_kanji_standalone
+                    .entry(k)
+                    .and_modify(|prev: &mut i32| *prev = (*prev).min(v))
+                    .or_insert(v);
+            }
+            for (k, v) in streamed.single_kanji_any {
+                single_kanji_any
+                    .entry(k)
+                    .and_modify(|prev: &mut i32| *prev = (*prev).min(v))
+                    .or_insert(v);
+            }
+            lead_kanji_stats.merge_from(streamed.lead_kanji_stats);
             batches.push(streamed.candidates);
         }
-        inputs.sudachi = Some(mozc::SudachiInputs { user_pos, batches });
+        inputs.sudachi = Some(mozc::SudachiInputs {
+            user_pos,
+            batches,
+            single_kanji_standalone,
+            single_kanji_any,
+            lead_kanji_stats,
+        });
     }
     if with_emoji {
         inputs.emoji = Some(read_input(&source, mozc::EMOJI_DATA, &mut manifest)?);
@@ -593,15 +617,16 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
     let digest = sha256::hex_digest(manifest.as_bytes());
     let label = format!("{label}+{}", digest.get(..12).unwrap_or(&digest));
 
-    let (parts, report) = mozc::convert(&inputs, &label).map_err(|error| {
-        Failure::Invalid(describe_mozc(
-            error,
-            with_manual,
-            &extra_words_paths,
-            ranking_pairs.as_deref(),
-            ranking_prefs.as_deref(),
-        ))
-    })?;
+    let (parts, heteronym_priors, report) =
+        mozc::convert_with_priors(&inputs, &label).map_err(|error| {
+            Failure::Invalid(describe_mozc(
+                error,
+                with_manual,
+                &extra_words_paths,
+                ranking_pairs.as_deref(),
+                ranking_prefs.as_deref(),
+            ))
+        })?;
     drop(inputs);
     println!("parts of speech: {}", report.ids);
     println!("dictionary lines: {}", report.dictionary_lines);
@@ -642,6 +667,11 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
         "morphosyntax pos classes: {}",
         report.morphosyntax_pos_classes
     );
+    println!("1-kanji heteronym priors: {}", report.heteronym_priors);
+    println!(
+        "1-kanji general nouns calibrated from sudachi: {}",
+        report.sudachi_1kanji_general_nouns_calibrated
+    );
     println!("segmenter.def rules: {}", report.segmenter_rules);
     println!(
         "boundary.def rules: {} PREFIX, {} SUFFIX",
@@ -657,6 +687,10 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
         report.adnominal_prefix_cells_normalized
     );
     println!(
+        "sparsity/morphosyntax connection cells normalized: {}",
+        report.sparsity_connection_cells_normalized
+    );
+    println!(
         "fullwidth punctuation entries mirrored: {}",
         report.fullwidth_punct_mirrored
     );
@@ -669,7 +703,7 @@ fn run_from_mozc(arguments: &[String]) -> Result<(), Failure> {
         report.unknown_id, report.number_id, report.symbol_id
     );
 
-    let compiled = build(parts)
+    let compiled = build_with_heteronym_priors(parts, &heteronym_priors)
         .map_err(|error| Failure::Invalid(format!("the dictionary cannot be built: {error:?}")))?;
     finish(compiled, &output)
 }

@@ -9,12 +9,14 @@ on:
       - "windows/**"
       - "include/soh_core.h"
       - "crates/**"
+      - "scripts/check-module-budgets.sh"
       - ".github/workflows/windows-ci.yml"
   pull_request:
     paths:
       - "windows/**"
       - "include/soh_core.h"
       - "crates/**"
+      - "scripts/check-module-budgets.sh"
       - ".github/workflows/windows-ci.yml"
   workflow_dispatch:
 
@@ -56,6 +58,10 @@ jobs:
           git config --global core.longpaths true
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify core module line-count budgets
+        shell: bash
+        run: ./scripts/check-module-budgets.sh
 
       - name: Install Rust toolchain (x86_64-pc-windows-msvc)
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -127,7 +133,7 @@ jobs:
       - name: Package Inno Setup one-click installer
         shell: pwsh
         run: |
-          & .\windows\scripts\package-installer.ps1 -Version "0.8.0"
+          & .\windows\scripts\package-installer.ps1 -Version "0.8.1"
 
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

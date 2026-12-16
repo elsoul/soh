@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 0.8.0)"
+        description: "Release version without leading v (e.g. 0.8.1)"
         required: true
-        default: "0.8.0"
+        default: "0.8.1"
       publish_windows_only:
         description: "Build, Authenticode-sign, and attach Windows installer to existing GitHub Release v<version>"
         required: false
@@ -86,6 +86,7 @@ jobs:
           APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
         run: |
           set -euo pipefail
+          ./scripts/check-module-budgets.sh
           VECLIB_MAXIMUM_THREADS=1 cargo test --release --workspace -- --test-threads=1
 
           PKG="target/packages/Soh-${SOH_REL_VERSION}-arm64.pkg"
@@ -276,6 +277,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          ./scripts/check-module-budgets.sh
           ./scripts/fetch-dictionary.sh
           ./scripts/build-dictionary.sh
           ./scripts/build-lm.sh --fetch

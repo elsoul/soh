@@ -1,108 +1,451 @@
-//! Bayesian same-POS heteronym reading priors (`WordPriorCache`), static rarity
-//! tapering (`TaperRefPath`), and morphosyntactic clamping guards shared across
-//! Stage-4 Pass 1, Pass 2/3 beam refinement, Stage 5/7 vetoes, and stray-typo recovery.
+//! Bayesian reading-conditioned heteronym priors, post-quantity approximator
+//! licensing, subword-boundary log-odds calibration, and `TaperRefPath`.
 
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::candidate::{SentencePath, Word};
-use crate::dict::{IndexKind, View};
+use crate::dict::ranking::{
+    POS_ADJ, POS_ADJ_GARU, POS_AUX, POS_NOMINAL, POS_OTHER, POS_PART_CASE_TOPIC, POS_PART_CONJ,
+    POS_PART_FINAL, POS_PROPER_NOUN, POS_SYMBOL, POS_VERB, POS_VERB_HOJO, POS_VERB_HOJO_CONTRACTED,
+    POS_VERB_HOJO_POLITE,
+};
+use crate::dict::{IndexKind, View, WordClass};
 
 use super::scoring_ctx::{
-    contains_kanji, is_kanji_char, is_weak_kana_filler_only_context, lookup_period_left_id,
-    period_vs_eos_gap, UNPUNCTUATED_PREDICATE_PERIOD_GAP_MAX,
+    contains_kanji, is_hiragana_char, is_kanji_char, is_sentence_closing_punct,
+    lookup_period_left_id, period_vs_eos_gap, short_particle_bunsetsu_eos_gap,
+    UNPUNCTUATED_NOUN_PERIOD_GAP_MIN, UNPUNCTUATED_PREDICATE_PERIOD_GAP_MAX,
 };
+#[allow(unused_imports)]
+pub(super) use super::taper::*;
 
-/// Natural-log cost scale of Mozc/Soh dictionary unigram costs (`-500 * ln(p)`).
 pub(super) const MOZC_COST_SCALE: f64 = 500.0;
-
-/// Damping weight on the Bayesian same-POS reading-given-surface prior
-/// `log P(reading | surface, left, right)` added to surface-only LM log-scores.
 pub(super) const LM_HETERONYM_PRIOR_GAMMA: f64 = 0.5;
-
-/// Static dictionary cost gap knees above which primary-reading non-fragmenting
-/// lexical alternatives taper excess Mozc unigram rarity.
-const STATIC_RARITY_TAPER_KNEE_SHORT: i64 = 750;
-const STATIC_RARITY_TAPER_NUM_SHORT: i64 = 60;
-const STATIC_RARITY_TAPER_KNEE_MULTI_CLAUSE: i64 = 450;
-const STATIC_RARITY_TAPER_NUM_MULTI_CLAUSE: i64 = 52;
-const STATIC_RARITY_TAPER_KNEE_SYN_DECOMP: i64 = 80;
-const STATIC_RARITY_TAPER_NUM_SYN_DECOMP: i64 = 22;
-const STATIC_RARITY_TAPER_KNEE_CTX: i64 = 650;
-const STATIC_RARITY_TAPER_NUM_CTX: i64 = 50;
-const STATIC_RARITY_TAPER_TAIL_KNEE: i64 = 1_400;
-const STATIC_RARITY_TAPER_TAIL_NUM: i64 = 22;
-const STATIC_RARITY_TAPER_DEN: i64 = 100;
-
-/// Minimum `conn(r, 。) - conn(r, EOS)` gap identifying a relational/adverbial
-/// nominal (`名詞,副詞可能`, e.g. `以降` +2,200, `以前` +2,200, `火曜` +2,200)
-/// that cannot stand alone as a 1-word punctuated sentence `[BOS] X。`.
-const STANDALONE_RELATIONAL_NOUN_PERIOD_GAP_MIN: i64 = 2_100;
-
 pub(super) type ReadingSpan = (usize, usize);
 
-/// Computes the relative reading log-odds
-/// `log(P(w.reading | w.surface) / max_{r'} P(r' | w.surface)) <= 0`
-/// for a single kanji dictionary word `word`.
+#[inline]
+pub(super) fn single_kanji_of(surface: &str) -> Option<char> {
+    let mut it = surface.chars();
+    match (it.next(), it.next()) {
+        (Some(ch), None) if is_kanji_char(ch) => Some(ch),
+        _ => None,
+    }
+}
+
+#[inline]
+pub(super) fn is_kanji_numeral_char(c: char) -> bool {
+    "〇一二三四五六七八九十百千万億兆".contains(c)
+}
+
+#[inline]
+fn is_post_quantity_approx_word(w: &Word) -> bool {
+    (w.surface == "強" && w.reading == "きょう") || (w.surface == "弱" && w.reading == "じゃく")
+}
+
+fn compound_counter_hpd(view: View<'_>, w: &Word) -> Option<i64> {
+    if !w.from_dictionary || single_kanji_of(&w.surface).is_some() {
+        return None;
+    }
+    let (r, mut cs) = (view.ranking()?, w.surface.chars());
+    let ch = cs
+        .next_back()
+        .filter(|&c| is_kanji_char(c) && !is_kanji_numeral_char(c))?;
+    if cs.clone().count() == 0 || !cs.all(is_kanji_numeral_char) {
+        return None;
+    }
+    let (mut buf, mut hpd, mut saw) = ([0u8; 4], 0i64, false);
+    let (mut nom_min, mut nom_target) = (None::<i64>, None::<i64>);
+    let sk = view.find(IndexKind::Surface, ch.encode_utf8(&mut buf))?;
+    view.for_each_entry(IndexKind::Surface, sk, &mut |eid| {
+        let Some(c) = view.entry_class(eid) else {
+            return;
+        };
+        let er = view.entry_reading(eid);
+        let matches_r = !er.is_empty() && w.reading.ends_with(er);
+        if r.pos_class(c.left) == POS_NOMINAL {
+            let e = bos_eos_energy(view, c.left, c.right, c.cost);
+            nom_min = Some(nom_min.map_or(e, |m| m.min(e)));
+            if matches_r {
+                nom_target = Some(nom_target.map_or(e, |m| m.min(e)));
+            }
+        }
+        if matches_r {
+            saw = true;
+            hpd = hpd.max(i64::from(r.heteronym_prior_delta(ch, er)));
+        }
+    });
+    if !saw {
+        return None;
+    }
+    let nom_gap = match (nom_min, nom_target) {
+        (_, None) => 12_000,
+        (Some(mn), Some(tg)) => tg.saturating_sub(mn),
+        _ => 0,
+    };
+    Some(if hpd > 0 && nom_target.is_none() {
+        hpd + 6_000
+    } else {
+        hpd.max(nom_gap)
+    })
+}
+
+fn is_kanji_numeral_approx_compound(w: &Word) -> bool {
+    let mut chars = w.surface.chars();
+    let (Some(first), Some(last)) = (chars.next(), chars.next_back()) else {
+        return false;
+    };
+    w.from_dictionary
+        && is_kanji_numeral_char(first)
+        && chars.all(is_kanji_numeral_char)
+        && ((last == '強' && w.reading.ends_with("きょう"))
+            || (last == '弱' && w.reading.ends_with("じゃく")))
+}
+
+pub(super) fn follows_ordinal_dai(words: &[Word], i: usize, left_context: Option<&str>) -> bool {
+    if i > words.len() {
+        return false;
+    }
+    let is_num_ch =
+        |c: char| c.is_ascii_digit() || matches!(c, '０'..='９') || is_kanji_numeral_char(c);
+    let is_num = |r: &str| !r.is_empty() && r.chars().all(is_num_ch);
+    let mut j = i;
+    while j > 0 && is_num(&words[j - 1].surface) {
+        j -= 1;
+    }
+    if j >= 2
+        && words[j - 1].surface.chars().next().is_some_and(is_num_ch)
+        && matches!(words[j - 2].surface.as_str(), "第" | "大")
+        && words[j - 2].reading == "だい"
+    {
+        return true;
+    }
+    let has_num = j < i
+        || words
+            .get(i)
+            .is_some_and(|cw| cw.surface.chars().next().is_some_and(is_num_ch));
+    if j > 0 {
+        let w = &words[j - 1];
+        w.reading.starts_with("だい")
+            && w.surface
+                .strip_prefix(['第', '大'])
+                .is_some_and(|r| (r.is_empty() && has_num) || is_num(r))
+    } else {
+        left_context.is_some_and(|ctx| {
+            let pre = ctx.trim_end_matches(is_num_ch);
+            pre.ends_with('第') && (has_num || pre.len() < ctx.len())
+        })
+    }
+}
+
+fn is_quantity_prefix_word(w: &Word, number_class: WordClass) -> bool {
+    w.left == number_class.left
+        || w.right == number_class.right
+        || matches!(
+            (w.surface.as_str(), w.reading.as_str()),
+            ("数", "すう") | ("半", "はん")
+        )
+        || (!w.surface.is_empty()
+            && w.surface.chars().all(|c| {
+                c.is_ascii_digit()
+                    || "０１２３４５６７８９.．，,".contains(c)
+                    || is_kanji_numeral_char(c)
+            }))
+}
+
+pub(super) fn is_licensed_post_quantity_approximator(
+    view: View<'_>,
+    words: &[Word],
+    idx: usize,
+    left_context: Option<&str>,
+) -> bool {
+    if idx == 0
+        || idx >= words.len()
+        || !is_post_quantity_approx_word(&words[idx])
+        || follows_ordinal_dai(words, idx, left_context)
+    {
+        return false;
+    }
+    let prev = &words[idx - 1];
+    if prev
+        .surface
+        .chars()
+        .next_back()
+        .is_some_and(|c| "番目め位等級回階次人晩版泊".contains(c))
+        || matches!(prev.reading.as_str(), "ひとり" | "ふたり")
+    {
+        return false;
+    }
+    if prev.surface == "十分" {
+        return matches!(prev.reading.as_str(), "じゅっぷん" | "じっぷん");
+    }
+    let number_class = view.specials().number;
+    let is_counter_right =
+        |rid: u16| rid != 0 && i64::from(view.connection(number_class.right, rid)) <= 600;
+    let has_counter_entry = || {
+        is_counter_right(prev.right)
+            || view
+                .find(IndexKind::Surface, &prev.surface)
+                .is_some_and(|sk| {
+                    let mut ok = false;
+                    view.for_each_entry(IndexKind::Surface, sk, &mut |eid| {
+                        ok |= view.entry_reading(eid) == prev.reading
+                            && view
+                                .entry_class(eid)
+                                .is_some_and(|c| is_counter_right(c.right));
+                    });
+                    ok
+                })
+    };
+    if idx >= 2
+        && is_quantity_prefix_word(&words[idx - 2], number_class)
+        && (has_counter_entry() || prev.surface == "時間")
+    {
+        return true;
+    }
+    prev.surface.chars().next().is_some_and(|fc| {
+        let kq = is_kanji_numeral_char(fc)
+            || (fc == '数' && prev.reading.starts_with("すう"))
+            || (fc == '半' && prev.reading.starts_with("はん"));
+        fc.is_ascii_digit()
+            || ('０'..='９').contains(&fc)
+            || (kq && prev.surface.chars().count() >= 2 && has_counter_entry())
+            || (prev.reading.starts_with("はん")
+                && ["半分", "半年", "半月", "半日", "半世紀"].contains(&prev.surface.as_str()))
+    })
+}
+
+fn min_surface_class(view: View<'_>, surface: &str) -> Option<WordClass> {
+    let sk = view.find(IndexKind::Surface, surface)?;
+    let mut best: Option<WordClass> = None;
+    view.for_each_entry(IndexKind::Surface, sk, &mut |eid| {
+        if let Some(c) = view
+            .entry_class(eid)
+            .filter(|c| best.is_none_or(|b| c.cost < b.cost))
+        {
+            best = Some(c);
+        }
+    });
+    best
+}
+
+fn resolve_left_context_suffix_host(
+    view: View<'_>,
+    left_context: Option<&str>,
+) -> Option<(u16, char, bool)> {
+    let ctx = left_context?;
+    let last_ch = ctx.chars().next_back()?;
+    let num_r = view.specials().number.right;
+    if last_ch.is_ascii_digit() || matches!(last_ch, '０'..='９') {
+        let pre = ctx.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '０'..='９'));
+        let trail = if pre.ends_with('第') { '第' } else { last_ch };
+        return Some((num_r, trail, true));
+    }
+    if is_kanji_numeral_char(last_ch) {
+        let num_start = ctx.trim_end_matches(is_kanji_numeral_char).len();
+        let prev_ch = ctx[..num_start].chars().next_back();
+        if prev_ch.is_none_or(|c| c == '第' || !is_kanji_char(c)) {
+            let num_span = &ctx[num_start..];
+            let is_non_num = num_span.chars().count() >= 2
+                && min_surface_class(view, num_span)
+                    .is_some_and(|c| i64::from(view.connection(num_r, c.left)) > 1_800);
+            if !is_non_num {
+                let trail = prev_ch.filter(|&c| c == '第').unwrap_or(last_ch);
+                return Some((num_r, trail, true));
+            }
+        }
+    }
+    if !is_kanji_char(last_ch) && !crate::text::is_katakana(last_ch) {
+        return None;
+    }
+    let ranking = view.ranking()?;
+    let mut best_proper: Option<(usize, i32, u16)> = None;
+    for (n, (off, ch)) in ctx.char_indices().rev().enumerate() {
+        if n >= 8 || (!is_kanji_char(ch) && !crate::text::is_katakana(ch)) {
+            break;
+        }
+        if let Some(cls) = min_surface_class(view, &ctx[off..]) {
+            let span_chars = n + 1;
+            if ranking.pos_class(cls.left) == POS_PROPER_NOUN
+                && best_proper.is_none_or(|(bl, bc, _)| {
+                    span_chars > bl || (span_chars == bl && cls.cost < bc)
+                })
+            {
+                best_proper = Some((span_chars, cls.cost, cls.right));
+            } else if span_chars >= best_proper.map_or(0, |(bl, _, _)| bl) {
+                best_proper = None;
+            }
+        }
+    }
+    best_proper.map(|(_, _, r)| (r, last_ch, false))
+}
+
+fn ctx_hosts_suffix_word(view: View<'_>, host: (u16, char, bool), word: &Word) -> bool {
+    let Some(ranking) = view.ranking() else {
+        return false;
+    };
+    let (host_right, last_ch, is_num_host) = host;
+    if !word.from_dictionary
+        || (is_num_host
+            && word.reading.starts_with(['ぱ', 'ぴ', 'ぷ', 'ぺ', 'ぽ'])
+            && (!"0０1１3３4４6６8８一三四六八十百千万".contains(last_ch)
+                || (word.reading == "ぴ" && word.surface == "日")))
+    {
+        return false;
+    }
+    let sp = view.specials();
+    let min_bos_gap = if is_num_host { 2_500 } else { 2_000 };
+    let min_unk_gap = if is_num_host { 2_500 } else { 8_000 };
+    let matches_lid = |lid: u16| {
+        ranking.pos_class(lid) == POS_OTHER && {
+            let hc = i64::from(view.connection(host_right, lid));
+            i64::from(view.connection(sp.bos_right, lid)).saturating_sub(hc) >= min_bos_gap
+                && i64::from(view.connection(sp.unknown_kana.right, lid)).saturating_sub(hc)
+                    >= min_unk_gap
+        }
+    };
+    (word.left == word.right && matches_lid(word.left))
+        || view
+            .find(IndexKind::Reading, &word.reading)
+            .is_some_and(|rk| {
+                let mut ok = false;
+                view.for_each_entry(IndexKind::Reading, rk, &mut |eid| {
+                    ok |= view.entry_surface(eid) == word.surface
+                        && view
+                            .entry_class(eid)
+                            .is_some_and(|c| c.left == c.right && matches_lid(c.left));
+                });
+                ok
+            })
+}
+
 pub(super) fn word_heteronym_log_reading_prior(view: View<'_>, word: &Word) -> f64 {
+    let bos_right = view.specials().bos_right;
+    word_heteronym_log_reading_prior_in_slot(view, word, bos_right, false, false, false)
+}
+
+fn bos_eos_energy(view: View<'_>, left: u16, right: u16, cost: i32) -> i64 {
+    let sp = view.specials();
+    i64::from(view.connection(sp.bos_right, left))
+        .saturating_add(i64::from(cost))
+        .saturating_add(i64::from(view.connection(right, sp.eos_left)))
+}
+
+fn word_heteronym_log_reading_prior_in_slot(
+    view: View<'_>,
+    word: &Word,
+    slot_left: u16,
+    is_word_zero: bool,
+    is_seg_start: bool,
+    is_ctx_hosted: bool,
+) -> f64 {
+    const SUFFIX_HOST_CONN_GAP_MIN: i64 = 1_200;
+    const BOUND_ONLY_SUFFIX_GAUGE_OFFSET: i64 = 10_800;
+    const BOUND_ONLY_SUFFIX_MAX_DELTA: i64 = 18_000;
+
     if !word.from_dictionary || word.surface == word.reading || !contains_kanji(&word.surface) {
         return 0.0;
     }
     let Some(surface_key) = view.find(IndexKind::Surface, &word.surface) else {
         return 0.0;
     };
-    let specials = view.specials();
-    let bos_right = specials.bos_right;
-    let eos_left = specials.eos_left;
-    let ranking = view.ranking();
-    let is_single_char = word.surface.chars().count() == 1;
+    let (specials, ranking) = (view.specials(), view.ranking());
+    let (bos_right, single_kanji) = (specials.bos_right, single_kanji_of(&word.surface));
     let word_pos = ranking.as_ref().map(|r| r.pos_class(word.left));
-    let word_is_nominal = word_pos == Some(crate::dict::ranking::POS_NOMINAL);
-    let word_is_1char_proper =
-        is_single_char && word_pos == Some(crate::dict::ranking::POS_PROPER_NOUN);
+    let word_is_nominal = word_pos == Some(POS_NOMINAL);
+    let word_is_1char_proper = single_kanji.is_some() && word_pos == Some(POS_PROPER_NOUN);
+    let short_kanji_other = word_pos == Some(POS_OTHER)
+        && word.surface.chars().count() <= 2
+        && !single_kanji.is_some_and(|c| is_kanji_numeral_char(c) || c == '京');
+    let probe_1char_other = single_kanji.is_some()
+        && word_pos == Some(POS_OTHER)
+        && !is_ctx_hosted
+        && (is_word_zero || is_seg_start);
 
-    let mut min_energy: Option<i64> = None;
-    let mut target_energy: Option<i64> = None;
+    let (mut same_min, mut same_target) = (None::<i64>, None::<i64>);
+    let (mut nom_min, mut nom_target, mut saw_pred_stem) = (None::<i64>, None::<i64>, false);
+    let (nr, ur, wl) = (
+        specials.number.right,
+        specials.unknown_kana.right,
+        word.left,
+    );
+    let mut min_host_conn = i64::from(view.connection(nr, wl).min(view.connection(ur, wl)));
     view.for_each_entry(IndexKind::Surface, surface_key, &mut |entry| {
         let Some(class) = view.entry_class(entry) else {
             return;
         };
-        let same_pos = class.left == word.left && class.right == word.right;
-        let entry_pos = ranking.as_ref().map(|r| r.pos_class(class.left));
-        let both_nominal = (word_is_nominal
-            && entry_pos == Some(crate::dict::ranking::POS_NOMINAL))
-            || (word_is_1char_proper
-                && matches!(
-                    entry_pos,
-                    Some(crate::dict::ranking::POS_NOMINAL | crate::dict::ranking::POS_PROPER_NOUN)
-                ));
-        if !same_pos && !both_nominal {
-            return;
+        let entry_reading = view.entry_reading(entry);
+        if class.left == word.left && class.right == word.right {
+            let c = i64::from(class.cost);
+            same_min = Some(same_min.map_or(c, |m| m.min(c)));
+            if entry_reading == word.reading {
+                same_target = Some(same_target.map_or(c, |t| t.min(c)));
+            }
         }
-        let energy = if both_nominal {
-            i64::from(view.connection(bos_right, class.left))
-                .saturating_add(i64::from(class.cost))
-                .saturating_add(i64::from(view.connection(class.right, eos_left)))
-        } else {
-            i64::from(class.cost)
-        };
-        min_energy = Some(min_energy.map_or(energy, |m| m.min(energy)));
-        if view.entry_reading(entry) == word.reading {
-            target_energy = Some(target_energy.map_or(energy, |t| t.min(energy)));
+        if word_is_nominal || word_is_1char_proper || probe_1char_other || short_kanji_other {
+            let entry_pos = ranking.as_ref().map(|r| r.pos_class(class.left));
+            if short_kanji_other && matches!(entry_pos, Some(POS_NOMINAL | POS_PROPER_NOUN)) {
+                min_host_conn =
+                    min_host_conn.min(i64::from(view.connection(class.right, word.left)));
+            }
+            let is_standalone_ref = entry_pos == Some(POS_NOMINAL)
+                || (word_is_1char_proper && entry_pos == Some(POS_PROPER_NOUN));
+            let is_1char_pred_stem = single_kanji.is_some()
+                && entry_pos == Some(POS_ADJ_GARU)
+                && i64::from(class.cost) <= 2_500;
+            if is_standalone_ref || is_1char_pred_stem {
+                saw_pred_stem |= is_1char_pred_stem;
+                let energy = if is_1char_pred_stem {
+                    1_200i64.saturating_add(i64::from(class.cost))
+                } else {
+                    bos_eos_energy(view, class.left, class.right, class.cost)
+                };
+                nom_min = Some(nom_min.map_or(energy, |m| m.min(energy)));
+                if entry_reading == word.reading {
+                    nom_target = Some(nom_target.map_or(energy, |t| t.min(energy)));
+                }
+            }
         }
     });
-    let Some(min_energy) = min_energy else {
-        return 0.0;
-    };
-    let fallback_energy = if word_is_nominal || word_is_1char_proper {
-        i64::from(view.connection(bos_right, word.left))
-            .saturating_add(i64::from(word.cost))
-            .saturating_add(i64::from(view.connection(word.right, eos_left)))
-    } else {
-        i64::from(word.cost)
-    };
-    let target_energy = target_energy.unwrap_or(fallback_energy);
-    let delta = target_energy.saturating_sub(min_energy);
+
+    let unlicensed_bound_approx = !is_ctx_hosted
+        && (word_pos == Some(POS_OTHER) || !is_word_zero)
+        && is_post_quantity_approx_word(word);
+    let is_unhosted_suffix = unlicensed_bound_approx
+        || (short_kanji_other
+            && word.left == word.right
+            && nom_min.is_some()
+            && !is_ctx_hosted
+            && i64::from(view.connection(bos_right, word.left)).saturating_sub(min_host_conn)
+                >= SUFFIX_HOST_CONN_GAP_MIN
+            && i64::from(view.connection(slot_left, word.left)).saturating_sub(min_host_conn)
+                >= SUFFIX_HOST_CONN_GAP_MIN);
+
+    let use_cross_pos = word_is_nominal
+        || word_is_1char_proper
+        || is_unhosted_suffix
+        || (short_kanji_other && !is_ctx_hosted && is_word_zero)
+        || (probe_1char_other && saw_pred_stem);
+    let wc = i64::from(word.cost);
+    let same_delta = same_min.map_or(0, |m| same_target.unwrap_or(wc).saturating_sub(m));
+    let mut delta = nom_min
+        .filter(|_| use_cross_pos)
+        .map_or(same_delta, |min_e| {
+            let fb = bos_eos_energy(view, word.left, word.right, word.cost);
+            if !is_unhosted_suffix {
+                return nom_target.unwrap_or(fb).saturating_sub(min_e);
+            }
+            let raw = match nom_target.filter(|_| !unlicensed_bound_approx) {
+                Some(nt) => nt.saturating_sub(min_e) + 4 * nt.saturating_sub(fb).max(0),
+                None => (fb + BOUND_ONLY_SUFFIX_GAUGE_OFFSET).saturating_sub(min_e),
+            };
+            raw.min(BOUND_ONLY_SUFFIX_MAX_DELTA)
+        });
+    if let Some((ch, r)) = single_kanji
+        .zip(ranking.as_ref())
+        .filter(|_| word_is_nominal || is_unhosted_suffix || (probe_1char_other && is_word_zero))
+    {
+        delta = delta.max(i64::from(r.heteronym_prior_delta(ch, &word.reading)));
+    }
     if delta > 0 {
         -(delta as f64) / MOZC_COST_SCALE
     } else {
@@ -110,8 +453,282 @@ pub(super) fn word_heteronym_log_reading_prior(view: View<'_>, word: &Word) -> f
     }
 }
 
-/// Computes the same-POS relative reading log-odds for a single-segment
-/// `(reading, surface)` dictionary entry chosen under `(left_ctx, right_ctx)`.
+fn two_word_homograph_log_reading_prior(view: View<'_>, w0: &Word, w1: &Word) -> f64 {
+    if !w0.from_dictionary
+        || !w1.from_dictionary
+        || (!contains_kanji(&w0.surface) && !contains_kanji(&w1.surface))
+        || (w0.surface.chars().all(is_kanji_numeral_char)
+            && w1.surface.chars().all(is_kanji_numeral_char))
+        || w0.surface.chars().count() + w1.surface.chars().count() > 5
+    {
+        return 0.0;
+    }
+    let s12 = format!("{}{}", w0.surface, w1.surface);
+    let Some(s_key) = view.find(IndexKind::Surface, &s12) else {
+        return 0.0;
+    };
+    let r12 = format!("{}{}", w0.reading, w1.reading);
+    let specials = view.specials();
+    let (mut min_1w, mut same_r_1w) = (None::<i64>, None::<i64>);
+    view.for_each_entry(IndexKind::Surface, s_key, &mut |entry| {
+        let Some(c) = view.entry_class(entry).filter(|c| c.cost < 30_000) else {
+            return;
+        };
+        let e = bos_eos_energy(view, c.left, c.right, c.cost);
+        min_1w = Some(min_1w.map_or(e, |m| m.min(e)));
+        if view.entry_reading(entry) == r12 {
+            same_r_1w = Some(same_r_1w.map_or(e, |s| s.min(e)));
+        }
+    });
+    let Some(min_1w) = min_1w else {
+        return 0.0;
+    };
+    let e2 = i64::from(view.connection(specials.bos_right, w0.left))
+        .saturating_add(i64::from(w0.cost))
+        .saturating_add(i64::from(view.connection(w0.right, w1.left)))
+        .saturating_add(i64::from(w1.cost))
+        .saturating_add(i64::from(view.connection(w1.right, specials.eos_left)));
+    let delta = same_r_1w.map_or(e2, |se| se.min(e2)).saturating_sub(min_1w);
+    if delta >= 750 {
+        -(delta as f64) / MOZC_COST_SCALE
+    } else {
+        0.0
+    }
+}
+
+fn any_surface_entry(view: View<'_>, surf: &str, mut f: impl FnMut(u32) -> bool) -> bool {
+    view.find(IndexKind::Surface, surf).is_some_and(|sk| {
+        let mut ok = false;
+        view.for_each_entry(IndexKind::Surface, sk, &mut |eid| ok |= f(eid));
+        ok
+    })
+}
+
+fn has_sahen_subcat(view: View<'_>, w0: &Word, w1: &Word, unk_c: i64) -> bool {
+    any_surface_entry(view, &w0.surface, |eid| {
+        view.entry_reading(eid) == w0.reading
+            && view.entry_class(eid).is_some_and(|c| {
+                i64::from(view.connection(c.right, w1.left)).saturating_sub(unk_c) < 2_000
+            })
+    }) || any_surface_entry(view, &format!("{}{}", w0.surface, w1.surface), |eid| {
+        view.entry_reading(eid) == format!("{}{}", w0.reading, w1.reading)
+    })
+}
+fn subword_boundary_relative_log_prior(
+    view: View<'_>,
+    base_path: &SentencePath,
+    cand_path: &SentencePath,
+    left_context: Option<&str>,
+) -> f64 {
+    let Some(ranking) = view.ranking() else {
+        return 0.0;
+    };
+    let active_ctx = left_context.map(str::trim).filter(|c| !c.is_empty());
+    let ctx_joins_without_break = active_ctx.is_some_and(|c| {
+        !c.ends_with(char::is_whitespace)
+            && !c.chars().next_back().is_some_and(is_sentence_closing_punct)
+    });
+    let mut adj = 0.0f64;
+
+    if let Some((_, base_gap)) = short_particle_bunsetsu_eos_gap(view, base_path) {
+        let (bw0, cw0) = (&base_path.words[0], &cand_path.words[0]);
+        let in_ctx = active_ctx.is_some_and(|ctx| ctx.contains(&cw0.surface));
+        if cw0.from_dictionary
+            && cw0.surface.chars().all(crate::text::is_katakana)
+            && !bw0.surface.chars().all(crate::text::is_katakana)
+            && !in_ctx
+        {
+            let excess = (i64::from(cw0.cost) - i64::from(bw0.cost).min(4_800)).clamp(0, 4_000);
+            adj -= (excess as f64) / (MOZC_COST_SCALE * LM_HETERONYM_PRIOR_GAMMA);
+        } else if bw0.reading.chars().count() == 1
+            && single_kanji_of(&bw0.surface).is_some()
+            && cand_path.words.len() == 2
+            && cw0.reading == bw0.reading
+            && !in_ctx
+            && resolve_left_context_suffix_host(view, left_context)
+                .is_none_or(|h| !ctx_hosts_suffix_word(view, h, cw0))
+        {
+            let cw0_pos = ranking.pos_class(cw0.left);
+            let cw0_is_func = matches!(
+                cw0_pos,
+                POS_PART_CASE_TOPIC | POS_PART_CONJ | POS_PART_FINAL | POS_AUX
+            );
+            if ctx_joins_without_break
+                && !cw0_is_func
+                && (cw0.surface == cw0.reading || cw0_pos == POS_VERB)
+            {
+                adj -= (base_gap as f64) / (MOZC_COST_SCALE * LM_HETERONYM_PRIOR_GAMMA);
+            } else if active_ctx
+                .is_some_and(|c| !c.chars().next_back().is_some_and(is_hiragana_char))
+                && two_word_homograph_log_reading_prior(view, bw0, &base_path.words[1]) == 0.0
+            {
+                adj += two_word_homograph_log_reading_prior(view, cw0, &cand_path.words[1]);
+            }
+        }
+    }
+    let (mut base_spans, mut b_off) = (Vec::with_capacity(base_path.words.len()), 0usize);
+    for bw in &base_path.words {
+        let st = b_off;
+        b_off += bw.reading.len();
+        base_spans.push((st, b_off, bw.surface.as_str()));
+    }
+    let (mut seg_cursor, mut c_off) = (0usize, 0usize);
+    for (i, cw) in cand_path.words.iter().enumerate() {
+        let st = c_off;
+        c_off += cw.reading.len();
+        while seg_cursor < cand_path.segments.len() && cand_path.segments[seg_cursor].end <= i {
+            seg_cursor += 1;
+        }
+        let seg_opt = cand_path.segments.get(seg_cursor);
+        let is_seg_start = i == 0 || seg_opt.is_some_and(|s| s.start == i);
+        let is_bare_single_word_seg =
+            is_seg_start && seg_opt.is_some_and(|s| s.start == i && s.end == i + 1);
+        let mid_clause_no_sp_prefix = i > 0 || ctx_joins_without_break;
+        let unlicensed_suffix = ranking.pos_class(cw.left) == POS_OTHER
+            && cw.left == cw.right
+            && cw.cost >= 3_500
+            && !is_licensed_post_quantity_approximator(view, &cand_path.words, i, left_context);
+        let post_dai = follows_ordinal_dai(&cand_path.words, i, left_context);
+        let ord_rare_2k = post_dai && cw.cost >= 6_800 && cw.surface.chars().count() == 2;
+        if !mid_clause_no_sp_prefix
+            || i + 1 >= cand_path.words.len()
+            || !cw.from_dictionary
+            || (single_kanji_of(&cw.surface).is_none() && !ord_rare_2k)
+        {
+            continue;
+        }
+        let next = &cand_path.words[i + 1];
+        let next_pos = ranking.pos_class(next.left);
+        if !matches!(next_pos, POS_VERB | POS_ADJ) {
+            continue;
+        }
+        let min_conn =
+            if next_pos == POS_VERB || post_dai || ranking.pos_class(cw.left) == POS_PROPER_NOUN {
+                3_000
+            } else {
+                6_200
+            };
+        let bare_nom = (is_bare_single_word_seg || post_dai)
+            && cw.cost >= 4_600
+            && matches!(ranking.pos_class(cw.left), POS_NOMINAL | POS_PROPER_NOUN)
+            && (i == 0 || cand_path.words[i - 1].surface != "の")
+            && i64::from(view.connection(cw.right, next.left)) >= min_conn;
+        if !bare_nom && !unlicensed_suffix {
+            continue;
+        }
+        let in_base = base_spans
+            .iter()
+            .any(|&(bs, be, bsurf)| bs == st && be == c_off && bsurf == cw.surface);
+        if !in_base && !active_ctx.is_some_and(|ctx| ctx.contains(&cw.surface)) {
+            let cost_floor = if unlicensed_suffix { 6_800 } else { 0 };
+            let excess = (i64::from(cw.cost).max(cost_floor) - 3_800).clamp(0, 3_000);
+            let g = if unlicensed_suffix || min_conn == 3_000 {
+                LM_HETERONYM_PRIOR_GAMMA
+            } else {
+                1.0
+            };
+            adj -= (excess as f64) / (MOZC_COST_SCALE * g);
+        }
+    }
+    adj
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_clause_final_eos_gap<M, T>(
+    view: View<'_>,
+    base_path: &SentencePath,
+    base_cost: i64,
+    min_ref_paths: &[M],
+    target_paths: &[T],
+    target_costs: &mut [i64],
+    virtual_period: Option<u16>,
+    left_context: Option<&str>,
+) -> i64
+where
+    M: std::borrow::Borrow<SentencePath>,
+    T: std::borrow::Borrow<SentencePath>,
+{
+    debug_assert_eq!(target_paths.len(), target_costs.len());
+    let mut adj_base = base_cost;
+    if let Some(period_left) = virtual_period {
+        let tail_gap = |p: &SentencePath| {
+            p.words
+                .last()
+                .map_or(0, |w| period_vs_eos_gap(view, w.right, period_left))
+        };
+        let base_gap = tail_gap(base_path);
+        let min_gap = min_ref_paths
+            .iter()
+            .map(|rp| tail_gap(rp.borrow()))
+            .fold(base_gap, i64::min);
+        adj_base = adj_base.saturating_add(base_gap.saturating_sub(min_gap).max(0));
+        for (cost, p) in target_costs.iter_mut().zip(target_paths) {
+            *cost = cost.saturating_add(tail_gap(p.borrow()).saturating_sub(min_gap).max(0));
+        }
+    } else if super::veto::current_clause_left_context(left_context).is_none()
+        || base_path
+            .words
+            .first()
+            .is_some_and(|w| w.reading.chars().count() == 1)
+    {
+        let is_part = |cl: u8| matches!(cl, POS_PART_CASE_TOPIC | POS_PART_CONJ | POS_PART_FINAL);
+        if let Some((pl, base_gap)) = short_particle_bunsetsu_eos_gap(view, base_path) {
+            let ranking = view.ranking();
+            for (cost, p) in target_costs.iter_mut().zip(target_paths) {
+                let cg = p.borrow().words.last().map_or(base_gap, |w| {
+                    if ranking
+                        .as_ref()
+                        .is_some_and(|r| is_part(r.pos_class(w.right)))
+                    {
+                        period_vs_eos_gap(view, w.right, pl)
+                    } else {
+                        0
+                    }
+                });
+                *cost = cost.saturating_add(base_gap.saturating_sub(cg).max(0));
+            }
+        } else if let (true, [.., b_pre, b_last], Some(pl), Some(r)) = (
+            base_path.segments.len() >= 2,
+            base_path.words.as_slice(),
+            lookup_period_left_id(view),
+            view.ranking(),
+        ) {
+            let base_gap = period_vs_eos_gap(view, b_last.right, pl);
+            let is_pred_stem = matches!(
+                r.pos_class(b_pre.left),
+                POS_VERB
+                    | POS_VERB_HOJO
+                    | POS_VERB_HOJO_CONTRACTED
+                    | POS_VERB_HOJO_POLITE
+                    | POS_ADJ
+            );
+            if b_last.from_dictionary
+                && !b_last.surface.is_empty()
+                && b_last.surface.chars().all(is_hiragana_char)
+                && !is_part(r.pos_class(b_last.right))
+                && is_pred_stem
+                && base_gap <= UNPUNCTUATED_PREDICATE_PERIOD_GAP_MAX
+            {
+                let active_ctx = left_context.map(str::trim).filter(|c| !c.is_empty());
+                for (cost, p) in target_costs.iter_mut().zip(target_paths) {
+                    if let [.., cp, cl] = p.borrow().words.as_slice() {
+                        let cg = period_vs_eos_gap(view, cl.right, pl);
+                        if cl.from_dictionary
+                            && single_kanji_of(&cl.surface).is_some()
+                            && !active_ctx.is_some_and(|ctx| ctx.contains(&cl.surface))
+                            && matches!(r.pos_class(cp.right), POS_NOMINAL | POS_PROPER_NOUN)
+                            && cg >= UNPUNCTUATED_NOUN_PERIOD_GAP_MIN
+                        {
+                            *cost = cost.saturating_add(cg.saturating_sub(base_gap).max(0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    adj_base
+}
+
 pub(super) fn surface_heteronym_log_reading_prior(
     view: View<'_>,
     reading: &str,
@@ -119,105 +736,196 @@ pub(super) fn surface_heteronym_log_reading_prior(
     left_ctx: Option<u16>,
     right_ctx: Option<u16>,
 ) -> f64 {
-    if surface == reading || !contains_kanji(surface) {
-        return 0.0;
-    }
-    let Some(key) = view.find(IndexKind::Reading, reading) else {
+    let Some(key) = (surface != reading && contains_kanji(surface))
+        .then(|| view.find(IndexKind::Reading, reading))
+        .flatten()
+    else {
         return 0.0;
     };
-    let mut best: Option<(i64, u16, u16, i32)> = None;
+    let mut best: Option<(i64, WordClass)> = None;
     view.for_each_entry(IndexKind::Reading, key, &mut |entry| {
-        if view.entry_surface(entry) != surface {
-            return;
-        }
-        let Some(class) = view.entry_class(entry) else {
-            return;
-        };
-        let lc = left_ctx.map_or(0, |l| i64::from(view.connection(l, class.left)));
-        let rc = right_ctx.map_or(0, |r| i64::from(view.connection(class.right, r)));
-        let total = lc.saturating_add(i64::from(class.cost)).saturating_add(rc);
-        if best.is_none_or(|(prev_total, _, _, _)| total < prev_total) {
-            best = Some((total, class.left, class.right, class.cost));
+        if let Some(c) = view
+            .entry_class(entry)
+            .filter(|_| view.entry_surface(entry) == surface)
+        {
+            let lc = left_ctx.map_or(0, |l| i64::from(view.connection(l, c.left)));
+            let rc = right_ctx.map_or(0, |r| i64::from(view.connection(c.right, r)));
+            let total = lc.saturating_add(i64::from(c.cost)).saturating_add(rc);
+            if best.is_none_or(|(pt, _)| total < pt) {
+                best = Some((total, c));
+            }
         }
     });
-    let Some((_, left, right, cost)) = best else {
-        return 0.0;
+    let Some((_, c)) = best else { return 0.0 };
+    let (bos_r, slot_l) = (
+        view.specials().bos_right,
+        left_ctx.unwrap_or(view.specials().bos_right),
+    );
+    let w = Word {
+        reading: reading.to_owned(),
+        surface: surface.to_owned(),
+        left: c.left,
+        right: c.right,
+        cost: c.cost,
+        from_dictionary: true,
     };
-    word_heteronym_log_reading_prior(
-        view,
-        &Word {
-            reading: reading.to_owned(),
-            surface: surface.to_owned(),
-            left,
-            right,
-            cost,
-            from_dictionary: true,
-        },
-    )
+    word_heteronym_log_reading_prior_in_slot(view, &w, slot_l, slot_l == bos_r, true, false)
 }
 
-/// Computes the same-POS relative reading log-odds over all kanji dictionary words in `path`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn heteronym_log_reading_prior(view: View<'_>, path: &SentencePath) -> f64 {
-    path.words
-        .iter()
-        .map(|word| word_heteronym_log_reading_prior(view, word))
-        .sum()
+    WordPriorCache::default().path_prior_with_context(view, path, None)
 }
 
-type WordPriorBucketEntry = (Box<str>, Box<str>, u16, u16, i32, f64);
+type WordPriorKey = (Box<str>, Box<str>, u16, u16, i32, u16, u8);
 
-/// Conversion-scoped memoization cache for [`word_heteronym_log_reading_prior`].
 #[derive(Default)]
 pub(super) struct WordPriorCache {
-    buckets: HashMap<u64, Vec<WordPriorBucketEntry>>,
+    entries: HashMap<WordPriorKey, f64>,
 }
 
 impl WordPriorCache {
     #[inline]
-    pub(super) fn word_prior(&mut self, view: View<'_>, word: &Word) -> f64 {
+    fn word_prior_in_slot(
+        &mut self,
+        view: View<'_>,
+        word: &Word,
+        slot_left: u16,
+        is_word_zero: bool,
+        is_seg_start: bool,
+        is_ctx_hosted: bool,
+    ) -> f64 {
         if !word.from_dictionary || word.surface == word.reading || !contains_kanji(&word.surface) {
             return 0.0;
         }
-        let mut hasher = DefaultHasher::new();
-        word.reading.hash(&mut hasher);
-        word.surface.hash(&mut hasher);
-        word.left.hash(&mut hasher);
-        word.right.hash(&mut hasher);
-        word.cost.hash(&mut hasher);
-        let h = hasher.finish();
-        if let Some(bucket) = self.buckets.get(&h) {
-            if let Some(&(_, _, _, _, _, val)) = bucket.iter().find(|(r, s, l, ri, c, _)| {
-                **r == word.reading
-                    && **s == word.surface
-                    && *l == word.left
-                    && *ri == word.right
-                    && *c == word.cost
-            }) {
-                return val;
-            }
-        }
-        let val = word_heteronym_log_reading_prior(view, word);
-        self.buckets.entry(h).or_default().push((
-            word.reading.clone().into_boxed_str(),
-            word.surface.clone().into_boxed_str(),
+        let slot_bits =
+            u8::from(is_word_zero) | (u8::from(is_seg_start) << 1) | (u8::from(is_ctx_hosted) << 2);
+        let key: WordPriorKey = (
+            word.reading.as_str().into(),
+            word.surface.as_str().into(),
             word.left,
             word.right,
             word.cost,
-            val,
-        ));
-        val
+            slot_left,
+            slot_bits,
+        );
+        *self.entries.entry(key).or_insert_with(|| {
+            word_heteronym_log_reading_prior_in_slot(
+                view,
+                word,
+                slot_left,
+                is_word_zero,
+                is_seg_start,
+                is_ctx_hosted,
+            )
+        })
     }
 
     #[inline]
-    pub(super) fn path_prior(&mut self, view: View<'_>, path: &SentencePath) -> f64 {
-        path.words.iter().map(|w| self.word_prior(view, w)).sum()
+    pub(super) fn path_prior_with_context(
+        &mut self,
+        view: View<'_>,
+        path: &SentencePath,
+        left_context: Option<&str>,
+    ) -> f64 {
+        let (bos_right, unk_r, ranking) = (
+            view.specials().bos_right,
+            view.specials().unknown_kana.right,
+            view.ranking(),
+        );
+        let ctx_host = resolve_left_context_suffix_host(view, left_context);
+        let (mut sum, mut seg_cursor) = (0.0f64, 0usize);
+        for (i, w) in path.words.iter().enumerate() {
+            while seg_cursor < path.segments.len() && path.segments[seg_cursor].end <= i {
+                seg_cursor += 1;
+            }
+            if is_licensed_post_quantity_approximator(view, &path.words, i, left_context) {
+                continue;
+            }
+            let next_is_bare_content = path.words.get(i + 1).is_some_and(|nx| {
+                let is_func = ranking.as_ref().is_some_and(|r| {
+                    matches!(
+                        r.pos_class(nx.left),
+                        POS_PART_CASE_TOPIC | POS_PART_CONJ | POS_PART_FINAL | POS_AUX | POS_SYMBOL
+                    )
+                }) || (nx.surface == nx.reading
+                    && ["の", "や", "か", "とか", "たり", "だり"].contains(&nx.surface.as_str()));
+                !is_func
+            });
+            let post_dai = follows_ordinal_dai(&path.words, i, left_context);
+            if is_kanji_numeral_approx_compound(w) && post_dai {
+                sum -= 14_000.0 / MOZC_COST_SCALE;
+                continue;
+            }
+            let unhosted_ord_counter = post_dai
+                && next_is_bare_content
+                && w.cost >= 3_400
+                && ranking
+                    .as_ref()
+                    .is_some_and(|r| r.pos_class(w.right) == POS_OTHER);
+            let is_ctx_hosted = !unhosted_ord_counter
+                && i == 0
+                && ctx_host.is_some_and(|h| ctx_hosts_suffix_word(view, h, w));
+            let is_seg_start = i == 0
+                || is_post_quantity_approx_word(w)
+                || path
+                    .segments
+                    .get(seg_cursor)
+                    .is_some_and(|seg| seg.start == i);
+            let slot_left = ctx_host
+                .filter(|_| is_ctx_hosted)
+                .map(|h| h.0)
+                .or_else(|| (i > 0).then(|| path.words[i - 1].right))
+                .unwrap_or(bos_right);
+            let wz = i == 0 || unhosted_ord_counter;
+            sum += self.word_prior_in_slot(view, w, slot_left, wz, is_seg_start, is_ctx_hosted);
+            if unhosted_ord_counter {
+                sum -= (compound_counter_hpd(view, w).unwrap_or(0) as f64) / MOZC_COST_SCALE;
+            }
+        }
+        for (j, pair) in path.words.windows(2).enumerate() {
+            if !is_licensed_post_quantity_approximator(view, &path.words, j + 1, left_context) {
+                sum += two_word_homograph_log_reading_prior(view, &pair[0], &pair[1]);
+            }
+            let unk_c = i64::from(view.connection(unk_r, pair[1].left));
+            if j > 0
+                && unk_c <= 1_500
+                && pair[0].from_dictionary
+                && pair[1].from_dictionary
+                && (single_kanji_of(&pair[0].surface).is_some()
+                    || pair[0].surface.chars().all(is_hiragana_char))
+                && !view.is_boundary(pair[0].right, pair[1].left)
+                && ranking.as_ref().is_some_and(|r| {
+                    !matches!(
+                        r.pos_class(path.words[j - 1].right),
+                        POS_PART_CASE_TOPIC | POS_PART_CONJ | POS_PART_FINAL
+                    ) && matches!(r.pos_class(pair[0].left), POS_NOMINAL | POS_PROPER_NOUN)
+                        && r.pos_class(pair[1].left) == POS_VERB
+                })
+            {
+                let diff =
+                    i64::from(view.connection(pair[0].right, pair[1].left)).saturating_sub(unk_c);
+                if diff >= 2_000 && !has_sahen_subcat(view, &pair[0], &pair[1], unk_c) {
+                    sum -= (2 * diff) as f64 / MOZC_COST_SCALE;
+                }
+            }
+        }
+        sum
+    }
+
+    #[inline]
+    pub(super) fn path_prior_relative_to(
+        &mut self,
+        view: View<'_>,
+        base_path: &SentencePath,
+        cand_path: &SentencePath,
+        left_context: Option<&str>,
+    ) -> f64 {
+        self.path_prior_with_context(view, cand_path, left_context)
+            + subword_boundary_relative_log_prior(view, base_path, cand_path, left_context)
     }
 }
 
-/// Precomputed reference-path metrics (`P_0`, `probe_center`, or `anchor`)
-/// shared across Pass-1 shortlist selection & reranking, shortlist inspection,
-/// and Pass-2/Pass-3 beam refinement.
 pub(super) struct TaperRefPath<'a> {
     pub(super) path: &'a SentencePath,
     pub(super) reading: String,
@@ -231,27 +939,21 @@ impl<'a> TaperRefPath<'a> {
     pub(super) fn new(
         view: View<'_>,
         path: &'a SentencePath,
+        left_context: Option<&str>,
         prior_cache: &mut WordPriorCache,
     ) -> Self {
-        let mut words = Vec::with_capacity(path.words.len());
-        let mut reading = String::new();
-        let mut pos = 0usize;
-        let mut prior = 0.0f64;
-        let mut non_dict_words = 0usize;
-        let mut kanji_words = 0usize;
+        let (mut words, mut reading, mut pos) =
+            (Vec::with_capacity(path.words.len()), String::new(), 0);
+        let (mut non_dict_words, mut kanji_words) = (0usize, 0usize);
         for w in &path.words {
             let st = pos;
             pos += w.reading.len();
             reading.push_str(&w.reading);
             words.push(((st, pos), w.reading.as_str(), w.surface.as_str()));
-            prior += prior_cache.word_prior(view, w);
-            if !w.from_dictionary {
-                non_dict_words += 1;
-            }
-            if contains_kanji(&w.surface) {
-                kanji_words += 1;
-            }
+            non_dict_words += usize::from(!w.from_dictionary);
+            kanji_words += usize::from(contains_kanji(&w.surface));
         }
+        let prior = prior_cache.path_prior_with_context(view, path, left_context);
         Self {
             path,
             reading,
@@ -263,276 +965,11 @@ impl<'a> TaperRefPath<'a> {
     }
 }
 
-/// Candidate-side parameters passed to [`compute_tapered_effective_base_cost`].
-pub(super) struct TaperCandInput<'a> {
-    pub(super) path: &'a SentencePath,
-    pub(super) eff_cost: i64,
-    pub(super) prior: f64,
-    pub(super) edits: &'a [(ReadingSpan, String)],
-    pub(super) splits_clamped: bool,
-}
-
-/// True when `cand` splits a multi-character lexicalized kana dictionary word
-/// from `base` (e.g. `こんにちは`) across multiple words containing a
-/// secondary-reading kanji heteronym (`今日(こんにち) + は`).
-pub(super) fn splits_kana_word_into_secondary_heteronym(
-    view: View<'_>,
-    base: &SentencePath,
-    cand: &SentencePath,
-) -> bool {
-    let mut b_pos = 0usize;
-    for bw in &base.words {
-        let b_start = b_pos;
-        let b_end = b_pos + bw.reading.len();
-        b_pos = b_end;
-        if !bw.from_dictionary || bw.surface != bw.reading || bw.reading.chars().count() < 2 {
-            continue;
-        }
-        let mut c_pos = 0usize;
-        let mut exact_single = false;
-        let mut has_secondary_heteronym = false;
-        for cw in &cand.words {
-            let c_start = c_pos;
-            let c_end = c_pos + cw.reading.len();
-            c_pos = c_end;
-            if c_start == b_start && c_end == b_end {
-                exact_single = true;
-                break;
-            }
-            if c_end > b_start
-                && c_start < b_end
-                && word_heteronym_log_reading_prior(view, cw) < -0.5
-            {
-                has_secondary_heteronym = true;
-            }
-        }
-        if !exact_single && has_secondary_heteronym {
-            return true;
-        }
-    }
-    false
-}
-
-/// True when `cand` splits an exact single-token `>= 4`-mora kana/mixed-kana
-/// proper noun (`POS_PROPER_NOUN`, e.g. `さかなクン`, `ドラえもん`) into fragments
-/// introducing kanji (`魚 + くん`).
-fn splits_proper_kana_entity_into_kanji(
-    view: View<'_>,
-    base: &SentencePath,
-    cand: &SentencePath,
-) -> bool {
-    let Some(ranking) = view.ranking() else {
-        return false;
-    };
-    let mut b_pos = 0usize;
-    for bw in &base.words {
-        let b_start = b_pos;
-        let b_end = b_pos + bw.reading.len();
-        b_pos = b_end;
-        if !bw.from_dictionary
-            || bw.left != bw.right
-            || ranking.pos_class(bw.left) != crate::dict::ranking::POS_PROPER_NOUN
-            || bw.reading.chars().count() < 4
-            || bw.surface == bw.reading
-            || contains_kanji(&bw.surface)
-            || bw.surface.ends_with("づくり")
-            || bw.surface.chars().next_back().is_some_and(|ch| {
-                matches!(
-                    ch,
-                    'は' | 'が' | 'を' | 'に' | 'へ' | 'で' | 'と' | 'も' | 'の' | 'や' | 'か'
-                )
-            })
-        {
-            continue;
-        }
-        let mut c_pos = 0usize;
-        let mut exact_single = false;
-        let mut introduces_kanji = false;
-        for cw in &cand.words {
-            let c_start = c_pos;
-            let c_end = c_pos + cw.reading.len();
-            c_pos = c_end;
-            if c_start == b_start && c_end == b_end {
-                exact_single = true;
-                break;
-            }
-            if c_end > b_start && c_start < b_end && contains_kanji(&cw.surface) {
-                introduces_kanji = true;
-            }
-        }
-        if !exact_single && introduces_kanji {
-            return true;
-        }
-    }
-    false
-}
-
-/// True when `base` ends with an unfinished clause-final compound particle
-/// stem (`...につい`, `...におい`) and `cand` flips the trailing stem into a
-/// non-verb kanji noun (`...に対`).
-fn flips_truncated_compound_particle_to_noun(
-    view: View<'_>,
-    base: &SentencePath,
-    cand: &SentencePath,
-) -> bool {
-    if base.words.len() < 2 {
-        return false;
-    }
-    let Some(base_last) = base.words.last() else {
-        return false;
-    };
-    if !base_last.from_dictionary || base_last.surface != base_last.reading {
-        return false;
-    }
-    let stem_reading = if base_last.reading == "につい" {
-        "つい"
-    } else if matches!(base_last.reading.as_str(), "つい" | "おい") {
-        let prev = &base.words[base.words.len() - 2];
-        if prev.reading == "に" && prev.surface == "に" {
-            base_last.reading.as_str()
-        } else {
-            return false;
-        }
-    } else {
-        return false;
-    };
-    let Some(cand_last) = cand.words.last() else {
-        return false;
-    };
-    if cand_last.reading != stem_reading || !contains_kanji(&cand_last.surface) {
-        return false;
-    }
-    let is_verb = view
-        .ranking()
-        .is_some_and(|r| r.pos_class(cand_last.left) == crate::dict::ranking::POS_VERB);
-    !is_verb
-}
-
-/// True when `base` (`P_0`) is a sentence-initial single-bunsetsu verb/adjective
-/// predicate closed by `。` (`行こう。`, `通う。`, `よい。`) and `cand` collapses
-/// the entire utterance into a bare relational/adverbial noun + `。` (`以降。`).
-fn flips_standalone_predicate_sentence_to_relational_noun(
-    view: View<'_>,
-    base: &SentencePath,
-    cand: &SentencePath,
-    left_context: Option<&str>,
-) -> bool {
-    if super::veto::current_clause_left_context(left_context).is_some() {
-        return false;
-    }
-    if base.words.len() < 2
-        || cand.words.len() != 2
-        || base
-            .segments
-            .first()
-            .is_none_or(|seg| seg.end + 1 != base.words.len())
-    {
-        return false;
-    }
-    let (Some(base_first), Some(base_last), Some(cand_last)) =
-        (base.words.first(), base.words.last(), cand.words.last())
-    else {
-        return false;
-    };
-    if base_last.surface != "。" || cand_last.surface != "。" {
-        return false;
-    }
-    let base_pre = &base.words[base.words.len() - 2];
-    let cand_word = &cand.words[0];
-    if !base_first.from_dictionary || !base_pre.from_dictionary || !cand_word.from_dictionary {
-        return false;
-    }
-    let Some(ranking) = view.ranking() else {
-        return false;
-    };
-    let first_is_predicate = matches!(
-        ranking.pos_class(base_first.left),
-        crate::dict::ranking::POS_VERB | crate::dict::ranking::POS_ADJ
-    );
-    if !first_is_predicate || ranking.pos_class(cand_word.left) != crate::dict::ranking::POS_NOMINAL
-    {
-        return false;
-    }
-    let Some(period_left) = lookup_period_left_id(view) else {
-        return false;
-    };
-    period_vs_eos_gap(view, base_pre.right, period_left) <= UNPUNCTUATED_PREDICATE_PERIOD_GAP_MAX
-        && period_vs_eos_gap(view, cand_word.right, period_left)
-            >= STANDALONE_RELATIONAL_NOUN_PERIOD_GAP_MIN
-}
-
-/// True when `base` keeps colloquial hiragana `なん` immediately after
-/// nominalizer `の`/`ん` and before a `だ`/`だった`/`だろ` copula (`…してたのなんだったんだろ`)
-/// and `cand` inflates that exact reading span's `なん` into kanji `何`.
-fn inflates_colloquial_no_nan_copula(base: &SentencePath, cand: &SentencePath) -> bool {
-    let mut b_pos = 0usize;
-    for (i, bw) in base.words.iter().enumerate() {
-        let start = b_pos;
-        let end = start + bw.reading.len();
-        b_pos = end;
-        if i == 0 || i + 1 >= base.words.len() || bw.reading != "なん" || bw.surface != "なん" {
-            continue;
-        }
-        let prev = &base.words[i - 1];
-        let next = &base.words[i + 1];
-        if !(prev.surface.ends_with('の') || prev.surface == "ん")
-            || !next.surface.starts_with('だ')
-        {
-            continue;
-        }
-        let mut c_pos = 0usize;
-        for cw in &cand.words {
-            let cs = c_pos;
-            let ce = cs + cw.reading.len();
-            c_pos = ce;
-            if cs == start && ce == end && cw.reading == "なん" && cw.surface == "何" {
-                return true;
-            }
-            if cs > start {
-                break;
-            }
-        }
-    }
-    false
-}
-
-/// True when `cand` triggers a structural heteronym or lexicalized-proper-noun
-/// split hazard relative to `base` (`P_0`) and must be clamped to `<= base_adjusted`.
-pub(super) fn should_clamp_to_base_score(
-    view: View<'_>,
-    base: &SentencePath,
-    cand: &SentencePath,
-) -> bool {
-    splits_kana_word_into_secondary_heteronym(view, base, cand)
-        || splits_proper_kana_entity_into_kanji(view, base, cand)
-        || flips_truncated_compound_particle_to_noun(view, base, cand)
-        || inflates_colloquial_no_nan_copula(base, cand)
-}
-
-/// Context-aware extension of [`should_clamp_to_base_score`].
-pub(super) fn should_clamp_to_base_score_with_context(
-    view: View<'_>,
-    base: &SentencePath,
-    cand: &SentencePath,
-    left_context: Option<&str>,
-) -> bool {
-    should_clamp_to_base_score(view, base, cand)
-        || flips_standalone_predicate_sentence_to_relational_noun(view, base, cand, left_context)
-}
-
-/// Converts a positive LM score deficit `(max_score - score) >= 0` into a
-/// saturating integer lattice cost penalty.
 #[inline]
 pub(super) fn saturating_lm_penalty(diff: f64, alpha: f64) -> i64 {
-    let scaled = (diff.max(0.0) * alpha).round();
-    if scaled >= i64::MAX as f64 {
-        i64::MAX
-    } else {
-        scaled as i64
-    }
+    (diff.max(0.0) * alpha).round() as i64
 }
 
-/// Evaluates LM-reranked effective costs over an ordered subset of `paths`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn score_subset_with_lm(
     view: View<'_>,
@@ -544,19 +981,23 @@ pub(super) fn score_subset_with_lm(
     alpha: f64,
     left_context: Option<&str>,
 ) -> (usize, f64) {
-    debug_assert!(!subset_indices.is_empty());
-    debug_assert_eq!(subset_indices.len(), batch_indices.len());
-
+    debug_assert!(!subset_indices.is_empty() && subset_indices.len() == batch_indices.len());
+    let base_path = &paths[subset_indices[0]];
+    let mut prior_cache = WordPriorCache::default();
     let mut adjusted: Vec<f64> = subset_indices
         .iter()
-        .zip(batch_indices.iter())
-        .map(|(&path_idx, &b_idx)| {
-            f64::from(batch_scores[b_idx])
-                + LM_HETERONYM_PRIOR_GAMMA * heteronym_log_reading_prior(view, &paths[path_idx])
+        .enumerate()
+        .zip(batch_indices)
+        .map(|((rank, &path_idx), &b_idx)| {
+            let prior = if rank == 0 {
+                prior_cache.path_prior_with_context(view, &paths[path_idx], left_context)
+            } else {
+                prior_cache.path_prior_relative_to(view, base_path, &paths[path_idx], left_context)
+            };
+            f64::from(batch_scores[b_idx]) + LM_HETERONYM_PRIOR_GAMMA * prior
         })
         .collect();
     let base_adj = adjusted[0];
-    let base_path = &paths[subset_indices[0]];
     for (rank, &path_idx) in subset_indices.iter().enumerate().skip(1) {
         if should_clamp_to_base_score_with_context(view, base_path, &paths[path_idx], left_context)
         {
@@ -564,253 +1005,44 @@ pub(super) fn score_subset_with_lm(
         }
     }
     let max_adj = adjusted.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let mut best_rank = 0usize;
-    let mut best_cost = i64::MAX;
-    for (rank, (&path_idx, &adj)) in subset_indices.iter().zip(adjusted.iter()).enumerate() {
-        let penalty = saturating_lm_penalty(max_adj - adj, alpha);
-        let eff = base_costs[path_idx].saturating_add(penalty);
+    let (mut best_rank, mut best_cost) = (0usize, i64::MAX);
+    for (rank, (&path_idx, &adj)) in subset_indices.iter().zip(&adjusted).enumerate() {
+        let eff = base_costs[path_idx].saturating_add(saturating_lm_penalty(max_adj - adj, alpha));
         if eff < best_cost {
-            best_cost = eff;
-            best_rank = rank;
+            (best_cost, best_rank) = (eff, rank);
         }
     }
     (best_rank, adjusted[best_rank])
 }
 
-/// True when `cand` decomposes a single specialized `>= 5`-mora kanji compound
-/// noun in `base` into a `2..=3`-word adnominal predicate + formal-noun clause.
-pub(super) fn is_syntactic_compound_decomposition(
-    view: View<'_>,
-    base: &SentencePath,
-    cand: &SentencePath,
-) -> bool {
-    const FORMAL_NOUN_HEADS: &[(&str, &str)] = &[
-        ("ほう", "ほう"),
-        ("ほう", "方"),
-        ("よう", "よう"),
-        ("こと", "こと"),
-        ("もの", "もの"),
-        ("ため", "ため"),
-        ("わけ", "わけ"),
-        ("はず", "はず"),
-        ("とき", "とき"),
-        ("ところ", "ところ"),
-    ];
-
-    if cand.words.len() <= base.words.len() || cand.segments.len() < base.segments.len() {
-        return false;
-    }
-    let Some(ranking) = view.ranking() else {
-        return false;
-    };
-    let mut l_common = 0usize;
-    while l_common < base.words.len()
-        && l_common < cand.words.len()
-        && base.words[l_common] == cand.words[l_common]
-    {
-        l_common += 1;
-    }
-    let mut r_common = 0usize;
-    while r_common < base.words.len().saturating_sub(l_common)
-        && r_common < cand.words.len().saturating_sub(l_common)
-        && base.words[base.words.len() - 1 - r_common]
-            == cand.words[cand.words.len() - 1 - r_common]
-    {
-        r_common += 1;
-    }
-    let b_slice = &base.words[l_common..base.words.len() - r_common];
-    let c_slice = &cand.words[l_common..cand.words.len() - r_common];
-    if b_slice.len() != 1 || !(2..=3).contains(&c_slice.len()) {
-        return false;
-    }
-    let bw = &b_slice[0];
-
-    if l_common >= 1 && c_slice.len() == 2 && bw.from_dictionary && bw.reading.chars().count() >= 4
-    {
-        let prev = &base.words[l_common - 1];
-        let prev_is_adnominal_pred = matches!(
-            ranking.pos_class(prev.right),
-            crate::dict::ranking::POS_VERB
-                | crate::dict::ranking::POS_VERB_HOJO
-                | crate::dict::ranking::POS_VERB_HOJO_CONTRACTED
-                | crate::dict::ranking::POS_VERB_HOJO_POLITE
-                | crate::dict::ranking::POS_AUX
-        );
-        let bw_is_adj = ranking.pos_class(bw.left) == crate::dict::ranking::POS_ADJ;
-        let cw0 = &c_slice[0];
-        let cw1 = &c_slice[1];
-        let cw0_is_primary_nom_or_suffix = cw0.from_dictionary
-            && contains_kanji(&cw0.surface)
-            && cw0.cost <= 7_200
-            && matches!(
-                ranking.pos_class(cw0.left),
-                crate::dict::ranking::POS_NOMINAL | crate::dict::ranking::POS_OTHER
-            )
-            && word_heteronym_log_reading_prior(view, cw0) >= -0.2;
-        let cw1_is_hira_pred = cw1.from_dictionary
-            && !contains_kanji(&cw1.surface)
-            && matches!(
-                ranking.pos_class(cw1.left),
-                crate::dict::ranking::POS_ADJ | crate::dict::ranking::POS_AUX
-            );
-        if prev_is_adnominal_pred && bw_is_adj && cw0_is_primary_nom_or_suffix && cw1_is_hira_pred {
-            return true;
-        }
-    }
-
-    if cand.segments.len() <= base.segments.len() {
-        return false;
-    }
-
-    if !bw.from_dictionary
-        || !contains_kanji(&bw.surface)
-        || bw.reading.chars().count() < 5
-        || bw.cost < 6_500
-    {
-        return false;
-    }
-    let Some(head) = c_slice.last() else {
-        return false;
-    };
-    if !FORMAL_NOUN_HEADS
-        .iter()
-        .any(|&(r, s)| head.reading == r && head.surface == s)
-    {
-        return false;
-    }
-    let mut has_predicate = false;
-    let mut kanji_count = 0usize;
-    for cw in &c_slice[..c_slice.len() - 1] {
-        if !cw.from_dictionary || cw.cost > 4_800 {
-            return false;
-        }
-        let pc = ranking.pos_class(cw.left);
-        if pc == crate::dict::ranking::POS_PROPER_NOUN {
-            return false;
-        }
-        if matches!(
-            pc,
-            crate::dict::ranking::POS_VERB | crate::dict::ranking::POS_ADJ
-        ) && cw.reading.chars().count() >= 2
-        {
-            has_predicate = true;
-        }
-        if contains_kanji(&cw.surface) {
-            kanji_count += 1;
-        }
-    }
-    if contains_kanji(&head.surface) {
-        kanji_count += 1;
-    }
-    has_predicate && kanji_count <= 2
-}
-
-/// Decomposes the difference between `base` and `cand` into minimal disjoint
-/// reading-byte spans `((byte_start, byte_end), cand_sub_surface)`.
-pub(super) fn extract_disjoint_word_span_edits(
-    base_words: &[((usize, usize), &str, &str)],
-    cand: &SentencePath,
-) -> Vec<(ReadingSpan, String)> {
-    let mut cand_words: Vec<((usize, usize), &str, &str)> = Vec::with_capacity(cand.words.len());
-    let mut pos = 0usize;
-    for w in &cand.words {
-        let start = pos;
-        pos += w.reading.len();
-        cand_words.push(((start, pos), w.reading.as_str(), w.surface.as_str()));
-    }
-
-    let mut edits: Vec<(ReadingSpan, String)> = Vec::new();
-    let mut bi = 0usize;
-    let mut ci = 0usize;
-    while bi < base_words.len() && ci < cand_words.len() {
-        if base_words[bi] == cand_words[ci] {
-            bi += 1;
-            ci += 1;
-            continue;
-        }
-        let span_start = base_words[bi].0 .0.min(cand_words[ci].0 .0);
-        let mut b_end = base_words[bi].0 .1;
-        let mut c_end = cand_words[ci].0 .1;
-        let mut surf = String::from(cand_words[ci].2);
-        bi += 1;
-        ci += 1;
-        loop {
-            while b_end != c_end {
-                if b_end < c_end && bi < base_words.len() {
-                    b_end = base_words[bi].0 .1;
-                    bi += 1;
-                } else if c_end < b_end && ci < cand_words.len() {
-                    surf.push_str(cand_words[ci].2);
-                    c_end = cand_words[ci].0 .1;
-                    ci += 1;
-                } else {
-                    break;
-                }
-            }
-            if bi < base_words.len() && ci < cand_words.len() && base_words[bi] != cand_words[ci] {
-                b_end = base_words[bi].0 .1;
-                surf.push_str(cand_words[ci].2);
-                c_end = cand_words[ci].0 .1;
-                bi += 1;
-                ci += 1;
-            } else {
-                break;
-            }
-        }
-        edits.push(((span_start, c_end.max(b_end)), surf));
-    }
-    if bi < base_words.len() || ci < cand_words.len() {
-        let span_start = base_words
-            .get(bi)
-            .map(|w| w.0 .0)
-            .or_else(|| cand_words.get(ci).map(|w| w.0 .0))
-            .unwrap_or(pos);
-        let mut surf = String::new();
-        let mut end = pos;
-        for w in &cand_words[ci..] {
-            surf.push_str(w.2);
-            end = end.max(w.0 .1);
-        }
-        for w in &base_words[bi..] {
-            end = end.max(w.0 .1);
-        }
-        edits.push(((span_start, end), surf));
-    }
-    edits
-}
-
-/// True when an edit inflates a standard hiragana functional/auxiliary word into
-/// a heavy kanji variant (`いる -> 居る`, `こと -> 事`, `もの -> 物`, `ため -> 為`).
 pub(super) fn is_auxiliary_kanji_inflation(
     base_reading_slice: &str,
     base_surf: &str,
     cand_surf: &str,
 ) -> bool {
-    matches!(
-        (base_reading_slice, base_surf, cand_surf),
-        ("ある", "ある", "有る")
-            | ("あった", "あった", "有った")
-            | ("あって", "あって", "有って")
-            | ("いる", "いる", "居る")
-            | ("いた", "いた", "居た")
-            | ("いて", "いて", "居て")
-            | ("こと", "こと", "事")
-            | ("もの", "もの", "物")
-            | ("ため", "ため", "為")
-            | ("うち", "うち", "内")
-            | ("もらう", "もらう", "貰う")
-            | ("もらって", "もらって", "貰って")
-            | ("できる", "できる", "出来る")
-            | ("できた", "できた", "出来た")
-            | ("ない", "ない", "無い")
-            | ("などなど", "などなど", "等など")
-            | ("の", "の", "之")
-            | ("の", "の", "ノ")
-    )
+    base_reading_slice == base_surf
+        && matches!(
+            (base_surf, cand_surf),
+            ("ある", "有る")
+                | ("あった", "有った")
+                | ("あって", "有って")
+                | ("いる", "居る")
+                | ("いた", "居た")
+                | ("いて", "居て")
+                | ("こと", "事")
+                | ("もの", "物")
+                | ("ため", "為")
+                | ("うち", "内")
+                | ("もらう", "貰う")
+                | ("もらって", "貰って")
+                | ("できる", "出来る")
+                | ("できた", "出来た")
+                | ("ない", "無い")
+                | ("などなど", "等など")
+                | ("の", "之" | "ノ")
+        )
 }
 
-/// True when `words[k]` is a strictly interior (`0 < k < words.len() - 1`)
-/// dictionary hiragana grammatical particle attached to a preceding non-adnominal word.
 pub(super) fn is_interior_attached_grammatical_particle(
     view: View<'_>,
     words: &[Word],
@@ -819,369 +1051,32 @@ pub(super) fn is_interior_attached_grammatical_particle(
     if k == 0 || k + 1 >= words.len() {
         return false;
     }
-    let w = &words[k];
-    if !w.from_dictionary || w.surface != w.reading {
-        return false;
-    }
-    if !matches!(
-        w.reading.as_str(),
-        "は" | "が"
-            | "を"
-            | "に"
-            | "へ"
-            | "で"
-            | "と"
-            | "も"
-            | "の"
-            | "や"
-            | "か"
-            | "から"
-            | "まで"
-            | "より"
-    ) {
-        return false;
-    }
-    let prev = &words[k - 1];
-    if matches!(
-        prev.surface.as_str(),
-        "の" | "な" | "この" | "その" | "あの" | "どの" | "わが" | "我が"
-    ) {
-        return false;
-    }
-    view.ranking().is_some_and(|r| {
-        matches!(
-            r.pos_class(w.left),
-            crate::dict::ranking::POS_PART_CASE_TOPIC
-                | crate::dict::ranking::POS_PART_CONJ
-                | crate::dict::ranking::POS_PART_FINAL
+    let (w, prev) = (&words[k], &words[k - 1]);
+    let is_p = (w.reading.chars().count() == 1 && "はがをにへでとものやか".contains(&w.reading))
+        || matches!(w.reading.as_str(), "から" | "まで" | "より");
+    w.from_dictionary
+        && w.surface == w.reading
+        && is_p
+        && !matches!(
+            prev.surface.as_str(),
+            "の" | "な" | "この" | "その" | "あの" | "どの" | "わが" | "我が"
         )
-    })
+        && view.ranking().is_some_and(|r| {
+            matches!(
+                r.pos_class(w.left),
+                POS_PART_CASE_TOPIC | POS_PART_CONJ | POS_PART_FINAL
+            )
+        })
 }
 
-/// True when `cand` replaces a standalone interior grammatical particle of `base`
-/// 1-for-1 on the exact same reading byte span with a non-hiragana content word.
 pub(super) fn corrupts_interior_particle_to_content_word(
     view: View<'_>,
     base: &SentencePath,
     cand: &SentencePath,
 ) -> bool {
-    if base.words.len() < 3 {
-        return false;
-    }
-    let mut b_pos = 0usize;
-    for (k, bw) in base.words.iter().enumerate() {
-        let b_start = b_pos;
-        let b_end = b_start + bw.reading.len();
-        b_pos = b_end;
-        if !is_interior_attached_grammatical_particle(view, &base.words, k) {
-            continue;
-        }
-        let mut c_pos = 0usize;
-        for cw in &cand.words {
-            let c_start = c_pos;
-            let c_end = c_start + cw.reading.len();
-            c_pos = c_end;
-            if c_start == b_start && c_end == b_end && cw.surface != bw.surface {
-                return true;
-            }
-            if c_start > b_start {
-                break;
-            }
-        }
-    }
-    false
-}
-
-fn introduces_unprompted_lowercase_ascii_word(
-    base: &SentencePath,
-    cand: &SentencePath,
-    left_context: Option<&str>,
-) -> bool {
-    let mut base_ascii_spans: Vec<(usize, usize, bool)> = Vec::with_capacity(base.words.len());
-    let mut b_pos = 0usize;
-    for bw in &base.words {
-        let s = b_pos;
-        b_pos += bw.reading.len();
-        let has_ascii = bw.surface.chars().any(|c| c.is_ascii_alphabetic());
-        base_ascii_spans.push((s, b_pos, has_ascii));
-    }
-    let ctx_lower = left_context.map(|c| c.to_ascii_lowercase());
-    let mut c_pos = 0usize;
-    for cw in &cand.words {
-        let cs = c_pos;
-        let ce = cs + cw.reading.len();
-        c_pos = ce;
-        if !cw.surface.chars().any(|c| c.is_ascii_lowercase()) {
-            continue;
-        }
-        let base_had_ascii = base_ascii_spans
-            .iter()
-            .any(|&(bs, be, has_a)| has_a && cs < be && bs < ce);
-        if base_had_ascii {
-            continue;
-        }
-        let prompted = ctx_lower
-            .as_deref()
-            .is_some_and(|cl| cl.contains(&cw.surface.to_ascii_lowercase()));
-        if !prompted {
-            return true;
-        }
-    }
-    false
-}
-
-/// Shared effective base-cost static rarity tapering used identically across
-/// Pass-1 shortlist selection & reranking, shortlist inspection, and Pass-2/3 beam.
-pub(super) fn compute_tapered_effective_base_cost(
-    view: View<'_>,
-    ref_path: &TaperRefPath<'_>,
-    p0_eff_cost: i64,
-    max_ref_words: usize,
-    probe_center_opt: Option<&SentencePath>,
-    cand: TaperCandInput<'_>,
-    left_context: Option<&str>,
-) -> i64 {
-    let p0_path = ref_path.path;
-    let p0_reading = ref_path.reading.as_str();
-    let p0_prior = ref_path.prior;
-    let p0_non_dict_words = ref_path.non_dict_words;
-    let p0_kanji_words = ref_path.kanji_words;
-    let cand_path = cand.path;
-    let cand_eff_cost = cand.eff_cost;
-    let cand_prior = cand.prior;
-    let cand_edits = cand.edits;
-    let splits_clamped = cand.splits_clamped;
-    let edit_count = cand_edits.len();
-    if splits_clamped || edit_count == 0 {
-        return cand_eff_cost;
-    }
-    let active_ctx = left_context.map(str::trim).filter(|c| !c.is_empty());
-    let multi_clause = p0_path.segments.len() >= 3;
-    let max_taper_edits = if multi_clause {
-        (p0_path.segments.len() - 1).clamp(2, 4)
-    } else {
-        1
-    };
-    if edit_count > max_taper_edits {
-        return cand_eff_cost;
-    }
-    let has_context_for_taper = active_ctx.is_some() || p0_path.words.len() >= 2;
-    if !has_context_for_taper || cand_prior < p0_prior - 0.5 {
-        return cand_eff_cost;
-    }
-    if corrupts_interior_particle_to_content_word(view, p0_path, cand_path) {
-        return cand_eff_cost;
-    }
-    let syn_decomp = (edit_count == 1
-        && is_syntactic_compound_decomposition(view, p0_path, cand_path))
-        || probe_center_opt
-            .is_some_and(|pc| is_syntactic_compound_decomposition(view, pc, cand_path));
-    let prompted_ctx_compound = active_ctx.is_some_and(|ctx| {
-        let p0_full = p0_path.surface();
-        cand_edits.iter().any(|(_, s)| {
-            s.chars().count() >= 2
-                && s.chars().any(is_kanji_char)
-                && !p0_full.contains(s)
-                && ctx.contains(s)
-        }) || cand_path.words.iter().any(|w| {
-            w.from_dictionary
-                && w.surface.chars().count() >= 2
-                && w.surface.chars().all(is_kanji_char)
-                && !p0_full.contains(&w.surface)
-                && ctx.contains(&w.surface)
+    base.words.len() >= 3
+        && replaces_exact_base_word_span(base, cand, |k, bw, cw| {
+            cw.surface != bw.surface
+                && is_interior_attached_grammatical_particle(view, &base.words, k)
         })
-    });
-    let single_edit_four_mora = edit_count == 1
-        && cand_edits.first().is_some_and(|((s, e), _)| {
-            p0_reading
-                .get(*s..*e)
-                .is_some_and(|sl| sl.chars().count() >= 4)
-        });
-    let max_decomp_segs = p0_path.segments.len()
-        + usize::from(
-            (multi_clause || prompted_ctx_compound)
-                && (single_edit_four_mora || probe_center_opt.is_some()),
-        );
-    let max_extra_words = if probe_center_opt.is_some() && multi_clause {
-        2
-    } else {
-        1
-    };
-    let merges_into_oov_katakana = cand_path.words.len() < max_ref_words;
-    let cand_non_dict_words = cand_path
-        .words
-        .iter()
-        .filter(|w| {
-            !w.from_dictionary
-                && !(merges_into_oov_katakana
-                    && w.surface.chars().count() >= 3
-                    && w.surface.chars().all(crate::text::is_katakana))
-                && !active_ctx.is_some_and(|ctx| {
-                    w.surface.chars().count() >= 2
-                        && w.surface.chars().any(is_kanji_char)
-                        && ctx.contains(&w.surface)
-                })
-        })
-        .count();
-    let non_fragmenting = cand_non_dict_words <= p0_non_dict_words
-        && (cand_path.words.len() <= max_ref_words
-            || syn_decomp
-            || (cand_path.words.len() <= max_ref_words + max_extra_words
-                && cand_path.segments.len() <= max_decomp_segs
-                && (cand_path
-                    .words
-                    .iter()
-                    .filter(|w| contains_kanji(&w.surface))
-                    .count()
-                    <= p0_kanji_words
-                    || !shreds_kanji_compound_with_context(view, p0_path, cand_path, active_ctx))));
-    if !non_fragmenting {
-        return cand_eff_cost;
-    }
-    let eff_multi_clause = multi_clause || (syn_decomp && cand_path.segments.len() >= 3);
-    let has_substantive_ctx = active_ctx
-        .is_some_and(|ctx| p0_path.segments.len() >= 2 || !is_weak_kana_filler_only_context(ctx));
-    let (base_knee, num) = if syn_decomp {
-        (
-            STATIC_RARITY_TAPER_KNEE_SYN_DECOMP,
-            STATIC_RARITY_TAPER_NUM_SYN_DECOMP,
-        )
-    } else if eff_multi_clause {
-        (
-            STATIC_RARITY_TAPER_KNEE_MULTI_CLAUSE,
-            STATIC_RARITY_TAPER_NUM_MULTI_CLAUSE,
-        )
-    } else if has_substantive_ctx {
-        (STATIC_RARITY_TAPER_KNEE_CTX, STATIC_RARITY_TAPER_NUM_CTX)
-    } else {
-        (
-            STATIC_RARITY_TAPER_KNEE_SHORT,
-            STATIC_RARITY_TAPER_NUM_SHORT,
-        )
-    };
-    let eff_edits = if syn_decomp { 1i64 } else { edit_count as i64 };
-    let knee = base_knee.saturating_mul(eff_edits);
-    let raw_gap = cand_eff_cost.saturating_sub(p0_eff_cost);
-    let lattice_gap = cand_path.cost.saturating_sub(p0_path.cost).max(0);
-    let static_part = raw_gap.min(lattice_gap);
-    if static_part <= knee {
-        return cand_eff_cost;
-    }
-    let pair_part = raw_gap - static_part;
-    let allow_deep_tail = (eff_multi_clause || has_substantive_ctx)
-        && !introduces_unprompted_lowercase_ascii_word(p0_path, cand_path, left_context);
-    let tail_knee = STATIC_RARITY_TAPER_TAIL_KNEE.saturating_mul(eff_edits);
-    let tapered_static = if allow_deep_tail && static_part > tail_knee && tail_knee > knee {
-        let mid = ((tail_knee - knee) * num) / STATIC_RARITY_TAPER_DEN;
-        let tail =
-            ((static_part - tail_knee) * STATIC_RARITY_TAPER_TAIL_NUM) / STATIC_RARITY_TAPER_DEN;
-        knee + mid + tail
-    } else {
-        let excess = static_part - knee;
-        knee + (excess * num) / STATIC_RARITY_TAPER_DEN
-    };
-    p0_eff_cost.saturating_add(tapered_static.saturating_add(pair_part))
-}
-
-/// True when `cand` splits any aligned kanji-bearing word span of `base` into
-/// strictly more words AND strictly more kanji-bearing words than `base`.
-#[allow(dead_code)]
-pub(super) fn shreds_kanji_compound(
-    view: View<'_>,
-    base: &SentencePath,
-    cand: &SentencePath,
-) -> bool {
-    shreds_kanji_compound_with_context(view, base, cand, None)
-}
-
-pub(super) fn shreds_kanji_compound_with_context(
-    view: View<'_>,
-    base: &SentencePath,
-    cand: &SentencePath,
-    active_ctx: Option<&str>,
-) -> bool {
-    let ranking = view.ranking();
-    let base_total_chars: usize = base.words.iter().map(|w| w.reading.chars().count()).sum();
-    let mut bi = 0usize;
-    let mut ci = 0usize;
-    while bi < base.words.len() && ci < cand.words.len() {
-        if base.words[bi] == cand.words[ci] {
-            bi += 1;
-            ci += 1;
-            continue;
-        }
-        let b_start = bi;
-        let c_start = ci;
-        let mut b_bytes = base.words[bi].reading.len();
-        let mut c_bytes = cand.words[ci].reading.len();
-        bi += 1;
-        ci += 1;
-        while b_bytes != c_bytes {
-            if b_bytes < c_bytes && bi < base.words.len() {
-                b_bytes += base.words[bi].reading.len();
-                bi += 1;
-            } else if c_bytes < b_bytes && ci < cand.words.len() {
-                c_bytes += cand.words[ci].reading.len();
-                ci += 1;
-            } else {
-                return true;
-            }
-        }
-        let b_kanji = base.words[b_start..bi]
-            .iter()
-            .filter(|w| contains_kanji(&w.surface))
-            .count();
-        let c_kanji = cand.words[c_start..ci]
-            .iter()
-            .filter(|w| contains_kanji(&w.surface))
-            .count();
-        if b_kanji > 0 && c_kanji > b_kanji && (ci - c_start) > (bi - b_start) {
-            let prompted = active_ctx.is_some_and(|ctx| {
-                let span_surf: String = cand.words[c_start..ci]
-                    .iter()
-                    .map(|w| w.surface.as_str())
-                    .collect();
-                (span_surf.chars().count() >= 2 && ctx.contains(&span_surf))
-                    || cand.words[c_start..ci].iter().any(|w| {
-                        w.from_dictionary
-                            && w.surface.chars().count() >= 2
-                            && w.surface.chars().all(is_kanji_char)
-                            && ctx.contains(&w.surface)
-                    })
-            });
-            let b_span_chars: usize = base.words[b_start..bi]
-                .iter()
-                .map(|w| w.surface.chars().count())
-                .sum();
-            let all_multi_kanji_compounds = b_span_chars >= 6
-                && cand.words[c_start..ci].iter().all(|w| {
-                    w.from_dictionary
-                        && (!contains_kanji(&w.surface) || w.surface.chars().count() >= 2)
-                });
-            let max_allowed_segs = base.segments.len() + usize::from(all_multi_kanji_compounds);
-            let non_shredding_composed = ((base.segments.len() >= 3 && base_total_chars >= 21)
-                || (active_ctx.is_some_and(|c| c.chars().count() >= 15) && base_total_chars >= 5))
-                && b_span_chars >= 3
-                && cand.segments.len() <= max_allowed_segs
-                && cand.words[c_start..ci].iter().all(|w| w.from_dictionary)
-                && cand.words[c_start..ci]
-                    .iter()
-                    .any(|w| contains_kanji(&w.surface) && w.surface.chars().count() >= 2)
-                && cand.words[c_start..ci].iter().all(|w| {
-                    !contains_kanji(&w.surface)
-                        || w.surface.chars().count() >= 2
-                        || (ranking.as_ref().is_some_and(|r| {
-                            !matches!(
-                                r.pos_class(w.left),
-                                crate::dict::ranking::POS_NOMINAL
-                                    | crate::dict::ranking::POS_PROPER_NOUN
-                            )
-                        }) && word_heteronym_log_reading_prior(view, w) >= -0.4)
-                });
-            if !prompted && !non_shredding_composed {
-                return true;
-            }
-        }
-    }
-    false
 }

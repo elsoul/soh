@@ -208,6 +208,7 @@ impl CandidateGenerator for LatticeGenerator {
         let mut seen: HashSet<String> = HashSet::new();
         let mut kept = 0usize;
         let mut kept_composed = 0usize;
+        let mut kept_stem_particle = 0usize;
         let mut kept_split = 0usize;
         // Established from the very first (best) path; bounds multi-word tail
         // paths without affecting exact 1-word `BaseVocabulary` enumeration.
@@ -222,9 +223,12 @@ impl CandidateGenerator for LatticeGenerator {
                     let delta = cost.saturating_sub(b.best_cost);
                     let want_composed = kept_composed < b.composed_cap
                         && b.composed_margin.is_none_or(|m| delta <= m);
+                    let want_stem_particle = b.best_single_word
+                        && kept_stem_particle < MAX_COMPOSED_PATH_CANDIDATES
+                        && b.composed_margin.is_none_or(|m| delta <= m);
                     let want_split =
                         kept_split < b.split_cap && b.split_margin.is_none_or(|m| delta <= m);
-                    if !want_composed && !want_split {
+                    if !want_composed && !want_stem_particle && !want_split {
                         return false;
                     }
                 }
@@ -303,6 +307,29 @@ impl CandidateGenerator for LatticeGenerator {
                     }
                 });
                 let split = boundaries > b.usual_boundaries;
+                let is_stem_particle = !split
+                    && b.best_single_word
+                    && entries == 2
+                    && path.len() == 2
+                    && lattice.node(path[1]).is_some_and(|n1| {
+                        let cov = lattice.covered(n1);
+                        matches!(
+                            cov,
+                            "が" | "は"
+                                | "を"
+                                | "の"
+                                | "に"
+                                | "へ"
+                                | "で"
+                                | "と"
+                                | "も"
+                                | "や"
+                                | "か"
+                                | "から"
+                                | "まで"
+                                | "より"
+                        ) && matches!(n1.kind, NodeKind::Entry(eid) if view.entry_surface(eid) == cov)
+                    });
                 if !is_first {
                     if b.best_pure_katakana
                         && source == CandidateSource::Composed
@@ -316,6 +343,15 @@ impl CandidateGenerator for LatticeGenerator {
                     let delta = cost.saturating_sub(b.best_cost);
                     if split {
                         if kept_split >= b.split_cap || b.split_margin.is_some_and(|m| delta > m) {
+                            return true;
+                        }
+                    } else if is_stem_particle {
+                        if kept_stem_particle >= MAX_COMPOSED_PATH_CANDIDATES
+                            || b.composed_margin.is_some_and(|m| delta > m)
+                        {
+                            if !surface.is_empty() {
+                                seen.insert(surface);
+                            }
                             return true;
                         }
                     } else if source == CandidateSource::Composed
@@ -370,7 +406,9 @@ impl CandidateGenerator for LatticeGenerator {
                         kept_split += 1;
                     } else {
                         kept += 1;
-                        if source == CandidateSource::Composed {
+                        if is_stem_particle {
+                            kept_stem_particle += 1;
+                        } else if source == CandidateSource::Composed {
                             kept_composed += 1;
                         }
                     }
@@ -936,6 +974,56 @@ mod tests {
         assert!(
             !s.contains(&"研究論分"),
             "3-morpheme stacked-suffix chimera `研究論分` (+1100 > 800) must be pruned: {s:?}"
+        );
+    }
+
+    #[test]
+    fn base_best_retains_two_word_stem_plus_particle_behind_homophone_noun() {
+        use crate::dict::compile::{compile, Source};
+        use crate::Image;
+
+        // `絵画` (POS 1851) is the single-word BaseVocabulary winner for `かいが`.
+        // Six cheaper non-particle 2-word noun compounds fill MAX_COMPOSED_WITH_BASE_BEST (4),
+        // while `[stem + POS_PART_CASE (147)]` (`解が`, `界が`) must still survive pruning.
+        let meta = "label generate-stem-particle-test\nbos_right_id 0\neos_left_id 0\n\
+            unknown_kana 3 3 3000 1000\nnumber 3 3 500\nliteral 3 3 500\nsymbol 3 3 500\n\
+            path_cost_margin 7000\n";
+        let compiled = compile(&Source {
+            meta,
+            entries: &["かいが\t絵画\t1851\t1851\t3000\n\
+                 かい\t甲\t1851\t1851\t2100\n\
+                 かい\t乙\t1851\t1851\t2150\n\
+                 かい\t丙\t1851\t1851\t2200\n\
+                 かい\t丁\t1851\t1851\t2250\n\
+                 かい\t戊\t1851\t1851\t2300\n\
+                 かい\t己\t1851\t1851\t2350\n\
+                 が\t雅\t1851\t1851\t1400\n\
+                 かい\t解\t1851\t1851\t3600\n\
+                 が\tが\t147\t147\t2200\n"],
+            connection: "2000 2000\n* * 0\n",
+            boundary: "* * 0\n",
+        })
+        .unwrap();
+        let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+        let mut out = Vec::new();
+        LatticeGenerator.generate(
+            &dict,
+            &SegmentRequest {
+                left_context: Some(0),
+                right_context: Some(0),
+                ..SegmentRequest::new("かいが", "kaiga")
+            },
+            &mut out,
+        );
+        let s = surfaces(&out);
+        assert_eq!(s.first().copied(), Some("絵画"), "{s:?}");
+        assert!(
+            s.contains(&"解が"),
+            "`[stem + case particle]` `解が` must not be pruned behind 4 non-particle chimeras: {s:?}"
+        );
+        assert!(
+            !s.contains(&"戊雅") && !s.contains(&"己雅"),
+            "5th/6th non-particle 2-word chimeras must stay capped at MAX_COMPOSED_WITH_BASE_BEST=4: {s:?}"
         );
     }
 }

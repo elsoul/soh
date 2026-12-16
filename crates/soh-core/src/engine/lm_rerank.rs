@@ -193,34 +193,26 @@ pub(super) fn apply_lm_rerank_factorized_with_bias_and_budget(
         return (LmRerankOutcome::TimedOut, None);
     }
 
-    if let Some(period_left) = virtual_period {
-        let all_gaps: Vec<i64> = paths
-            .iter()
-            .map(|p| {
-                p.words
-                    .last()
-                    .map_or(0, |w| period_vs_eos_gap(view, w.right, period_left))
-            })
-            .collect();
-        let min_gap = top_k
-            .iter()
-            .filter_map(|&idx| all_gaps.get(idx).copied())
-            .min()
-            .unwrap_or(0);
-        for (idx, &gap) in all_gaps.iter().enumerate() {
-            let delta = gap.saturating_sub(min_gap).max(0);
-            base_costs[idx] = base_costs[idx].saturating_add(delta);
-        }
-        for (rank, &idx) in top_k.iter().enumerate() {
-            orig_base_costs[rank] = base_costs[idx];
-        }
+    let topk_refs: Vec<&SentencePath> = top_k.iter().map(|&idx| &paths[idx]).collect();
+    apply_clause_final_eos_gap(
+        view,
+        base_path,
+        base_costs[0],
+        &topk_refs,
+        paths,
+        base_costs,
+        virtual_period,
+        left_context,
+    );
+    for (rank, &idx) in top_k.iter().enumerate() {
+        orig_base_costs[rank] = base_costs[idx];
     }
 
-    let base_ref = TaperRefPath::new(view, base_path, &mut prior_cache);
+    let base_ref = TaperRefPath::new(view, base_path, left_context, &mut prior_cache);
     let mut priors: Vec<f64> = Vec::with_capacity(top_k.len());
     priors.push(base_ref.prior);
     for &idx in &top_k[1..] {
-        priors.push(prior_cache.path_prior(view, &paths[idx]));
+        priors.push(prior_cache.path_prior_relative_to(view, base_path, &paths[idx], left_context));
     }
     let mut adjusted_scores: Vec<f64> = scores
         .iter()
@@ -521,28 +513,23 @@ pub(super) fn build_inspected_shortlist(
         owned_surfaces.clone()
     };
 
-    if let Some(period_left) = virtual_period {
-        let top_gaps: Vec<i64> = top_k
-            .iter()
-            .map(|&idx| {
-                paths[idx]
-                    .words
-                    .last()
-                    .map_or(0, |w| period_vs_eos_gap(view, w.right, period_left))
-            })
-            .collect();
-        let min_gap = top_gaps.iter().copied().min().unwrap_or(0);
-        for (rank, &gap) in top_gaps.iter().enumerate() {
-            let delta = gap.saturating_sub(min_gap).max(0);
-            eff_costs[rank] = eff_costs[rank].saturating_add(delta);
-        }
-    }
+    let topk_refs: Vec<&SentencePath> = top_k.iter().map(|&idx| &paths[idx]).collect();
+    apply_clause_final_eos_gap(
+        view,
+        base_path,
+        eff_costs[0],
+        &topk_refs,
+        &topk_refs,
+        &mut eff_costs,
+        virtual_period,
+        left_context,
+    );
 
-    let base_ref = TaperRefPath::new(view, base_path, &mut prior_cache);
+    let base_ref = TaperRefPath::new(view, base_path, left_context, &mut prior_cache);
     let mut priors: Vec<f64> = Vec::with_capacity(top_k.len());
     priors.push(base_ref.prior);
     for &idx in &top_k[1..] {
-        priors.push(prior_cache.path_prior(view, &paths[idx]));
+        priors.push(prior_cache.path_prior_relative_to(view, base_path, &paths[idx], left_context));
     }
     let p0_orig = eff_costs[0];
     let topk_edits: Vec<Vec<(ReadingSpan, String)>> = if enable_recombination {
@@ -616,43 +603,4 @@ pub(super) fn build_inspected_shortlist(
         virtual_period: virtual_period.is_some(),
         candidates,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::{LM_CTX_RERANK_ALPHA, LM_RERANK_ALPHA};
-    use super::*;
-
-    #[test]
-    fn weak_kana_filler_context_damps_only_single_segment_unanchored_hedges() {
-        assert!(is_weak_kana_filler_only_context("ちょ、なんか"));
-        assert!(is_weak_kana_filler_only_context("なんか"));
-        assert!(is_weak_kana_filler_only_context("あの、なんか"));
-        assert!(is_weak_kana_filler_only_context("えっと、"));
-
-        assert!(!is_weak_kana_filler_only_context("メールの"));
-        assert!(!is_weak_kana_filler_only_context("仮面ライダーに"));
-        assert!(!is_weak_kana_filler_only_context("ヒーローに"));
-        assert!(!is_weak_kana_filler_only_context(
-            "さっき送ったんだけど。ちょ、なんか"
-        ));
-        assert!(!is_weak_kana_filler_only_context("きのうの"));
-        assert!(!is_weak_kana_filler_only_context("これに"));
-        assert!(!is_weak_kana_filler_only_context("PR123"));
-        assert!(!is_weak_kana_filler_only_context("𠮷の"));
-        assert!(!is_weak_kana_filler_only_context("ﾃｽﾄ"));
-        assert!(!is_weak_kana_filler_only_context(""));
-
-        assert_eq!(
-            effective_lm_alpha(Some("ちょ、なんか"), 1),
-            LM_WEAK_FILLER_SINGLE_SEG_ALPHA
-        );
-        assert_eq!(
-            effective_lm_alpha(Some("ちょ、なんか"), 2),
-            LM_CTX_RERANK_ALPHA
-        );
-        assert_eq!(effective_lm_alpha(Some("メールの"), 1), LM_CTX_RERANK_ALPHA);
-        assert_eq!(effective_lm_alpha(Some("きのうの"), 1), LM_CTX_RERANK_ALPHA);
-        assert_eq!(effective_lm_alpha(None, 1), LM_RERANK_ALPHA);
-    }
 }

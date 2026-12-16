@@ -21,7 +21,7 @@
 //! - [`generate`]: the lattice generator (including OOV loanword katakana nodes)
 //!   and the script-form generator.
 //! - [`engine`]: the immutable pipeline shared by sessions
-//!   (`engine/{mod,scoring_ctx,priors,shortlist,probes,splice,beam,lm_rerank,veto,stray}`):
+//!   (`engine/{mod,scoring_ctx,priors,taper,shortlist,probes,splice,beam,lm_rerank,veto,stray}`):
 //!   segmentation, candidate lists, LM reranking/veto, stray-consonant recovery,
 //!   and readings of committed text.
 //! - [`context`]: optional session work context, ephemeral vocabulary, and

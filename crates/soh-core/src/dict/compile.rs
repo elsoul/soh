@@ -696,6 +696,15 @@ pub fn compile(source: &Source<'_>) -> Result<Compiled, CompileError> {
 /// by line is checked here again for the whole, so the image is valid
 /// whoever filled in the parts.
 pub fn build(parts: Parts) -> Result<Compiled, BuildError> {
+    build_with_heteronym_priors(parts, &[])
+}
+
+/// Like [`build`], additionally embedding 1-kanji standalone reading-prior
+/// deltas into `section::RANKING` (`FLAG_HETERONYM_PRIORS`).
+pub fn build_with_heteronym_priors(
+    parts: Parts,
+    heteronym_priors: &[super::ranking::HeteronymReadingPrior],
+) -> Result<Compiled, BuildError> {
     let Parts {
         label,
         specials,
@@ -859,7 +868,10 @@ pub fn build(parts: Parts) -> Result<Compiled, BuildError> {
             if parts.pos_classes.len() > tables.left_count.max(tables.right_count) {
                 return Err(BuildError::BadRanking);
             }
-            ranking::encode(parts)?
+            ranking::encode_with_heteronym_priors(parts, heteronym_priors)?
+        }
+        None if !heteronym_priors.is_empty() => {
+            ranking::encode_with_heteronym_priors(&RankingParts::default(), heteronym_priors)?
         }
         None => Vec::new(),
     };
