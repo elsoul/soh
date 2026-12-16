@@ -2,6 +2,7 @@
 //! `M3` / `M4` overrides, clause-boundary isolation, and Stage 7 per-segment
 //! bias promotion.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::candidate::{SentencePath, SentenceReranker};
@@ -391,11 +392,7 @@ pub(super) fn segment_override_vetoed_by_lm(
     lm_veto_checks: &mut usize,
     lm_veto_timed_out: &mut bool,
 ) -> bool {
-    let Some(reranker) = veto_reranker else {
-        return false;
-    };
-    if *lm_veto_timed_out
-        || bias.is_ephemeral(seg_reading, override_surface)
+    if bias.is_ephemeral(seg_reading, override_surface)
         || bias.is_personal_oov_for(view, prev_surface, seg_reading, override_surface)
     {
         return false;
@@ -412,6 +409,12 @@ pub(super) fn segment_override_vetoed_by_lm(
     }
     if already_vetoed_surfaces.iter().any(|s| s == &cand_sentence) {
         return true;
+    }
+    let Some(reranker) = veto_reranker else {
+        return false;
+    };
+    if *lm_veto_timed_out {
+        return false;
     }
     if *lm_veto_checks >= MAX_LM_BIAS_VETO_CHECKS {
         return true;
@@ -520,12 +523,18 @@ pub(super) fn select_stage5_bias_winner(
             index < natural_limit
                 || index == base_chosen
                 || (lm_vetted_priority.contains(&index)
-                    && active_bias.path_introduces_exact_context_term(&paths[base_chosen], path)
+                    && (active_bias.path_introduces_exact_context_term(&paths[base_chosen], path)
+                        || active_bias.path_has_contextualized_override(
+                            view,
+                            text,
+                            &paths[base_chosen],
+                            path,
+                        ))
                     && lm_scores_ref
                         .and_then(|sc| sc.get(index).copied().flatten())
                         .is_some())
         })
-        .map(|(index, path)| {
+        .filter_map(|(index, path)| {
             let base = base_costs.get(index).copied().unwrap_or(path.cost);
             let breakdown = active_bias.sentence_bonus_breakdown(
                 view,
@@ -565,7 +574,8 @@ pub(super) fn select_stage5_bias_winner(
             } else {
                 breakdown.total
             };
-            (base.saturating_sub(extra), index, is_passive_b2_only)
+            let eff = base.saturating_sub(extra);
+            (index == base_chosen || extra > 0).then_some((eff, index, is_passive_b2_only))
         })
         .collect();
     scored.sort_by_key(|&(effective, index, _)| (effective, index));
@@ -872,9 +882,10 @@ pub(super) fn promote_segment_biases(
             }
         }
         if let Some((preferred, max_bonus, is_pair)) =
-            active_bias.personal_preferred(prev, seg_reading)
+            active_bias.personal_preferred(view, prev, seg_reading)
         {
-            if segments[seg_idx].shown != preferred
+            let preferred_str = preferred.as_ref();
+            if segments[seg_idx].shown != preferred_str
                 && (is_pair || !base_particle_guard)
                 && active_bias.adapted_surface(seg_reading)
                     != Some(segments[seg_idx].shown.as_str())
@@ -883,7 +894,7 @@ pub(super) fn promote_segment_biases(
                     active_bias,
                     prev,
                     seg_reading,
-                    preferred,
+                    preferred_str,
                     max_bonus,
                     seg_left_ctx,
                     seg_right_ctx,
@@ -901,7 +912,7 @@ pub(super) fn promote_segment_biases(
                         segments,
                         seg_idx,
                         seg_reading,
-                        preferred,
+                        preferred_str,
                         virtual_period,
                         lm_deadline,
                         lm_vetoed_surfaces,
@@ -909,7 +920,7 @@ pub(super) fn promote_segment_biases(
                         lm_veto_timed_out,
                     ))
             {
-                segments[seg_idx].shown = preferred.to_owned();
+                segments[seg_idx].shown = preferred.into_owned();
                 prev_shown = Some(segments[seg_idx].shown.clone());
                 continue;
             }
@@ -924,6 +935,7 @@ pub(super) fn promote_segment_biases(
                     .and_then(|p| p.segments.get(seg_idx).and_then(|r| p.words.get(r.clone())))
                     .unwrap_or(&[]);
                 let seg_bonus = active_bias.segment_bonus(
+                    Some(view),
                     prev,
                     seg_reading,
                     &segments[seg_idx].shown,
@@ -932,8 +944,14 @@ pub(super) fn promote_segment_biases(
                 );
                 let seg_base_cost = seg_lattice_costs.get(seg_idx).copied().unwrap_or(i64::MAX);
                 let seg_effective_cost = seg_base_cost.saturating_sub(seg_bonus);
-                let eph_bonus =
-                    active_bias.segment_bonus(prev, seg_reading, &ephemeral.surface, &[], true);
+                let eph_bonus = active_bias.segment_bonus(
+                    Some(view),
+                    prev,
+                    seg_reading,
+                    &ephemeral.surface,
+                    &[],
+                    true,
+                );
                 let eph_cost = EPHEMERAL_CANDIDATE_COST.saturating_sub(eph_bonus);
                 if eph_cost < seg_effective_cost {
                     segments[seg_idx].shown = ephemeral.surface.clone();
@@ -982,10 +1000,32 @@ pub(super) fn is_plausible_override(
     let eos_left = view.specials().eos_left;
     let has_internal_right = right_context.is_some_and(|r| r != eos_left);
     let is_personal_oov = bias.is_personal_oov_for(view, prev_surface, seg_reading, preferred);
-    let Some(key) = view.find(IndexKind::Reading, seg_reading) else {
-        if !is_personal_oov {
-            return false;
-        }
+    let mut best_non_emoji = i64::MAX;
+    let mut preferred_cost = None;
+    if let Some(key) = view.find(IndexKind::Reading, seg_reading) {
+        view.for_each_entry(IndexKind::Reading, key, &mut |entry| {
+            let Some(class) = view.entry_class(entry) else {
+                return;
+            };
+            let lc = left_context.map_or(0, |l| i64::from(view.connection(l, class.left)));
+            let rc = right_context.map_or(0, |r| i64::from(view.connection(class.right, r)));
+            let cost = lc.saturating_add(i64::from(class.cost)).saturating_add(rc);
+            let surf = view.entry_surface(entry);
+            if !is_emoji_surface(surf) && cost < best_non_emoji {
+                best_non_emoji = cost;
+            }
+            if surf == preferred {
+                let clashes_right = check_right_clash
+                    && has_internal_right
+                    && base_right_conn.is_some_and(|base_rc| {
+                        rc.saturating_sub(base_rc) > RIGHT_CONN_CLASH_THRESHOLD
+                    });
+                if !clashes_right {
+                    preferred_cost = Some(preferred_cost.map_or(cost, |prev: i64| prev.min(cost)));
+                }
+            }
+        });
+    } else if is_personal_oov {
         let unknown = view.specials().unknown_kana;
         let rc = right_context.map_or(0, |r| i64::from(view.connection(unknown.right, r)));
         let clashes_right = check_right_clash
@@ -993,30 +1033,7 @@ pub(super) fn is_plausible_override(
             && base_right_conn
                 .is_some_and(|base_rc| rc.saturating_sub(base_rc) > RIGHT_CONN_CLASH_THRESHOLD);
         return !clashes_right;
-    };
-    let mut best_non_emoji = i64::MAX;
-    let mut preferred_cost = None;
-    view.for_each_entry(IndexKind::Reading, key, &mut |entry| {
-        let Some(class) = view.entry_class(entry) else {
-            return;
-        };
-        let lc = left_context.map_or(0, |l| i64::from(view.connection(l, class.left)));
-        let rc = right_context.map_or(0, |r| i64::from(view.connection(class.right, r)));
-        let cost = lc.saturating_add(i64::from(class.cost)).saturating_add(rc);
-        let surf = view.entry_surface(entry);
-        if !is_emoji_surface(surf) && cost < best_non_emoji {
-            best_non_emoji = cost;
-        }
-        if surf == preferred {
-            let clashes_right = check_right_clash
-                && has_internal_right
-                && base_right_conn
-                    .is_some_and(|base_rc| rc.saturating_sub(base_rc) > RIGHT_CONN_CLASH_THRESHOLD);
-            if !clashes_right {
-                preferred_cost = Some(preferred_cost.map_or(cost, |prev: i64| prev.min(cost)));
-            }
-        }
-    });
+    }
     if preferred_cost.is_none() && is_personal_oov {
         let unknown = view.specials().unknown_kana;
         let lc = left_context.map_or(0, |l| i64::from(view.connection(l, unknown.left)));
@@ -1032,6 +1049,46 @@ pub(super) fn is_plausible_override(
             );
         }
     }
+    if preferred_cost.is_none()
+        && !is_personal_oov
+        && !check_right_clash
+        && seg_reading.chars().count() <= 16
+        && crate::ranking::is_decomposable_in_dictionary(view, preferred, seg_reading)
+    {
+        let lat = crate::lattice::Lattice::build(view, seg_reading, IndexKind::Reading);
+        let fwd = lat.forward(left_context);
+        let mut vis_best = 0usize;
+        let mut best_surf = String::new();
+        lat.next_best(&fwd, right_context, None, &mut |cost, path| {
+            vis_best += 1;
+            let all_dict = path.iter().all(|&nid| {
+                lat.node(nid)
+                    .is_some_and(|n| matches!(n.kind, crate::lattice::NodeKind::Entry(_)))
+            });
+            if all_dict {
+                best_surf.clear();
+                for &nid in path {
+                    if let Some(n) = lat.node(nid) {
+                        lat.write_output(n, &mut best_surf);
+                    }
+                }
+                if !is_emoji_surface(&best_surf) {
+                    best_non_emoji = best_non_emoji.min(cost);
+                    return false;
+                }
+            }
+            vis_best < 16
+        });
+        preferred_cost = exact_multiword_entry_surface_cost(
+            view,
+            &lat,
+            preferred,
+            left_context,
+            right_context,
+            base_right_conn,
+            check_right_clash && has_internal_right,
+        );
+    }
     match preferred_cost {
         Some(cost) if best_non_emoji < i64::MAX => {
             cost.saturating_sub(best_non_emoji) < effective_max_bonus
@@ -1039,4 +1096,81 @@ pub(super) fn is_plausible_override(
         Some(_) => true,
         None => false,
     }
+}
+
+fn exact_multiword_entry_surface_cost(
+    view: View<'_>,
+    lat: &crate::lattice::Lattice<'_>,
+    target_surface: &str,
+    left_context: Option<u16>,
+    right_context: Option<u16>,
+    base_right_conn: Option<i64>,
+    enforce_right_clash: bool,
+) -> Option<i64> {
+    let r_len = lat.len();
+    let s_len = target_surface.len();
+    if r_len < 2 || s_len == 0 {
+        return None;
+    }
+    type SurfaceNodeStep<'a> = (usize, &'a str, u16, u16, i32);
+    let mut states: Vec<HashMap<(usize, u16, bool), i64>> = vec![HashMap::new(); r_len + 1];
+    let mut by_start: Vec<Vec<SurfaceNodeStep<'_>>> = vec![Vec::new(); r_len];
+    let mut nid = 0u32;
+    while let Some(n) = lat.node(nid) {
+        nid += 1;
+        if let crate::lattice::NodeKind::Entry(eid) = n.kind {
+            let es = view.entry_surface(eid);
+            if !es.is_empty() && es.len() <= s_len && target_surface.contains(es) && n.start < r_len
+            {
+                by_start[n.start].push((n.end, es, n.left, n.right, n.cost));
+            }
+        }
+    }
+    for &(end, es, l_id, r_id, w_cost) in &by_start[0] {
+        if target_surface.starts_with(es) && !(end == r_len && es.len() == s_len) {
+            let lc = left_context.map_or(0, |l| i64::from(view.connection(l, l_id)));
+            let c = lc.saturating_add(i64::from(w_cost));
+            let entry = states[end]
+                .entry((es.len(), r_id, false))
+                .or_insert(i64::MAX);
+            *entry = (*entry).min(c);
+        }
+    }
+    for pos in 1..r_len {
+        if states[pos].is_empty() || by_start[pos].is_empty() {
+            continue;
+        }
+        let prev_states: Vec<((usize, u16, bool), i64)> =
+            states[pos].iter().map(|(&k, &v)| (k, v)).collect();
+        for ((s_off, prev_r, _), prev_cost) in prev_states {
+            let rem_surf = &target_surface[s_off..];
+            for &(end, es, l_id, r_id, w_cost) in &by_start[pos] {
+                if rem_surf.starts_with(es) {
+                    let step = prev_cost
+                        .saturating_add(i64::from(view.connection(prev_r, l_id)))
+                        .saturating_add(i64::from(w_cost));
+                    let entry = states[end]
+                        .entry((s_off + es.len(), r_id, true))
+                        .or_insert(i64::MAX);
+                    *entry = (*entry).min(step);
+                }
+            }
+        }
+    }
+    let mut best: Option<i64> = None;
+    for (&(s_off, last_r, multi), cost) in &states[r_len] {
+        if !multi || s_off != s_len {
+            continue;
+        }
+        let rc = right_context.map_or(0, |r| i64::from(view.connection(last_r, r)));
+        if enforce_right_clash
+            && base_right_conn
+                .is_some_and(|base_rc| rc.saturating_sub(base_rc) > RIGHT_CONN_CLASH_THRESHOLD)
+        {
+            continue;
+        }
+        let total = cost.saturating_add(rc);
+        best = Some(best.map_or(total, |b| b.min(total)));
+    }
+    best
 }

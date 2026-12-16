@@ -268,7 +268,14 @@ fn passive_b2_skips_closed_class_aux_kanji_inflation_while_preserving_m3_adaptat
         from_dictionary: true,
     };
     assert_eq!(
-        b2_only.segment_bonus(None, "ある", "有る", std::slice::from_ref(&w_aru), true),
+        b2_only.segment_bonus(
+            None,
+            None,
+            "ある",
+            "有る",
+            std::slice::from_ref(&w_aru),
+            true
+        ),
         0,
         "passive B2 stem/term `有` must not inflate `ある -> 有る`"
     );
@@ -281,7 +288,7 @@ fn passive_b2_skips_closed_class_aux_kanji_inflation_while_preserving_m3_adaptat
         from_dictionary: true,
     };
     assert_eq!(
-        b2_only.segment_bonus(None, "かんじ", "漢字", &[w_kanji], true),
+        b2_only.segment_bonus(None, None, "かんじ", "漢字", &[w_kanji], true),
         CONTEXT_EXACT_SEGMENT_BONUS,
         "content noun `漢字` still receives full B2 bonus"
     );
@@ -299,7 +306,7 @@ fn passive_b2_skips_closed_class_aux_kanji_inflation_while_preserving_m3_adaptat
     )
     .unwrap();
     assert_eq!(
-        with_m3.segment_bonus(None, "ある", "有る", &[w_aru], true),
+        with_m3.segment_bonus(None, None, "ある", "有る", &[w_aru], true),
         ADAPTATION_BONUS
     );
 }
@@ -394,6 +401,7 @@ symbol\t1\t1\t900
     assert_eq!(
         bias.segment_bonus(
             None,
+            None,
             "こうせい",
             "恒星",
             std::slice::from_ref(&w_kousei),
@@ -455,6 +463,7 @@ symbol\t1\t1\t900
     assert_eq!(
         bias_j.segment_bonus(
             None,
+            None,
             "じゅんねん",
             "閏年",
             std::slice::from_ref(&w_junnen_synth),
@@ -464,7 +473,7 @@ symbol\t1\t1\t900
         "derived_oov `閏年[じゅんねん]` must not receive passive Stage-5/7 B2 segment_bonus"
     );
     assert_eq!(
-        bias_j.segment_bonus(None, "じゅんねん", "閏年", &[], true),
+        bias_j.segment_bonus(None, None, "じゅんねん", "閏年", &[], true),
         0,
         "empty-word segment_bonus check on derived_oov `閏年[じゅんねん]` must also return 0"
     );

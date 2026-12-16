@@ -101,6 +101,9 @@ if [ -f "$DATA_DIR/system.sohlm" ]; then
   fi
 fi
 
+echo "== 6. core module line-count budgets"
+"$ROOT/scripts/check-module-budgets.sh" || err "core module line-count budgets"
+
 if [ "$fail" != 0 ]; then
   echo "static checks FAILED" >&2
   exit 1

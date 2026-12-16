@@ -12,11 +12,12 @@ use crate::context::{
 use crate::lattice::Lattice;
 
 use super::lm_rerank::{
-    compute_tapered_effective_base_cost, corrupts_interior_particle_to_content_word,
-    effective_lm_alpha, extract_disjoint_word_span_edits, is_auxiliary_kanji_inflation,
+    apply_clause_final_eos_gap, compute_tapered_effective_base_cost,
+    corrupts_interior_particle_to_content_word, effective_lm_alpha,
+    extract_disjoint_word_span_edits, is_auxiliary_kanji_inflation,
     is_interior_attached_grammatical_particle, is_syntactic_compound_decomposition,
-    period_vs_eos_gap, saturating_lm_penalty, should_clamp_to_base_score_with_context,
-    TaperCandInput, TaperRefPath, WordPriorCache, LM_HETERONYM_PRIOR_GAMMA,
+    saturating_lm_penalty, should_clamp_to_base_score_with_context, TaperCandInput, TaperRefPath,
+    WordPriorCache, LM_HETERONYM_PRIOR_GAMMA,
 };
 use super::scoring_ctx::ScoringContext;
 use super::splice::SplicedNodePath;
@@ -101,7 +102,7 @@ impl Engine {
         let eos = Some(specials.eos_left);
 
         let mut prior_cache = WordPriorCache::default();
-        let p0_ref = TaperRefPath::new(view, p0_path, &mut prior_cache);
+        let p0_ref = TaperRefPath::new(view, p0_path, lm_left_context, &mut prior_cache);
 
         let mut already_scored: HashSet<String> = HashSet::with_capacity(scored_count + 8);
         for (idx, sc) in scores.iter().enumerate() {
@@ -806,7 +807,8 @@ impl Engine {
                 }
             }
             let post_bonus_costs = eff_sort_costs.clone();
-            let center_ref = TaperRefPath::new(view, probe_center_path, &mut prior_cache);
+            let center_ref =
+                TaperRefPath::new(view, probe_center_path, lm_left_context, &mut prior_cache);
             let max_ref_words_sort = p0_path
                 .words
                 .len()
@@ -852,7 +854,8 @@ impl Engine {
                     if splits {
                         eff_sort_costs[i] = cand_from_center;
                     } else {
-                        let prior = prior_cache.path_prior(view, pp);
+                        let prior =
+                            prior_cache.path_prior_relative_to(view, p0_path, pp, lm_left_context);
                         eff_sort_costs[i] = compute_tapered_effective_base_cost(
                             view,
                             &center_ref,
@@ -870,7 +873,8 @@ impl Engine {
                         );
                     }
                 } else if !splits && eff_sort_costs[i].saturating_sub(p0_pre_raw) <= 8_500 {
-                    let prior = prior_cache.path_prior(view, pp);
+                    let prior =
+                        prior_cache.path_prior_relative_to(view, p0_path, pp, lm_left_context);
                     let edits = extract_disjoint_word_span_edits(&p0_ref.words, pp);
                     eff_sort_costs[i] = compute_tapered_effective_base_cost(
                         view,
@@ -1047,39 +1051,34 @@ impl Engine {
         }
 
         let mut eff_base = raw_costs.clone();
-        let mut p0_eff = p0_pre_raw;
-        if let Some(period_left) = virtual_period {
-            let p0_gap = p0_path
-                .words
-                .last()
-                .map_or(0, |w| period_vs_eos_gap(view, w.right, period_left));
-            let mut min_gap = p0_gap;
-            let gaps: Vec<i64> = cand_paths
-                .iter()
-                .map(|p| {
-                    let g = p
-                        .words
-                        .last()
-                        .map_or(0, |w| period_vs_eos_gap(view, w.right, period_left));
-                    if g < min_gap {
-                        min_gap = g;
-                    }
-                    g
-                })
-                .collect();
-            p0_eff = p0_eff.saturating_add(p0_gap.saturating_sub(min_gap).max(0));
-            for (c, g) in eff_base.iter_mut().zip(gaps) {
-                *c = c.saturating_add(g.saturating_sub(min_gap).max(0));
-            }
-        }
+        let p0_eff = apply_clause_final_eos_gap(
+            view,
+            p0_path,
+            p0_pre_raw,
+            &cand_paths,
+            &cand_paths,
+            &mut eff_base,
+            virtual_period,
+            lm_left_context,
+        );
 
         let max_ref_words = p0_path.words.len().max(anchor_base_path.words.len());
         let eff_base_untapered = eff_base.clone();
-        let anchor_ref = TaperRefPath::new(view, &cand_paths[0], &mut prior_cache);
+        let anchor_ref = TaperRefPath::new(view, &cand_paths[0], lm_left_context, &mut prior_cache);
         let mut cand_priors: Vec<f64> = Vec::with_capacity(cand_paths.len());
-        cand_priors.push(anchor_ref.prior);
+        let anchor_prior = if anchor_idx == p0_idx {
+            anchor_ref.prior
+        } else {
+            prior_cache.path_prior_relative_to(view, p0_path, &cand_paths[0], lm_left_context)
+        };
+        cand_priors.push(anchor_prior);
         for cp in &cand_paths[1..] {
-            cand_priors.push(prior_cache.path_prior(view, cp));
+            cand_priors.push(prior_cache.path_prior_relative_to(
+                view,
+                p0_path,
+                cp,
+                lm_left_context,
+            ));
         }
 
         {

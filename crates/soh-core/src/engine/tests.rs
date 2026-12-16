@@ -5095,3 +5095,88 @@ fn prior_clause_passive_b2_guard_vetoes_compressed_stale_context_while_allowing_
         "兵器"
     );
 }
+
+#[test]
+fn weak_kana_filler_context_damps_only_single_segment_unanchored_hedges() {
+    use super::scoring_ctx::{
+        effective_lm_alpha, is_weak_kana_filler_only_context, LM_WEAK_FILLER_SINGLE_SEG_ALPHA,
+    };
+
+    assert!(is_weak_kana_filler_only_context("ちょ、なんか"));
+    assert!(is_weak_kana_filler_only_context("なんか"));
+    assert!(is_weak_kana_filler_only_context("あの、なんか"));
+    assert!(is_weak_kana_filler_only_context("えっと、"));
+
+    assert!(!is_weak_kana_filler_only_context("メールの"));
+    assert!(!is_weak_kana_filler_only_context("仮面ライダーに"));
+    assert!(!is_weak_kana_filler_only_context("ヒーローに"));
+    assert!(!is_weak_kana_filler_only_context(
+        "さっき送ったんだけど。ちょ、なんか"
+    ));
+    assert!(!is_weak_kana_filler_only_context("きのうの"));
+    assert!(!is_weak_kana_filler_only_context("これに"));
+    assert!(!is_weak_kana_filler_only_context("PR123"));
+    assert!(!is_weak_kana_filler_only_context("𠮷の"));
+    assert!(!is_weak_kana_filler_only_context("ﾃｽﾄ"));
+    assert!(!is_weak_kana_filler_only_context(""));
+    assert!(!is_weak_kana_filler_only_context("。"));
+
+    assert_eq!(
+        effective_lm_alpha(Some("ちょ、なんか"), 1),
+        LM_WEAK_FILLER_SINGLE_SEG_ALPHA
+    );
+    assert_eq!(
+        effective_lm_alpha(Some("ちょ、なんか"), 2),
+        LM_CTX_RERANK_ALPHA
+    );
+    assert_eq!(effective_lm_alpha(Some("メールの"), 1), LM_CTX_RERANK_ALPHA);
+    assert_eq!(effective_lm_alpha(Some("きのうの"), 1), LM_CTX_RERANK_ALPHA);
+    assert_eq!(effective_lm_alpha(None, 1), LM_RERANK_ALPHA);
+}
+
+#[test]
+fn scoring_context_unifies_dummy_prefix_neutralization_across_bos_and_trailing_ws() {
+    use super::scoring_ctx::ScoringContext;
+
+    struct MockDummyPrefixLm;
+
+    impl SentenceReranker for MockDummyPrefixLm {
+        fn score_candidates(&self, surfaces: &[&str], _budget_ms: u32) -> Option<Vec<f32>> {
+            Some(vec![0.0; surfaces.len()])
+        }
+
+        fn label(&self) -> &str {
+            "mock"
+        }
+
+        fn bos_dummy_prefix_content_chars(&self, surface: &str) -> Option<usize> {
+            if surface.starts_with("体液") {
+                Some(1)
+            } else if surface.starts_with("退役") {
+                Some(0)
+            } else {
+                Some(2)
+            }
+        }
+    }
+
+    let lm = MockDummyPrefixLm;
+    let cands = ["体液だけ", "退役だけ"];
+
+    let bos_ctx = ScoringContext::for_surfaces(None, 2, &cands, &lm);
+    assert!(bos_ctx.dummy_prefix_neutralized());
+    assert_eq!(bos_ctx.scoring_left_context(), Some("。"));
+    assert_eq!(bos_ctx.alpha(), LM_RERANK_ALPHA);
+
+    let ws_ctx = ScoringContext::for_surfaces(Some("このスレッドの、旧SWQoS "), 2, &cands, &lm);
+    assert!(ws_ctx.dummy_prefix_neutralized());
+    assert_eq!(
+        ws_ctx.scoring_left_context(),
+        Some("このスレッドの、旧SWQoS")
+    );
+    assert_eq!(ws_ctx.alpha(), LM_CTX_RERANK_ALPHA);
+
+    let clean_ctx = ScoringContext::for_surfaces(Some("患者の"), 2, &cands, &lm);
+    assert!(!clean_ctx.dummy_prefix_neutralized());
+    assert_eq!(clean_ctx.scoring_left_context(), Some("患者の"));
+}

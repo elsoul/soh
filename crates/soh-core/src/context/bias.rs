@@ -1,6 +1,8 @@
 //! Immutable per-conversion bias snapshot (`ConversionBias`) combining work context (`B2`),
 //! session adaptation (`M3`), and personal learning (`M4`) with boundary & clash guards.
 
+use std::borrow::Cow;
+
 use crate::candidate::{
     Candidate, CandidateSource, SegmentRequest, SentencePath, Word, UNRANKED_COST,
 };
@@ -174,16 +176,7 @@ impl ConversionBias {
     }
 
     /// Collects bounded, deduplicated out-of-base-dictionary `(reading, surface)`
-    /// entries from active M3 session adaptation and M4 personal learning whose
-    /// `reading` actually occurs inside `text` (or equals `text` when
-    /// `exact_only` is true).
-    ///
-    /// Filtering against `text` before checking the base dictionary and before
-    /// enforcing [`MAX_EXTRA_LATTICE_WORDS`] guarantees that unrelated session
-    /// adaptations can never crowd out matching persisted M4 OOV entries.
-    /// Strictly excludes single-character readings, overlong clauses, emoji,
-    /// inflected multi-word bunsetsu surfaces, and entries already present as
-    /// exact `(reading, surface)` words in the base dictionary.
+    /// entries from active M3 session adaptation and M4 personal learning matching `text`.
     pub(crate) fn personal_oov_words<'a>(
         &'a self,
         view: View<'_>,
@@ -239,15 +232,30 @@ impl ConversionBias {
                 push_if_oov(reading, &entry.surface);
             }
             for (pair_prev, reading, entry) in learner.pairs() {
-                let pair_eligible = if exact_only {
-                    prev_surface == Some(pair_prev.as_str())
-                } else {
-                    // Context pairs only apply to 2nd+ segments, so require a
-                    // non-empty prefix before `reading` in whole-sentence mode.
-                    text.len() > reading.len() && text.rfind(reading).is_some_and(|pos| pos > 0)
+                let eligible_for = |r_cand: &str| {
+                    if exact_only {
+                        prev_surface == Some(pair_prev.as_str())
+                    } else {
+                        // Context pairs only apply to 2nd+ segments, so require a
+                        // non-empty prefix before `r_cand` in whole-sentence mode.
+                        text.len() > r_cand.len() && text.rfind(r_cand).is_some_and(|pos| pos > 0)
+                    }
                 };
-                if pair_eligible {
+                if has_base_entry(view, reading, &entry.surface)
+                    || crate::ranking::is_decomposable_in_dictionary(view, &entry.surface, reading)
+                {
+                    continue;
+                }
+                if eligible_for(reading) {
                     push_if_oov(reading, &entry.surface);
+                }
+                let (r_stem, s_stem, tail) = crate::learner::strip_pair_grammatical_tail_in(
+                    Some(view),
+                    reading,
+                    &entry.surface,
+                );
+                if !tail.is_empty() && eligible_for(r_stem) {
+                    push_if_oov(r_stem, s_stem);
                 }
             }
         }
@@ -267,47 +275,32 @@ impl ConversionBias {
         if text.is_empty() {
             return out;
         }
-        for e in &self.ephemeral {
-            if out.len() >= MAX_EXTRA_LATTICE_WORDS {
-                break;
+        for (entries, cost_fn_is_eph) in [(&self.ephemeral, true), (&self.derived_oov, false)] {
+            for e in entries {
+                if out.len() >= MAX_EXTRA_LATTICE_WORDS {
+                    break;
+                }
+                let r_chars = e.reading.chars().count();
+                if (2..=MAX_PERSONAL_OOV_READING_CHARS).contains(&r_chars)
+                    && is_eligible_personal_oov_surface(&e.surface)
+                    && text.contains(&e.reading)
+                    && !has_base_entry(view, &e.reading, &e.surface)
+                    && !out
+                        .iter()
+                        .any(|x| x.reading == e.reading && x.surface == e.surface)
+                {
+                    let cost = if cost_fn_is_eph {
+                        EPHEMERAL_CANDIDATE_COST as i32
+                    } else {
+                        personal_oov_cost_for_reading(&e.reading)
+                    };
+                    out.push(LatticeExtraWord {
+                        reading: &e.reading,
+                        surface: &e.surface,
+                        cost,
+                    });
+                }
             }
-            let r_chars = e.reading.chars().count();
-            if !(2..=MAX_PERSONAL_OOV_READING_CHARS).contains(&r_chars)
-                || !is_eligible_personal_oov_surface(&e.surface)
-                || !text.contains(&e.reading)
-                || has_base_entry(view, &e.reading, &e.surface)
-                || out
-                    .iter()
-                    .any(|x| x.reading == e.reading && x.surface == e.surface)
-            {
-                continue;
-            }
-            out.push(LatticeExtraWord {
-                reading: &e.reading,
-                surface: &e.surface,
-                cost: EPHEMERAL_CANDIDATE_COST as i32,
-            });
-        }
-        for e in &self.derived_oov {
-            if out.len() >= MAX_EXTRA_LATTICE_WORDS {
-                break;
-            }
-            let r_chars = e.reading.chars().count();
-            if !(2..=MAX_PERSONAL_OOV_READING_CHARS).contains(&r_chars)
-                || !is_eligible_personal_oov_surface(&e.surface)
-                || !text.contains(&e.reading)
-                || has_base_entry(view, &e.reading, &e.surface)
-                || out
-                    .iter()
-                    .any(|x| x.reading == e.reading && x.surface == e.surface)
-            {
-                continue;
-            }
-            out.push(LatticeExtraWord {
-                reading: &e.reading,
-                surface: &e.surface,
-                cost: personal_oov_cost_for_reading(&e.reading),
-            });
         }
         out
     }
@@ -391,6 +384,55 @@ impl ConversionBias {
                 vec![(e.reading.clone(), e.surface.clone())],
             );
         }
+        if let Some(learner) = &self.learner {
+            for (pair_prev, pair_read, pair_entry) in learner.pairs() {
+                let (r_stem, s_stem, _) = crate::learner::strip_pair_grammatical_tail_in(
+                    Some(view),
+                    pair_read,
+                    &pair_entry.surface,
+                );
+                if r_stem.chars().count() < 2 || !reading_text.contains(r_stem) {
+                    continue;
+                }
+                let mut prev_subs_list: Vec<Vec<(String, String)>> = Vec::new();
+                if let Some(s_key) = view.find(IndexKind::Surface, pair_prev) {
+                    view.for_each_entry(IndexKind::Surface, s_key, &mut |entry| {
+                        let pr = view.entry_reading(entry);
+                        prev_subs_list.push(vec![(pr.to_owned(), pair_prev.clone())]);
+                    });
+                }
+                if prev_subs_list.is_empty() && pair_prev.chars().count() >= 2 {
+                    let surf_lat = Lattice::build(view, pair_prev, IndexKind::Surface);
+                    let fwd = surf_lat.forward(Some(specials.bos_right));
+                    if let Some(best) = surf_lat.best_path(&fwd, Some(specials.eos_left)) {
+                        if (2..=4).contains(&best.len()) {
+                            let mut subs = Vec::with_capacity(best.len());
+                            let mut all_dict = true;
+                            for nid in best {
+                                match surf_lat.node(nid).map(|n| n.kind) {
+                                    Some(NodeKind::Entry(eid)) => subs.push((
+                                        view.entry_reading(eid).to_owned(),
+                                        view.entry_surface(eid).to_owned(),
+                                    )),
+                                    _ => {
+                                        all_dict = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if all_dict {
+                                prev_subs_list.push(subs);
+                            }
+                        }
+                    }
+                }
+                for mut p_subs in prev_subs_list {
+                    p_subs.push((r_stem.to_owned(), s_stem.to_owned()));
+                    let full_r: String = p_subs.iter().map(|(r, _)| r.as_str()).collect();
+                    push_unique(full_r, p_subs);
+                }
+            }
+        }
         out
     }
 
@@ -432,13 +474,8 @@ impl ConversionBias {
         false
     }
 
-    /// True when `cand_path` introduces at least one symmetric 2-kanji
-    /// sub-compound anchor with `WorkContext` (either a 2-kanji `subterm` /
-    /// sibling `derived_oov` extracted from a 3–6-kanji context compound, or a
-    /// 3–5-kanji dictionary compound whose 2-kanji head/tail matches an active
-    /// 2-kanji `WorkContext` term/subterm, e.g. `"恒星"` <-> `"恒星日"`) not
-    /// already present in `base_path`, used strictly for Stage-4 LM shortlist
-    /// admission (zero passive Stage-5/7 `B2` bonus).
+    /// True when `cand_path` introduces a symmetric 2-kanji sub-compound anchor
+    /// with `WorkContext` not already in `base_path` (Stage-4 shortlist only).
     pub(crate) fn path_introduces_context_subterm(
         &self,
         base_path: &SentencePath,
@@ -516,7 +553,7 @@ impl ConversionBias {
             return true;
         }
         self.learner.as_ref().is_some_and(|l| {
-            l.preferred_for(prev_surface, reading)
+            l.preferred_for_in(Some(view), prev_surface, reading)
                 .is_some_and(|(preferred, _)| preferred == surface)
         })
     }
@@ -577,12 +614,8 @@ impl ConversionBias {
         }
     }
 
-    /// True when `cand_path` differs from `base_path` on at least one segment
-    /// promoted by an ephemeral OOV entry, a learned M3/M4 OOV entry (not
-    /// splitting a longer base dictionary word), or an explicit `M4`
-    /// `(prev_surface, reading) -> surface` context pair. Such promotions carry
-    /// explicit out-of-vocabulary or pairwise context evidence and must not be
-    /// vetoed by the uncontextualized-bias LM sanity guard.
+    /// True when `cand_path` differs from `base_path` on a segment promoted by
+    /// ephemeral/M3/M4 OOV or an explicit `M4` `(prev_surface, reading)` pair.
     pub(crate) fn path_has_contextualized_override(
         &self,
         view: View<'_>,
@@ -651,10 +684,13 @@ impl ConversionBias {
                 }
                 if let Some(prev) = prev {
                     if let Some(learner) = &self.learner {
-                        if learner.pair_entry(prev, seg_reading).is_some_and(|pair| {
-                            pair.surface == surface
-                                && !is_shredded_katakana_chimera_surface(&pair.surface)
-                        }) {
+                        if learner
+                            .effective_pair_surface_in(Some(view), prev, seg_reading)
+                            .is_some_and(|pair_surf| {
+                                pair_surf == surface
+                                    && !is_shredded_katakana_chimera_surface(&pair_surf)
+                            })
+                        {
                             return true;
                         }
                     }
@@ -679,16 +715,17 @@ impl ConversionBias {
     /// pair rather than a standalone unigram.
     pub(crate) fn personal_preferred(
         &self,
+        view: View<'_>,
         prev_surface: Option<&str>,
         seg_reading: &str,
-    ) -> Option<(&str, i64, bool)> {
+    ) -> Option<(Cow<'_, str>, i64, bool)> {
         let snap = self.learner.as_ref()?;
-        let (surface, max_bonus) = snap.preferred_for(prev_surface, seg_reading)?;
-        if is_shredded_katakana_chimera_surface(surface) {
+        let (surface, max_bonus) = snap.preferred_for_in(Some(view), prev_surface, seg_reading)?;
+        if is_shredded_katakana_chimera_surface(&surface) {
             return None;
         }
         let is_pair = prev_surface
-            .and_then(|prev| snap.pair_entry(prev, seg_reading))
+            .and_then(|prev| snap.effective_pair_surface_in(Some(view), prev, seg_reading))
             .is_some();
         Some((surface, max_bonus, is_pair))
     }
@@ -719,13 +756,15 @@ impl ConversionBias {
     /// ranking use this exact formula so `plan` and `list` always agree.
     pub(crate) fn segment_bonus(
         &self,
+        view: Option<View<'_>>,
         prev_surface: Option<&str>,
         seg_reading: &str,
         seg_surface: &str,
         words: &[Word],
         same_boundaries: bool,
     ) -> i64 {
-        self.segment_bonus_with_guard(
+        self.segment_bonus_breakdown_with_guard(
+            view,
             prev_surface,
             seg_reading,
             seg_surface,
@@ -735,43 +774,13 @@ impl ConversionBias {
             false,
             &[],
         )
-    }
-
-    /// Like [`ConversionBias::segment_bonus`], suppressing uncontextualized
-    /// `B2` exact/word/stem, `M3` session adaptation, and `M4` unigram bonuses
-    /// when `right_clash` flags a severe morphosyntactic transition clash with
-    /// the following segment, and suppressing passive `B2` work-context bonuses
-    /// when `word_breaks_base` indicates the candidate splits a single
-    /// `from_dictionary` base word (while preserving `B2` ephemeral vocabulary
-    /// and `M4` explicit `(prev_surface, reading)` pair learning).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn segment_bonus_with_guard(
-        &self,
-        prev_surface: Option<&str>,
-        seg_reading: &str,
-        seg_surface: &str,
-        words: &[Word],
-        same_boundaries: bool,
-        right_clash: bool,
-        seg_breaks_base_word: bool,
-        word_breaks_base: &[bool],
-    ) -> i64 {
-        self.segment_bonus_breakdown_with_guard(
-            prev_surface,
-            seg_reading,
-            seg_surface,
-            words,
-            same_boundaries,
-            right_clash,
-            seg_breaks_base_word,
-            word_breaks_base,
-        )
         .total
     }
 
     #[allow(clippy::too_many_arguments)]
     fn segment_bonus_breakdown_with_guard(
         &self,
+        view: Option<View<'_>>,
         prev_surface: Option<&str>,
         seg_reading: &str,
         seg_surface: &str,
@@ -885,8 +894,8 @@ impl ConversionBias {
             if !learner.is_empty() {
                 let personal_bonus = if right_clash || seg_breaks_base_word {
                     prev_surface
-                        .and_then(|prev| learner.pair_entry(prev, seg_reading))
-                        .filter(|pair| pair.surface == seg_surface)
+                        .and_then(|prev| learner.effective_pair_surface_in(view, prev, seg_reading))
+                        .filter(|pair_surf| pair_surf == seg_surface)
                         .map_or(0, |_| {
                             if same_boundaries {
                                 PERSONAL_PAIR_BONUS
@@ -895,7 +904,8 @@ impl ConversionBias {
                             }
                         })
                 } else {
-                    learner.segment_bonus(
+                    learner.segment_bonus_in(
+                        view,
                         prev_surface,
                         seg_reading,
                         seg_surface,
@@ -934,6 +944,7 @@ impl ConversionBias {
         let mut total_b2 = 0i64;
         let mut total_explicit = 0i64;
         let mut byte_pos = 0usize;
+        let mut prev_seg_start = 0usize;
         let mut prev_surface = String::new();
         let mut surface = String::new();
         let mut word_breaks: Vec<bool> = Vec::new();
@@ -953,7 +964,18 @@ impl ConversionBias {
             let seg_reading = reading.get(start..end).unwrap_or("");
             let seg_breaks_base = breaks_single_base_word(reading, base_path, start, end);
             let prev = (seg_idx > 0 && !prev_surface.is_empty()).then_some(prev_surface.as_str());
+            let pair_outer_aligned = seg_idx > 0
+                && base_spans.iter().any(|&(bs, _)| bs == prev_seg_start)
+                && base_spans.iter().any(|&(_, be)| be == end)
+                && prev
+                    .and_then(|p| {
+                        self.learner
+                            .as_ref()?
+                            .effective_pair_surface_in(Some(view), p, seg_reading)
+                    })
+                    .is_some_and(|ps| ps == surface && !is_shredded_katakana_chimera_surface(&ps));
             let same_boundaries = base_spans.contains(&(start, end))
+                || pair_outer_aligned
                 || (!seg_breaks_base
                     && self.is_personal_oov_for(view, prev, seg_reading, &surface));
             let right_clash = if seg_idx + 1 < path.segments.len() {
@@ -978,6 +1000,7 @@ impl ConversionBias {
                 false
             };
             let mut seg_bd = self.segment_bonus_breakdown_with_guard(
+                Some(view),
                 prev,
                 seg_reading,
                 &surface,
@@ -987,13 +1010,8 @@ impl ConversionBias {
                 seg_breaks_base,
                 &word_breaks,
             );
-            // When a learned OOV noun heads a Japanese bunsetsu followed by
-            // attached particles/auxiliaries (`未達 + か`, `未達 + です`,
-            // `ELSOUL + です`), `seg_reading` includes the suffix while the
-            // learned key is `seg_words[0]`. Rewarding the head OOV word
-            // equally prevents a spurious split (`未達 | 禍`, `未達 | デス`)
-            // from stealing the bare-segment bonus over the natural bunsetsu,
-            // while refusing to reward segments that slice across a base word.
+            // Reward a learned head OOV noun followed by attached particles/copulas
+            // (`未達 + です`, `ELSOUL + です`) without slicing across a base word.
             if !seg_breaks_base && seg_words.len() >= 2 {
                 let head = &seg_words[0];
                 let head_end = start.saturating_add(head.reading.len()).min(end);
@@ -1001,6 +1019,7 @@ impl ConversionBias {
                     let head_splits = splits_single_base_word(reading, base_path, start, head_end);
                     let head_same = base_spans.contains(&(start, head_end)) || !head_splits;
                     let head_bd = self.segment_bonus_breakdown_with_guard(
+                        Some(view),
                         prev,
                         &head.reading,
                         &head.surface,
@@ -1018,6 +1037,7 @@ impl ConversionBias {
             total = total.saturating_add(seg_bd.total);
             total_b2 = total_b2.saturating_add(seg_bd.b2_passive);
             total_explicit = total_explicit.saturating_add(seg_bd.explicit_or_ephemeral);
+            prev_seg_start = start;
             prev_surface.clear();
             prev_surface.push_str(&surface);
         }
@@ -1083,7 +1103,8 @@ impl ConversionBias {
                         },
                     );
                     let breaks_single = min_boundaries == 0 && c.inner_boundaries > 0;
-                    self.segment_bonus_with_guard(
+                    self.segment_bonus_breakdown_with_guard(
+                        Some(view),
                         prev_surface,
                         request.reading,
                         &c.surface,
@@ -1093,21 +1114,15 @@ impl ConversionBias {
                         breaks_single,
                         &[],
                     )
+                    .total
                 }
             })
             .collect()
     }
 }
 
-/// True when `(reading, surface)` is a closed-class Japanese auxiliary verb or
-/// formal noun written in standard hiragana (`ある`, `いる`, `こと`, `もの`,
-/// `ため`, `できる`, `ない`, `もらう`) inflated into heavy kanji (`有る`, `居る`,
-/// `事`, `物`, `為`, `出来る`, `無い`, `貰う`).
-///
-/// Passive `B2` work-context term/stem matches (e.g. stem `有` extracted from
-/// `有効`/`共有` or `事` in surrounding prose) must not force these hiragana
-/// functional words into kanji, whereas explicit user selections in `M3`
-/// session adaptation and `M4` personal learning remain unaffected.
+/// True when `(reading, surface)` inflates a closed-class hiragana auxiliary/formal
+/// noun (`ある -> 有る`, `いる -> 居る`, `こと -> 事`, `もの -> 物`, `ため -> 為`).
 fn is_closed_class_aux_kanji_surface(reading: &str, surface: &str) -> bool {
     matches!(
         (reading, surface),
@@ -1281,13 +1296,8 @@ pub(crate) fn has_lexical_base_entry_for_reading(view: View<'_>, reading: &str) 
     found
 }
 
-/// True when `(reading, surface)` is NOT a true out-of-vocabulary word, but an
-/// in-vocabulary multi-morpheme `Composed` segmentation (`2+` existing
-/// dictionary entries) of a `reading` that already has a lexical single-word
-/// `BaseVocabulary` entry (for example `けんきゅうろんぶん -> 研究論分` or
-/// `ろんぶん -> 論分` / `ロン分`). Such surfaces remain normal `Composed`
-/// candidates in the lattice rather than synthetic `NodeKind::Personal` OOV
-/// nodes, and remain subject to `Soh-LM` sanity vetoes.
+/// True when `(reading, surface)` is an in-vocabulary multi-morpheme `Composed`
+/// segmentation of a reading that already has a lexical `BaseVocabulary` entry.
 pub(crate) fn is_in_vocab_composed_for_base_reading(
     view: View<'_>,
     reading: &str,

@@ -5,8 +5,10 @@
 //! - [`scoring_ctx`]: unified `ScoringContext` contract for left-context
 //!   normalization, SentencePiece dummy-prefix subword-hijack neutralization,
 //!   virtual trailing-period disambiguation, and LM `alpha` calibration.
-//! - [`priors`]: Bayesian same-POS heteronym reading priors (`WordPriorCache`),
-//!   static rarity tapering (`TaperRefPath`), and morphosyntactic clamping guards.
+//! - [`priors`]: Bayesian reading-conditioned heteronym priors (`WordPriorCache`),
+//!   post-quantity approximator licensing, subword-boundary log-odds, and `TaperRefPath`.
+//! - [`taper`]: static lexical-rarity tapering (`compute_tapered_effective_base_cost`)
+//!   and morphosyntactic split/decomposition guards.
 //! - [`shortlist`]: diverse causal-prefix-tree-budgeted Pass-1 shortlist selection.
 //! - [`lm_rerank`]: Stage-4 Pass-1 LM reranking, first-order top-K segment
 //!   recombination, and offline shortlist inspection.
@@ -28,6 +30,7 @@ mod scoring_ctx;
 mod shortlist;
 mod splice;
 mod stray;
+mod taper;
 #[cfg(test)]
 mod tests;
 mod veto;
@@ -1175,8 +1178,14 @@ impl Engine {
         // Full-reading ephemeral vocabulary check.
         if let Some(active_bias) = bias.as_deref() {
             if let Some(ephemeral) = active_bias.ephemeral_for(text) {
-                let eph_bonus =
-                    active_bias.segment_bonus(None, text, &ephemeral.surface, &[], true);
+                let eph_bonus = active_bias.segment_bonus(
+                    Some(view),
+                    None,
+                    text,
+                    &ephemeral.surface,
+                    &[],
+                    true,
+                );
                 let eph_cost = EPHEMERAL_CANDIDATE_COST.saturating_sub(eph_bonus);
                 if eph_cost < chosen_effective_cost {
                     return ConversionPlan {
