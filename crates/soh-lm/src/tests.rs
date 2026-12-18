@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 
 struct GenerousLm(std::sync::Arc<SohLm>);
@@ -3303,6 +3305,51 @@ fn real_soh_lm_v5_continuous_heteronym_sahen_and_kai_calibration() {
             got,
             convert_lm_without_learner(romaji),
             "inert okurigana pair perturbed LM output on {romaji:?}"
+        );
+    }
+
+    // Zero-shot collocation + Soh-LM disambiguation for rescued A-unit compounds & operational antonyms.
+    let convert_lm_with_ctx = |left_ctx: Option<&str>, romaji: &str| -> String {
+        let mut session = soh_core::Session::new(engine.clone());
+        session.set_lm(Some(lm.clone()));
+        session.set_features(
+            soh_core::SessionFeatures::WORK_CONTEXT | soh_core::SessionFeatures::LM_RERANK,
+        );
+        if let Some(ctx) = left_ctx {
+            session.set_context(1, ctx);
+        }
+        for ch in romaji.chars() {
+            session.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Char(ch)));
+        }
+        session
+            .handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space))
+            .preedit
+            .to_string()
+    };
+    assert_eq!(
+        convert_lm_with_ctx(Some("フランクフルトリージョン"), "zoudai"),
+        "増台"
+    );
+    assert_eq!(convert_seq(&["furankufurutori-jon", "zoudai"]), "増台");
+    for (romaji, expected) in [
+        ("furankufurutori-jonzoudai", "フランクフルトリージョン増台"),
+        ("sa-ba-wozoudaisuru", "サーバーを増台する"),
+        ("no-dowogendaisuru", "ノードを減台する"),
+        ("byoushouwozoushousuru", "病床を増床する"),
+        ("byoutouwogenshousuru", "病棟を減床する"),
+        ("kanjanoyoutaigakyuuhenshita", "患者の容態が急変した"),
+        ("kankeifushoutochouseisuru", "関係府省と調整する"),
+        ("fukagazoudaishita", "負荷が増大した"),
+        ("sa-ba-nofukagazoudaishita", "サーバーの負荷が増大した"),
+        ("torafikkugazoudaisuru", "トラフィックが増大する"),
+        ("gendaishakai", "現代社会"),
+        ("jikodefushoushita", "事故で負傷した"),
+        ("jinkougagenshoushita", "人口が減少した"),
+    ] {
+        assert_eq!(
+            convert_lm_with_ctx(None, romaji),
+            expected,
+            "zero-shot LM conversion mismatch on {romaji:?}"
         );
     }
 }

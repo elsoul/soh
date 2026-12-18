@@ -7,12 +7,7 @@ import Foundation
 //
 // Subcommands:
 //   make-installer-art render <soh-icon-1024.png> <version> <out-dir>
-//     Writes:
-//       <out-dir>/pkg-bg-light.png    (344x168 px @ 144 DPI = 172x84 pt)
-//       <out-dir>/pkg-bg-dark.png     (344x168 px @ 144 DPI = 172x84 pt)
-//       <out-dir>/dmg-background.png  (1320x840 px @ 144 DPI = 660x420 pt)
-//       <out-dir>/readme-icon.png     (512x512 px @ 144 DPI = 256x256 pt)
-//
+//     Writes pkg-bg-light.png, pkg-bg-dark.png, dmg-background.png, readme-icon.png
 //   make-installer-art bookmark <target-file> <out-bookmark.bin>
 //     Writes macOS Foundation bookmarkData for Finder .DS_Store `pBBk`.
 
@@ -26,16 +21,9 @@ func makeRetinaCanvas(pointWidth: Int, pointHeight: Int, draw: (CGContext, CGFlo
     let pxW = pointWidth * scale
     let pxH = pointHeight * scale
     guard let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: pxW,
-        pixelsHigh: pxH,
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
-        bytesPerRow: pxW * 4,
-        bitsPerPixel: 32
+        bitmapDataPlanes: nil, pixelsWide: pxW, pixelsHigh: pxH,
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: pxW * 4, bitsPerPixel: 32
     ) else {
         fail("failed to allocate NSBitmapImageRep (\(pxW)x\(pxH))")
     }
@@ -92,19 +80,12 @@ func drawRoundedIcon(_ icon: CGImage, in rect: CGRect, radius: CGFloat, in cg: C
 }
 
 func drawText(_ text: String, at point: CGPoint, font: NSFont, color: NSColor, kern: CGFloat = 0.0) {
-    let attrs: [NSAttributedString.Key: Any] = [
-        .font: font,
-        .foregroundColor: color,
-        .kern: kern,
-    ]
+    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .kern: kern]
     (text as NSString).draw(at: point, withAttributes: attrs)
 }
 
 func textSize(_ text: String, font: NSFont, kern: CGFloat = 0.0) -> CGSize {
-    let attrs: [NSAttributedString.Key: Any] = [
-        .font: font,
-        .kern: kern,
-    ]
+    let attrs: [NSAttributedString.Key: Any] = [.font: font, .kern: kern]
     return (text as NSString).size(withAttributes: attrs)
 }
 
@@ -137,41 +118,22 @@ func renderPkgLockup(icon: CGImage, version: String, dark: Bool) -> Data {
 
 func renderDmgBackground(icon: CGImage, version: String) -> Data {
     // 660x420 pt content canvas (1320x840 px @ 144 DPI).
-    // Coordinates in CoreGraphics have y=0 at bottom, y=420 at top.
-    // Finder .DS_Store `Iloc` has y=0 at top, y=420 at bottom:
-    //   Left card center:  x = 205, top-y = 196 (cg-y = 224)
-    //   Right card center: x = 455, top-y = 196 (cg-y = 224)
+    // Finder .DS_Store `Iloc` has y=0 at top: cards at x=205 and x=455, top-y=196 (cg-y=224).
     makeRetinaCanvas(pointWidth: 660, pointHeight: 420) { cg, w, h in
         let colorSpace = CGColorSpaceCreateDeviceRGB()
 
         // Base deep obsidian gradient
-        let bgColors = [
-            rgba(17, 18, 24).cgColor,
-            rgba(23, 25, 34).cgColor,
-        ] as CFArray
+        let bgColors = [rgba(17, 18, 24).cgColor, rgba(23, 25, 34).cgColor] as CFArray
         if let grad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 1.0]) {
-            cg.drawLinearGradient(
-                grad,
-                start: CGPoint(x: 0, y: h),
-                end: CGPoint(x: 0, y: 0),
-                options: []
-            )
+            cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: h), end: CGPoint(x: 0, y: 0), options: [])
         }
 
         // Subtle warm Hinomaru ruby ambient glow behind Step 1 card
-        let glowColors = [
-            rgba(210, 52, 66, 0.16).cgColor,
-            rgba(210, 52, 66, 0.0).cgColor,
-        ] as CFArray
+        let glowColors = [rgba(210, 52, 66, 0.16).cgColor, rgba(210, 52, 66, 0.0).cgColor] as CFArray
         if let glow = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 1.0]) {
             cg.drawRadialGradient(
-                glow,
-                startCenter: CGPoint(x: 205, y: 245),
-                startRadius: 0,
-                endCenter: CGPoint(x: 205, y: 245),
-                endRadius: 220,
-                options: [.drawsBeforeStartLocation]
-            )
+                glow, startCenter: CGPoint(x: 205, y: 245), startRadius: 0,
+                endCenter: CGPoint(x: 205, y: 245), endRadius: 220, options: [.drawsBeforeStartLocation])
         }
 
         // Top header bar (top-y 0..80 -> cg-y 340..420)
@@ -202,10 +164,7 @@ func renderDmgBackground(icon: CGImage, version: String) -> Data {
 
         drawText(
             "意図を読む、日本語入力。  ·  Local-First Japanese IME for macOS (Apple Silicon)",
-            at: CGPoint(x: 84, y: h - 60),
-            font: subtitleFont,
-            color: rgba(162, 168, 184)
-        )
+            at: CGPoint(x: 84, y: h - 60), font: subtitleFont, color: rgba(162, 168, 184))
 
         // Header divider at top-y = 80 (cg-y = 340)
         cg.setStrokeColor(rgba(255, 255, 255, 0.08).cgColor)
@@ -234,36 +193,19 @@ func renderDmgBackground(icon: CGImage, version: String) -> Data {
             let stepColor = primary ? rgba(244, 122, 132) : rgba(154, 161, 178)
             let stepSz = textSize(stepLabel, font: stepFont, kern: 0.7)
             drawText(
-                stepLabel,
-                at: CGPoint(x: centerX - stepSz.width / 2, y: cardRect.maxY - 24),
-                font: stepFont,
-                color: stepColor,
-                kern: 0.7
-            )
+                stepLabel, at: CGPoint(x: centerX - stepSz.width / 2, y: cardRect.maxY - 24),
+                font: stepFont, color: stepColor, kern: 0.7)
 
             let capFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
             let capColor = primary ? rgba(214, 218, 228) : rgba(152, 158, 174)
             let capSz = textSize(caption, font: capFont)
             drawText(
-                caption,
-                at: CGPoint(x: centerX - capSz.width / 2, y: cardRect.minY + 12),
-                font: capFont,
-                color: capColor
-            )
+                caption, at: CGPoint(x: centerX - capSz.width / 2, y: cardRect.minY + 12),
+                font: capFont, color: capColor)
         }
 
-        drawStageCard(
-            centerX: 205,
-            stepLabel: "STEP 1  ·  INSTALLER",
-            caption: "ダブルクリックしてインストール",
-            primary: true
-        )
-        drawStageCard(
-            centerX: 455,
-            stepLabel: "STEP 2  ·  QUICK GUIDE",
-            caption: "入力ソースの有効化ガイド",
-            primary: false
-        )
+        drawStageCard(centerX: 205, stepLabel: "STEP 1  ·  INSTALLER", caption: "ダブルクリックしてインストール", primary: true)
+        drawStageCard(centerX: 455, stepLabel: "STEP 2  ·  QUICK GUIDE", caption: "入力ソースの有効化ガイド", primary: false)
 
         // Subtle arrow chevron between Step 1 and Step 2 (center x=330, top-y=198 -> cg-y=222)
         cg.saveGState()
@@ -295,16 +237,10 @@ func renderDmgBackground(icon: CGImage, version: String) -> Data {
         let footEnFont = NSFont.systemFont(ofSize: 10.0, weight: .regular)
         drawText(
             "導入後：システム設定 → キーボード → 入力ソース「編集…」→「＋」→ 日本語 から「Soh」と「Soh 英数」を追加",
-            at: CGPoint(x: 48, y: 52),
-            font: footJaFont,
-            color: rgba(232, 235, 243)
-        )
+            at: CGPoint(x: 48, y: 52), font: footJaFont, color: rgba(232, 235, 243))
         drawText(
             "After install: System Settings → Keyboard → Input Sources → Edit… → + → Japanese → Add \"Soh\" and \"Soh 英数\"",
-            at: CGPoint(x: 48, y: 31),
-            font: footEnFont,
-            color: rgba(152, 158, 175)
-        )
+            at: CGPoint(x: 48, y: 31), font: footEnFont, color: rgba(152, 158, 175))
     }
 }
 
@@ -349,10 +285,7 @@ func renderReadmeIcon(icon: CGImage) -> Data {
 
         // Stylized text lines
         let lineYs: [(CGFloat, CGFloat, Bool)] = [
-            (126, 136, true),
-            (102, 118, false),
-            (78, 130, false),
-            (54, 92, false),
+            (126, 136, true), (102, 118, false), (78, 130, false), (54, 92, false),
         ]
         for (ly, lw, accent) in lineYs {
             let r = CGRect(x: 60, y: ly, width: lw, height: 9)

@@ -14,8 +14,8 @@
 #   macos/scripts/package-pkg.sh [options]
 #
 # Options:
-#   --version <ver>        Release version string (default: 0.8.1)
-#   --build-number <num>   Numeric CFBundleVersion (default: 81)
+#   --version <ver>        Release version string (default: 0.8.2)
+#   --build-number <num>   Numeric CFBundleVersion (default: 82)
 #   --skip-core            Reuse target/release/libsoh_ffi.a
 #   --allow-minimal        Allow building without target/dict or target/lm (testing only)
 #   --sign-app <identity>  Developer ID Application signing identity (default: ad-hoc `-`)
@@ -26,7 +26,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 version="$SOH_VERSION"
-build_number="81"
+build_number="82"
 build_core=1
 allow_minimal=0
 sign_app="-"
@@ -163,7 +163,7 @@ echo "== compile Soh Easy Setup Wizard (Contents/Helpers/Soh Setup.app)"
 SETUP_APP="$contents/Helpers/Soh Setup.app"
 SETUP_CONTENTS="$SETUP_APP/Contents"
 mkdir -p "$SETUP_CONTENTS/MacOS" "$SETUP_CONTENTS/Resources/en.lproj" "$SETUP_CONTENTS/Resources/ja.lproj"
-xcrun swiftc "${swift_flags[@]}" -O "$SOH_MACOS_DIR/SohSetup/main.swift" \
+xcrun swiftc "${swift_flags[@]}" -O "$SOH_MACOS_DIR"/SohSetup/*.swift \
   -o "$SETUP_CONTENTS/MacOS/SohSetup"
 cp "$contents/Resources/Soh.icns" "$SETUP_CONTENTS/Resources/Soh.icns"
 printf 'APPL????' >"$SETUP_CONTENTS/PkgInfo"

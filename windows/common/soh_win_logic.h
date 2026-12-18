@@ -6,6 +6,7 @@
  * <= 256 UTF-16 surrounding-text extraction, 5-layer secure-input policy,
  * candidate paging, and binary IPC framing) can be unit-tested headlessly.
  */
+#pragma once
 #ifndef SOH_WIN_LOGIC_H
 #define SOH_WIN_LOGIC_H
 

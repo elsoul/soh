@@ -7,7 +7,7 @@
 param(
     [switch]$SkipCore,
     [switch]$SkipTests,
-    [string]$Version = "0.8.1",
+    [string]$Version = "0.8.2",
     [string]$DictPath = "",
     [string]$LmPath = ""
 )
@@ -76,10 +76,14 @@ if ($LASTEXITCODE -ne 0) { throw "rc.exe soh_tsf.rc failed" }
 Write-Host "== Building soh-server.exe"
 $ServerSrc = @(
     (Join-Path $WinDir "common\soh_win_logic.cpp"),
+    (Join-Path $WinDir "common\soh_win_keymap.cpp"),
     (Join-Path $WinDir "common\soh_win_ipc.cpp"),
+    (Join-Path $WinDir "common\soh_win_ipc_security.cpp"),
     (Join-Path $WinDir "server\soh_win_learner.cpp"),
     (Join-Path $WinDir "server\soh_candidate_window.cpp"),
-    (Join-Path $WinDir "server\soh_server.cpp")
+    (Join-Path $WinDir "server\soh_server.cpp"),
+    (Join-Path $WinDir "server\soh_server_ipc.cpp"),
+    (Join-Path $WinDir "server\soh_server_tray.cpp")
 )
 $ServerArgs = $CommonFlags + $ServerSrc + @(
     (Join-Path $OutDir "soh_server.res"),
@@ -96,10 +100,15 @@ if ($LASTEXITCODE -ne 0) { throw "cl.exe soh-server.exe failed" }
 Write-Host "== Building soh_tsf.dll"
 $TsfSrc = @(
     (Join-Path $WinDir "common\soh_win_logic.cpp"),
+    (Join-Path $WinDir "common\soh_win_keymap.cpp"),
     (Join-Path $WinDir "common\soh_win_ipc.cpp"),
+    (Join-Path $WinDir "common\soh_win_ipc_security.cpp"),
     (Join-Path $WinDir "tsf\soh_tsf_display_attr.cpp"),
     (Join-Path $WinDir "tsf\soh_tsf_langbar.cpp"),
     (Join-Path $WinDir "tsf\soh_tsf_service.cpp"),
+    (Join-Path $WinDir "tsf\soh_tsf_keyevent.cpp"),
+    (Join-Path $WinDir "tsf\soh_tsf_composition.cpp"),
+    (Join-Path $WinDir "tsf\soh_tsf_context.cpp"),
     (Join-Path $WinDir "tsf\dllmain.cpp")
 )
 $TsfArgs = $CommonFlags + @("/LD") + $TsfSrc + @(
@@ -117,7 +126,9 @@ if ($LASTEXITCODE -ne 0) { throw "cl.exe soh_tsf.dll failed" }
 Write-Host "== Building host_harness.exe"
 $HarnessSrc = @(
     (Join-Path $WinDir "common\soh_win_logic.cpp"),
+    (Join-Path $WinDir "common\soh_win_keymap.cpp"),
     (Join-Path $WinDir "common\soh_win_ipc.cpp"),
+    (Join-Path $WinDir "common\soh_win_ipc_security.cpp"),
     (Join-Path $WinDir "server\soh_win_learner.cpp"),
     (Join-Path $WinDir "tests\host_harness.cpp")
 )

@@ -73,7 +73,7 @@ def check_kana_affix(surface: str, reading: str) -> bool:
 def extract_stem(surface: str, reading: str) -> tuple[str, str, bool]:
     """Strip common trailing hiragana from surface and reading.
 
-    Matches `crates/soh-core/src/dict/ranking.rs::extract_stem`: returns
+    Matches `crates/soh-core/src/dict/ranking/mod.rs::extract_stem`: returns
     `(stem_surface, stem_reading, exact)`, falling back to exact matching
     `(surface, reading, True)` when stripping would empty either side or leaves
     a pure-kana word untouched.

@@ -5,6 +5,7 @@
  * ITfCompositionSink, and ITfDisplayAttributeProvider, delegating all conversion
  * and LM scoring to per-user `soh-server.exe` over Named Pipe IPC.
  */
+#pragma once
 #ifndef SOH_TSF_SERVICE_H
 #define SOH_TSF_SERVICE_H
 
@@ -21,6 +22,39 @@
 #include "soh_tsf_langbar.h"
 
 namespace soh::win {
+
+/* Shared CRTP COM boilerplate for synchronous/asynchronous ITfEditSession helpers
+ * across `soh_tsf_composition.cpp` and `soh_tsf_context.cpp`. Preserves the exact
+ * 4-entry `ITfEditSession` COM vtable layout (`QueryInterface`, `AddRef`, `Release`,
+ * `DoEditSession`) with zero extra virtual slots. */
+template <typename Derived>
+class TfEditSessionBase : public ITfEditSession {
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_INVALIDARG;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+            *ppv = static_cast<ITfEditSession *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override {
+        return static_cast<ULONG>(ref_.fetch_add(1, std::memory_order_relaxed) + 1);
+    }
+    STDMETHODIMP_(ULONG) Release() override {
+        LONG r = ref_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (r == 0) delete static_cast<Derived *>(this);
+        return static_cast<ULONG>(r);
+    }
+
+protected:
+    ~TfEditSessionBase() = default;
+
+private:
+    std::atomic<LONG> ref_{1};
+};
 
 class SohTextService final : public ITfTextInputProcessorEx,
                              public ITfThreadMgrEventSink,
@@ -49,7 +83,7 @@ public:
     STDMETHODIMP OnPushContext(ITfContext *pic) override;
     STDMETHODIMP OnPopContext(ITfContext *pic) override;
 
-    /* ITfKeyEventSink */
+    /* ITfKeyEventSink (soh_tsf_keyevent.cpp) */
     STDMETHODIMP OnSetFocus(BOOL fForeground) override;
     STDMETHODIMP OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEaten) override;
     STDMETHODIMP OnTestKeyUp(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEaten) override;
@@ -57,7 +91,7 @@ public:
     STDMETHODIMP OnKeyUp(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEaten) override;
     STDMETHODIMP OnPreservedKey(ITfContext *pic, REFGUID rguid, BOOL *pfEaten) override;
 
-    /* ITfCompositionSink */
+    /* ITfCompositionSink (soh_tsf_composition.cpp) */
     STDMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition *pComposition) override;
 
     /* ITfDisplayAttributeProvider */

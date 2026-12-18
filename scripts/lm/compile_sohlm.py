@@ -87,7 +87,7 @@ def sha256_file(path: Path) -> str:
 
 
 def checksum64(data: bytes) -> int:
-    """Exact mirror of `crates/soh-lm/src/format.rs::checksum`."""
+    """Exact mirror of `crates/soh-lm/src/format/primitives.rs::checksum`."""
     mult = 0x9E3779B97F4A7C15
     mask = 0xFFFFFFFFFFFFFFFF
     state = (len(data) ^ mult) & mask
