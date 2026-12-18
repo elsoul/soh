@@ -122,6 +122,7 @@ pub(in crate::engine) fn put_first(candidates: &mut Vec<ListedCandidate>, shown:
                     surface: shown.to_owned(),
                     source: CandidateSource::Composed,
                     cost: UNRANKED_COST,
+                    typo_recovered: false,
                 },
             );
         }
@@ -153,6 +154,7 @@ pub(in crate::engine) fn put_at_index(
                     surface: surface.to_owned(),
                     source,
                     cost: UNRANKED_COST,
+                    typo_recovered: false,
                 },
             );
         }
@@ -195,4 +197,46 @@ pub(in crate::engine) fn is_permutation(order: &[usize], len: usize) -> bool {
         }
     }
     true
+}
+
+/// Inserts penalized, `typo_recovered = true` single-word dictionary candidates
+/// generated from keystroke-proven `n`/`nn` omission sites in cost order ahead
+/// of trailing script-form fallbacks without displacing a leading `KanaFallback`.
+pub(in crate::engine) fn insert_n_omission_candidates(
+    candidates: &mut Vec<ListedCandidate>,
+    extras: Vec<Candidate>,
+) {
+    if extras.is_empty() {
+        return;
+    }
+    let keep_first_kana = candidates
+        .first()
+        .is_some_and(|c| c.source == CandidateSource::KanaFallback);
+    let mut next_id = candidates.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+    for cand in extras {
+        if candidates
+            .iter()
+            .any(|existing| existing.surface == cand.surface)
+        {
+            continue;
+        }
+        let mut pos = candidates
+            .iter()
+            .position(|existing| existing.source.is_script_form() || existing.cost > cand.cost)
+            .unwrap_or(candidates.len());
+        if keep_first_kana {
+            pos = pos.max(1);
+        }
+        candidates.insert(
+            pos,
+            ListedCandidate {
+                id: next_id,
+                surface: cand.surface,
+                source: cand.source,
+                cost: cand.cost,
+                typo_recovered: true,
+            },
+        );
+        next_id += 1;
+    }
 }

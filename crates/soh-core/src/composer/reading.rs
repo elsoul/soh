@@ -4,6 +4,7 @@ use crate::romaji::RomajiTable;
 use crate::text::{is_kana, LONG_VOWEL_MARK};
 
 use super::atom::Atom;
+use super::n_omission::{has_n_omission_site, n_omission_sites_in, NOmissionSite};
 
 /// Metadata for one isolated orphaned lowercase ASCII consonant ejected during
 /// non-literal Hiragana romaji composition inside a conversion range.
@@ -43,6 +44,9 @@ pub struct Reading {
     /// Fast O(1) guard: true when the final atom is a clause-final V-C
     /// transposition candidate (`trailing_vc_romaji`).
     has_trailing_vc_romaji: bool,
+    /// Fast O(1) guard: true when any typed Hiragana romaji atom in this
+    /// reading is an `n^k + V -> n^(k+1) + V` (`k in {1, 2}`) omission site.
+    has_n_omission_site: bool,
 }
 
 impl Reading {
@@ -59,6 +63,7 @@ impl Reading {
                 has_trailing_vc_romaji = true;
             }
         }
+        let has_n_omission = has_n_omission_site(&atoms);
         let mut offsets: Vec<usize> = text.char_indices().map(|(offset, _)| offset).collect();
         offsets.push(text.len());
         Reading {
@@ -67,6 +72,7 @@ impl Reading {
             offsets,
             has_stray_romaji,
             has_trailing_vc_romaji,
+            has_n_omission_site: has_n_omission,
         }
     }
 
@@ -148,6 +154,20 @@ impl Reading {
     /// clause-final V-C transposition candidate). O(1) fast path for clean kana.
     pub(crate) fn has_recoverable_stray_romaji(&self) -> bool {
         self.has_stray_romaji || self.has_trailing_vc_romaji
+    }
+
+    /// True when any typed Hiragana romaji atom in this reading is an
+    /// `n^k + V -> n^(k+1) + V` (`k in {1, 2}`) omission site. O(1) fast path.
+    pub(crate) fn has_n_omission_site(&self) -> bool {
+        self.has_n_omission_site
+    }
+
+    /// Returns all keystroke-proven `n`/`nn` omission sites inside `range`.
+    pub(crate) fn n_omission_sites_in(&self, range: Range<usize>) -> Vec<NOmissionSite> {
+        if !self.has_n_omission_site {
+            return Vec::new();
+        }
+        n_omission_sites_in(&self.atoms, range)
     }
 
     /// True when any atom overlapping `range` is an orphaned Hiragana romaji

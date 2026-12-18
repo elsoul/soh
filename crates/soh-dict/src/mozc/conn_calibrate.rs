@@ -128,10 +128,15 @@ pub(super) fn normalize_connection_and_boundary_own_rules(
         let adv_c = usize::from(adv_id);
         let kyou_c = usize::from(kyou_id);
         let bos_kyou_off = i32::from(connection[kyou_c]) - i32::from(connection[adv_c]);
+        let bos_kyou_noun_off = i32::from(connection[kyou_c]) - i32::from(connection[noun_col]);
         let kn_adv = id_of
             .get("名詞,数,漢数字,*,*,*,*")
             .map(|&id| connection[usize::from(id) * ids + adv_c]);
         for (right, &f) in features.iter().enumerate() {
+            let is_prenominal_only = f.starts_with(ADNOMINAL_FEATURE_PREFIX)
+                || f.starts_with("助詞,連体化,")
+                || ((f.starts_with("形容詞,") || f.starts_with("助動詞,"))
+                    && f.contains(",体言接続,"));
             let margin = if f == GENERAL_NOUN_FEATURE {
                 500
             } else if f == ADV_NOUN_FEATURE
@@ -139,7 +144,9 @@ pub(super) fn normalize_connection_and_boundary_own_rules(
                 || (f.starts_with(COUNTER_FEATURE_PREFIX) && f != "名詞,接尾,助数詞,*,*,*,*")
             {
                 700
-            } else if f.starts_with("名詞,数,") && f != "名詞,数,区切り文字,*,*,*,*" {
+            } else if (f.starts_with("名詞,数,") && f != "名詞,数,区切り文字,*,*,*,*")
+                || is_prenominal_only
+            {
                 0
             } else if f == "名詞,接尾,助数詞,*,*,*,*" {
                 1_450
@@ -147,13 +154,18 @@ pub(super) fn normalize_connection_and_boundary_own_rules(
                 continue;
             };
             let row = right * ids;
-            let base_adv = kn_adv
-                .filter(|_| f.starts_with("名詞,数,漢数字,"))
-                .map_or(connection[row + adv_c], |ka| {
-                    connection[row + adv_c].min(ka)
-                });
-            let cap = (i32::from(base_adv) + bos_kyou_off + margin)
-                .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            let cap_i32 = if is_prenominal_only {
+                (i32::from(connection[row + adv_c]) + bos_kyou_off)
+                    .min(i32::from(connection[row + noun_col]) + bos_kyou_noun_off)
+            } else {
+                let base_adv = kn_adv
+                    .filter(|_| f.starts_with("名詞,数,漢数字,"))
+                    .map_or(connection[row + adv_c], |ka| {
+                        connection[row + adv_c].min(ka)
+                    });
+                i32::from(base_adv) + bos_kyou_off + margin
+            };
+            let cap = cap_i32.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             if connection[row + kyou_c] > cap {
                 connection[row + kyou_c] = cap;
                 report.sparsity_connection_cells_normalized += 1;

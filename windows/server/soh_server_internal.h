@@ -33,7 +33,7 @@
 #define SOH_VERSION_STR SOH_WIDEN(SOH_STR(SOH_VERSION))
 #endif
 #ifndef SOH_VERSION_STR
-#define SOH_VERSION_STR L"0.8.2"
+#define SOH_VERSION_STR L"0.8.3"
 #endif
 
 namespace soh::win {

@@ -47,6 +47,9 @@ impl Engine {
     {
         let raw_len = range.len();
         let m = clean_segments.len();
+        if m == 0 {
+            return None;
+        }
         let mut boundaries: Vec<usize> = Vec::with_capacity(m + 1);
         boundaries.push(0);
         for k in 1..m {
@@ -57,7 +60,7 @@ impl Engine {
             }
             let left_raw_end = clean_to_raw[prev_end - 1] + 1;
             let right_raw_start = clean_to_raw[next_start];
-            let boundary = if left_raw_end == right_raw_start {
+            let boundary = if left_raw_end >= right_raw_start {
                 left_raw_end
             } else if attach_left_at(left_raw_end) {
                 right_raw_start
@@ -82,18 +85,18 @@ impl Engine {
                 return None;
             }
             let raw_seg_range = (range.start + raw_start)..(range.start + raw_end);
-            let absorbed_stray = (raw_end - raw_start) > clean_seg.range.len();
-            let (clean_reading, raw_fallback) = if absorbed_stray {
-                let c_from = *clean_char_offsets.get(clean_seg.range.start)?;
-                let c_to = *clean_char_offsets.get(clean_seg.range.end)?;
-                let clean_slice = clean_text.get(c_from..c_to)?.to_owned();
-                let raw_slice = reading.slice(raw_seg_range.clone());
-                let fallback = self.best_surface_for_span(
+            let c_from = *clean_char_offsets.get(clean_seg.range.start)?;
+            let c_to = *clean_char_offsets.get(clean_seg.range.end)?;
+            let clean_slice = clean_text.get(c_from..c_to)?;
+            let raw_slice = reading.slice(raw_seg_range.clone());
+            let (clean_reading, raw_fallback) = if clean_slice != raw_slice {
+                let fallback = Lattice::best_span_surface_and_source(
+                    self.dictionary.view(),
                     raw_slice,
                     clean_seg.left_context,
                     clean_seg.right_context,
                 );
-                (Some(clean_slice), Some(fallback))
+                (Some(clean_slice.to_owned()), Some(fallback))
             } else {
                 (None, None)
             };
@@ -108,31 +111,6 @@ impl Engine {
             });
         }
         Some(mapped_segments)
-    }
-
-    /// Computes the lowest-cost dictionary/lattice surface for a single segment
-    /// reading span, used as the raw stray-preserving fallback candidate (#2).
-    fn best_surface_for_span(
-        &self,
-        text: &str,
-        left_context: Option<u16>,
-        right_context: Option<u16>,
-    ) -> String {
-        let view = self.dictionary.view();
-        let lattice = Lattice::build(view, text, IndexKind::Reading);
-        let forward = lattice.forward(left_context);
-        let Some(path) = lattice.best_path(&forward, right_context) else {
-            return text.to_owned();
-        };
-        let mut out = String::new();
-        for node in path.iter().filter_map(|&idx| lattice.node(idx)) {
-            lattice.write_output(node, &mut out);
-        }
-        if out.is_empty() {
-            text.to_owned()
-        } else {
-            out
-        }
     }
 
     /// Builds the candidate list for a segment that absorbed an approved stray
@@ -159,16 +137,32 @@ impl Engine {
             sentence: None,
         };
         let mut candidates = self.candidates_with(&clean_request, prev_surface, bias);
-        // Contract C07: `KanaFallback` must strictly match `segment.reading` (`raw_reading`).
+        // Contract C07 & M3/M4 hygiene: clean-reading candidates must not carry
+        // `KanaFallback` unless identical to `raw_reading`, and are tagged
+        // `typo_recovered` so explicit selection never pollutes M3/M4 under `raw_reading`.
         for cand in &mut candidates {
-            if cand.source == CandidateSource::KanaFallback && cand.surface != raw_reading {
-                cand.source = CandidateSource::Composed;
+            if cand.surface != raw_reading {
+                cand.typo_recovered = true;
+                if cand.source == CandidateSource::KanaFallback {
+                    cand.source = CandidateSource::Composed;
+                }
             }
         }
         put_first(&mut candidates, &segment.shown);
-        if let Some(raw_fb) = segment.raw_fallback.as_deref() {
-            if !raw_fb.is_empty() && raw_fb != segment.shown {
-                put_at_index(&mut candidates, 1, raw_fb, CandidateSource::Composed);
+        if let Some(first) = candidates.first_mut() {
+            if first.surface != raw_reading {
+                first.typo_recovered = true;
+            }
+        }
+        if let Some((raw_fb, fb_src)) = segment.raw_fallback.as_ref() {
+            if !raw_fb.is_empty() && raw_fb != &segment.shown {
+                put_at_index(&mut candidates, 1, raw_fb, *fb_src);
+                if let Some(fb_item) = candidates.get_mut(1) {
+                    if fb_item.surface == *raw_fb {
+                        fb_item.source = *fb_src;
+                        fb_item.typo_recovered = false;
+                    }
+                }
             }
         }
         let mut next_id = candidates.iter().map(|c| c.id).max().unwrap_or(0) + 1;
@@ -180,6 +174,7 @@ impl Engine {
                         surface,
                         source: form.source(),
                         cost: UNRANKED_COST,
+                        typo_recovered: false,
                     });
                     next_id += 1;
                 }

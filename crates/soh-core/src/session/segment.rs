@@ -113,6 +113,7 @@ impl Segment {
                     surface: self.shown.clone(),
                     source: CandidateSource::KanaFallback,
                     cost: UNRANKED_COST,
+                    typo_recovered: false,
                 }];
             }
         }

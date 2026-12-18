@@ -18,14 +18,14 @@ Soh の変換コア（Rust）。型と関数の正本は [`include/soh_core.h`](
 | モジュール | 内容 |
 | --- | --- |
 | `romaji` | ローマ字の表（契約 4.3）と、かなからローマ字の綴りを作る逆方向 |
-| `composer` | 逐次のローマ字かな、未確定文字列内のキャレット、打鍵と読みの対応の記録（`Reading`） |
+| `composer` | 逐次のローマ字かな、未確定文字列内のキャレット、打鍵と読みの対応およびローマ字孤立子音・`n`/`nn` 抜け位置の記録（`composer/{mod,atom,reading,n_omission}`、`Reading`） |
 | `session` | IDLE / COMPOSING / CONVERTING の状態機械（契約 4.1）。読み、キャレット、文節、文節ごとの一覧と選択、入力モードの正本 |
 | `dict` | 辞書（項目、接続コスト、文節の境界の規則、順位付け表）。`dict::format` がファイルの配置（版 2、版 1 後方互換）、`dict::ranking` が順位付け節のバイナリ符号化・検査・二分探索、`dict::compile` が中立のテキスト形式からの変換、`dict::builtin` が組み込みの人工辞書。データは [`soh-core/data/`](soh-core/data/README.md) |
 | `lattice` | 共通接頭辞検索で作る語の格子、最小コスト経路、次点以降の経路の列挙（非公開） |
 | `candidate` | `CandidateGenerator`（生成）と `Ranker`（順位付け）の trait、基準の順位付け `DictionaryFirstRanker`、5 種の文字種（`ScriptForm`）、順位付けに渡す文全体の経路と語（`SentencePath`、`Word`） |
 | `ranking` | 辞書内蔵の順位付け節を使う `PairRanker`（`Ranker` trait 実装、843 組・22,234 ペア＋選好）。語幹照合、計算量有界の複合語分解、`て`/`で` 直後の補助動詞ガード、切り離しかな数字経路ペナルティ（`detached_kana_digit_path_penalty`）、節内文節境界跨ぎ共起・直接連接複合名詞（`フランクフルトリージョン｜増台` 等）および文法表駆動の単一 ASCII 識別子跨ぎ接頭辞共起橋渡し（`旧SWQoS 退役` 等）・伸縮時の前後文節共起引き継ぎ |
-| `generate` | 格子からの生成器（`generate/{mod,budget,forms}`：数字の別表記・未知外来語カタカナ格子 `UnknownKatakana` を含む）と、文字種の形の生成器。列挙の上限 |
-| `engine` | 辞書、生成器、順位付けを束ねる不変の `Engine`（`engine/{mod,plan_*,candidates,segments,scoring_ctx,priors,taper,shortlist,probes,splice,beam,lm_rerank,veto,stray}`）。文節への分割の計画（`plan`）、文節ごとの一覧（`list`）、表記から読みの逆引き、一元化 `ScoringContext`、ゼロ遅延一次 `Top-8` 単一文節再結合、高負荷適応型多段ビーム予算配分、無句点文末の仮想句点識別、受動的 `B2` / 明示的 `M3`・`M4` を分離した文脈連動 LM 常識拒否権＆現在節ストリップ再検証、反実仮想ラテンスロット孤立子音回復 |
+| `generate` | 格子からの生成器（`generate/{mod,budget,forms,n_omission}`：数字の別表記・未知外来語カタカナ格子 `UnknownKatakana`・単一文節ローマ字 `n`/`nn` 抜け辞書候補補完を含む）と、文字種の形の生成器。列挙の上限 |
+| `engine` | 辞書、生成器、順位付けを束ねる不変の `Engine`（`engine/{mod,plan_*,candidates,segments,scoring_ctx,priors,taper,shortlist,probes,splice,beam,lm_rerank,veto,stray}`）。文節への分割の計画（`plan`）、文節ごとの一覧（`list`）、表記から読みの逆引き、一元化 `ScoringContext`、ゼロ遅延一次 `Top-8` 単一文節再結合、高負荷適応型多段ビーム予算配分、無句点文末の仮想句点識別、受動的 `B2` / 明示的 `M3`・`M4` を分離した文脈連動 LM 常識拒否権＆現在節ストリップ再検証、反実仮想ラテンスロット孤立子音・V-C 逆順・ローマ字 `n`/`nn` 抜け連続ノイズチャネル救済（`stray/{mod,single,multi,mapping,n_omission}`） |
 | `context` | セッション単位の任意機能フラグ（`SessionFeatures`）、作業文脈抽出・一時語彙生成器（`EphemeralVocabularyGenerator`）・受動的 `B2` シグナルと明示的 `M3`・`M4` 学習シグナルを分離した上限付き加点（`ConversionBias`）（`context/{mod,oov_guard,work,bias}`）、メモリ内のみの明示選択短期適応（`AdaptationTable`）（契約 4.9・4.10） |
 | `learner` | セッション間で共有・永続化できる 2 段有界 LRU 個人学習ストア（`PersonalLearner`）、直前学習の 16 件取消履歴、`forget_last`/`forget_reading`/`clear`/`stats`、および純粋なバイナリ直列化（`.sohlearn` v1、48 バイトヘッダー＋64 ビットチェックサム）（契約 4.12） |
 | `text` | UTF-16 コード単位の長さ、かな・全角半角の変換、漢数字、文字種・モーラ・読みの区分（`text/{mod,forms}`） |

@@ -13,9 +13,8 @@ use crate::lattice::Lattice;
 
 use super::mapping::CleanHypothesis;
 use super::{
-    find_literal_stray_byte_offset, is_post_noun_case_slot, stray_neighbor_distances,
-    MAX_STRAY_RECOVERIES, STRAY_ADJACENT_MAX_DIST, STRAY_ADJACENT_MIN_NATS,
-    STRAY_NON_ADJACENT_MIN_NATS, STRAY_TRANSPOSITION_MIN_NATS,
+    build_stray_variants, find_literal_stray_byte_offset, push_counterfactual_probes,
+    push_unique_surface, stray_deletion_threshold, stray_neighbor_distances, MAX_STRAY_RECOVERIES,
 };
 use crate::engine::priors::score_subset_with_lm;
 use crate::engine::scoring_ctx::ScoringContext;
@@ -108,61 +107,20 @@ impl Engine {
             };
             let (d_prev, d_next) = stray_neighbor_distances(&stray);
             let d_min = d_prev.min(d_next);
-            let del_threshold = if d_min <= STRAY_ADJACENT_MAX_DIST
-                && !is_post_noun_case_slot(
-                    &working_surface[..byte_offset],
-                    &working_surface[byte_offset + 1..],
-                ) {
-                STRAY_ADJACENT_MIN_NATS
-            } else {
-                STRAY_NON_ADJACENT_MIN_NATS
-            };
-
-            let mut candidate_variants: Vec<(String, f64, Option<char>)> = Vec::new();
-            if stray.allow_deletion {
-                let del_text: String = working_chars
-                    .iter()
-                    .enumerate()
-                    .filter(|&(i, _)| i != working_pos)
-                    .map(|(_, &(_, c))| c)
-                    .collect();
-                if !del_text.is_empty() {
-                    candidate_variants.push((del_text, del_threshold, None));
-                }
-            }
-            if working_pos >= 1 {
-                if let Some(kana_ch) = self.transposed_vc_kana(stray.ch, stray.prev_pure_vowel) {
-                    let mut trans_text = String::with_capacity(raw_text.len());
-                    for (i, &(_, c)) in working_chars.iter().enumerate() {
-                        if i == working_pos - 1 {
-                            trans_text.push(kana_ch);
-                        } else if i != working_pos {
-                            trans_text.push(c);
-                        }
-                    }
-                    if !trans_text.is_empty() {
-                        candidate_variants.push((
-                            trans_text,
-                            STRAY_TRANSPOSITION_MIN_NATS,
-                            Some(kana_ch),
-                        ));
-                    }
-                }
-            }
+            let del_threshold = stray_deletion_threshold(d_min, &working_surface, byte_offset);
+            let transposed_kana = self.transposed_vc_kana(stray.ch, stray.prev_pure_vowel);
+            let candidate_variants = build_stray_variants(
+                working_chars.iter().map(|&(_, c)| c),
+                working_pos,
+                stray.allow_deletion,
+                del_threshold,
+                transposed_kana,
+            );
             if candidate_variants.is_empty() {
                 continue;
             }
 
             let mut batch: Vec<String> = Vec::with_capacity(LM_RERANK_TOP_K + 2);
-            let mut push_unique = |s: String| -> usize {
-                if let Some(pos) = batch.iter().position(|existing| existing == &s) {
-                    pos
-                } else {
-                    batch.push(s);
-                    batch.len() - 1
-                }
-            };
-
             let mut hyps: Vec<CleanHypothesis> = Vec::with_capacity(candidate_variants.len());
             for (cand_text, threshold, transposed_char) in candidate_variants {
                 if let Some(mut hyp) = self.prepare_clean_hypothesis(
@@ -175,7 +133,9 @@ impl Engine {
                     hyp.batch_indices = hyp
                         .top_clean
                         .iter()
-                        .map(|&idx| push_unique(hyp.cand_lattice_paths[idx].surface()))
+                        .map(|&idx| {
+                            push_unique_surface(&mut batch, hyp.cand_lattice_paths[idx].surface())
+                        })
                         .collect();
                     hyps.push(hyp);
                 }
@@ -184,18 +144,15 @@ impl Engine {
                 continue;
             }
 
-            let raw_batch_idx = push_unique(working_surface.clone());
+            let raw_batch_idx = push_unique_surface(&mut batch, working_surface.clone());
             let mut keep_batch_indices = vec![raw_batch_idx];
-            for probe_char in [stray.ch.to_ascii_uppercase(), 'A', 'X'] {
-                let mut probe = String::with_capacity(working_surface.len());
-                probe.push_str(&working_surface[..byte_offset]);
-                probe.push(probe_char);
-                probe.push_str(&working_surface[byte_offset + 1..]);
-                let idx = push_unique(probe);
-                if !keep_batch_indices.contains(&idx) {
-                    keep_batch_indices.push(idx);
-                }
-            }
+            push_counterfactual_probes(
+                &mut batch,
+                &working_surface,
+                byte_offset,
+                stray.ch,
+                &mut keep_batch_indices,
+            );
 
             let Some(budget_ms) = remaining_secondary_budget_ms(lm_deadline) else {
                 break;
