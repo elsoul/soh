@@ -1,3 +1,7 @@
+#![cfg(test)]
+
+use crate::dict::format::checksum;
+
 use super::*;
 
 #[test]

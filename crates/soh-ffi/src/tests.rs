@@ -1,6 +1,7 @@
 //! Tests of the C ABI as a C caller would use it: raw pointers, status codes,
 //! borrowed text. They live inside the crate so they can use the test-only
 //! fault injection in `fault.rs`. All text is synthetic.
+#![cfg(test)]
 
 use std::ptr;
 

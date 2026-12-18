@@ -1,6 +1,7 @@
 /*
  * soh_win_ipc.h — Per-user Windows Named Pipe transport (`soh_tsf.dll` <-> `soh-server.exe`).
  */
+#pragma once
 #ifndef SOH_WIN_IPC_H
 #define SOH_WIN_IPC_H
 
@@ -19,6 +20,9 @@ namespace soh::win {
  * wParam = candidate 0-based absolute index in the focused list;
  * lParam = 64-bit candidate_list_id (prevents stale-list commits). */
 constexpr UINT kWmSohCandidateClick = WM_APP + 0x51;
+
+/* Returns true when the current process token is an AppContainer sandbox token. */
+bool IsRunningInAppContainer();
 
 /* Returns the current user's SID string (e.g. L"S-1-5-21-..."), or empty on failure. */
 std::wstring GetCurrentUserSidString();

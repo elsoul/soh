@@ -15,7 +15,7 @@ DATA_DIR="$OUT/share/soh"
 COMP_DIR="$OUT/share/ibus/component"
 LIB="$ROOT/target/release/libsoh_ffi.a"
 HEADER_DIR="$ROOT/include"
-VERSION="0.8.1"
+VERSION="0.8.2"
 ICON_SVG="$ROOT/assets/brand/logos/soh-symbol-ruby.svg"
 
 skip_core=0
@@ -126,7 +126,10 @@ CC="${CC:-cc}"
   -I"$HEADER_DIR" -I"$ROOT/linux/ibus" \
   $IBUS_CFLAGS \
   "$ROOT/linux/ibus/soh_ibus_logic.c" \
+  "$ROOT/linux/ibus/soh_ibus_context.c" \
   "$ROOT/linux/ibus/soh_ibus_learner.c" \
+  "$ROOT/linux/ibus/soh_ibus_keys.c" \
+  "$ROOT/linux/ibus/soh_ibus_menu.c" \
   "$ROOT/linux/ibus/soh_ibus_engine.c" \
   "$ROOT/linux/ibus/main.c" \
   "$LIB" \

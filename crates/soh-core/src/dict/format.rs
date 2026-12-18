@@ -50,7 +50,7 @@
 //!   7 surface index  16 bytes per distinct surface, sorted by the surface's bytes:
 //!                    surface offset u32, surface length u32, first reference u32, reference count u32
 //!   8 surface refs   u32 entry numbers, grouped by surface in index order
-//!   9 ranking        [v2 only, optional] compact pair/preference ranking table (see dict/ranking.rs)
+//!   9 ranking        [v2 only, optional] compact pair/preference ranking table (see dict/ranking/mod.rs)
 //! ```
 //!
 //! Nothing in the file is a pointer and nothing is allocated per entry when

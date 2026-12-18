@@ -1,3 +1,9 @@
+#![cfg(test)]
+
+use crate::dict::compile::BuildError;
+use crate::dict::format::u32_at;
+use crate::dict::DictionaryError;
+
 use super::*;
 
 #[test]

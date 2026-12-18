@@ -47,7 +47,7 @@ if command -v ldd >/dev/null 2>&1; then
 fi
 
 echo "== 4. host source privacy & zero-direct-IO audit"
-HOST_SRCS=("$ROOT/linux/ibus/soh_ibus_logic.c" "$ROOT/linux/ibus/soh_ibus_learner.c" "$ROOT/linux/ibus/soh_ibus_engine.c" "$ROOT/linux/ibus/main.c")
+HOST_SRCS=("$ROOT"/linux/ibus/*.c)
 if grep -n -E '\b(socket|socketpair|connect|bind|listen|sendto|sendmsg|getaddrinfo|getnameinfo|dlopen|dlsym|fopen|open|unlink|remove|rename)[[:space:]]*\(|\b(curl_|SSL_|soup_session)' "${HOST_SRCS[@]}" >/dev/null; then
   grep -n -E '\b(socket|socketpair|connect|bind|listen|sendto|sendmsg|getaddrinfo|getnameinfo|dlopen|dlsym|fopen|open|unlink|remove|rename)[[:space:]]*\(|\b(curl_|SSL_|soup_session)' "${HOST_SRCS[@]}" >&2
   err "unexpected direct networking, dynamic-loader, or file I/O call in linux/ibus host sources"

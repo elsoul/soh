@@ -48,17 +48,20 @@ fi
   -ffunction-sections -fdata-sections $([ "$(uname -s)" = "Linux" ] && echo "-Wl,--gc-sections") \
   -I"$ROOT/include" -I"$ROOT/linux/ibus" \
   "$ROOT/linux/ibus/soh_ibus_logic.c" \
+  "$ROOT/linux/ibus/soh_ibus_context.c" \
   "$ROOT/linux/ibus/soh_ibus_learner.c" \
   "$ROOT/linux/ibus/tests/host_harness.c" \
   "$LIB" \
   "${LINK_FLAGS[@]}" \
   -o "$HARNESS"
 
+DICT_SRC="${SOH_DICT_SOURCE:-$ROOT/target/dict/system.sohdict}"
+LM_SRC="${SOH_LM_SOURCE:-$ROOT/target/lm/system.sohlm}"
 DICT_ARG=""
 LM_ARG=""
-if [ "$builtin_only" = 0 ] && [ -f "$ROOT/target/dict/system.sohdict" ] && [ -f "$ROOT/target/lm/system.sohlm" ]; then
-  DICT_ARG="$ROOT/target/dict/system.sohdict"
-  LM_ARG="$ROOT/target/lm/system.sohlm"
+if [ "$builtin_only" = 0 ] && [ -f "$DICT_SRC" ] && [ -f "$LM_SRC" ]; then
+  DICT_ARG="$DICT_SRC"
+  LM_ARG="$LM_SRC"
 fi
 
 "$HARNESS" "$DICT_ARG" "$LM_ARG"

@@ -9,9 +9,9 @@ Soh の変換コア（Rust）。型と関数の正本は [`include/soh_core.h`](
 | crate | 役割 |
 | --- | --- |
 | `soh-core` | OS に依存しないコア。`#![forbid(unsafe_code)]`、外部依存なし、ファイル I/O なし |
-| `soh-lm` | ローカル量子化言語モデル再順位付け器（既定 **`.sohlm` v2 Llama `Soh-LM v5` 102.4 MB・49,152 語彙・100% Apache-2.0**、`--v4`/`--v2` 互換、`.sohlm` v3 サブバイト `Q6_0`/`Q5_0`/`Q4_0` 対応、および軽量 **`.sohlm` v1 GPT-2 `Soh-LM v1` 39.2 MB**）。外部 Rust クレート依存なし（`std` + `soh-core` のみ）。macOS / Linux / Windows ゼロコピー読み取り専用 `mmap`（`mmap.rs`、`PROT_READ` / `PAGE_READONLY`、失敗時 `Vec<u8>` 自動フォールバック）、Q8_0/Q6_0/Q5_0/Q4_0 量子化、純 Rust SentencePiece Unigram Viterbi + Darts `precompiled_charsmap`、共有プレフィックス `lm_head` 省略・木辺重複排除・CSR タイルバケット＋ノード主導動的ウォーム（`256 → 1,536` ノード）変換スコープ KV+LSE キャッシュ付き因果接頭辞木バッチ推論、オンライン log-sum-exp、macOS `Accelerate` AMX + `aarch64` NEON（`d = 512` 2 ワーカー P コア AMX・`d ≥ 768` 最大 6 ワーカー） / Linux・Windows x86_64 ゼロ依存マルチスレッド（`LmPool` 最大 6 スレッド）L1 タイル `3×4` AVX2+FMA GEMM（`gemm/{mod,avx2,neon}`）＋純 Rust フォールバック（Linux は任意 `--features cblas` も可） |
-| `soh-ffi` | `soh_core.h`（ABI 版 6・35 公開関数）の C ABI 実装。`staticlib`（`libsoh_ffi.a`）と `rlib`。`unsafe` と、辞書・モデル・個人学習ファイルの I/O は境界部分だけ |
-| `soh-dict` | 辞書ファイルを作るコマンド。中立のテキスト形式からの変換（本体は `soh-core`）と、Mozc の OSS 辞書のデータからの変換（`src/mozc.rs`。規則ファイル用の小さな照合器 `pattern.rs` と、入力の識別に使う SHA-256 `sha256.rs` を含む） |
+| `soh-lm` | ローカル量子化言語モデル再順位付け器（既定 **`.sohlm` v2 Llama `Soh-LM v5` 102.4 MB・49,152 語彙・100% Apache-2.0**、`--v4`/`--v2` 互換、`.sohlm` v3 サブバイト `Q6_0`/`Q5_0`/`Q4_0` 対応、および軽量 **`.sohlm` v1 GPT-2 `Soh-LM v1` 39.2 MB**）。外部 Rust クレート依存なし（`std` + `soh-core` のみ）。macOS / Linux / Windows ゼロコピー読み取り専用 `mmap`（`mmap/{mod,sys}`、`PROT_READ` / `PAGE_READONLY`、失敗時 `Vec<u8>` 自動フォールバック）、Q8_0/Q6_0/Q5_0/Q4_0 量子化（`format/*`）、純 Rust SentencePiece Unigram Viterbi + Darts `precompiled_charsmap`（`tokenizer/{mod,charsmap}`）、共有プレフィックス `lm_head` 省略・木辺重複排除・CSR タイルバケット＋ノード主導動的ウォーム（`256 → 1,536` ノード）変換スコープ KV+LSE キャッシュ付き因果接頭辞木バッチ推論（`model/*`）、オンライン log-sum-exp、macOS `Accelerate` AMX + `aarch64` NEON（`d = 512` 2 ワーカー P コア AMX・`d ≥ 768` 最大 6 ワーカー） / Linux・Windows x86_64 ゼロ依存マルチスレッド（`LmPool` 最大 6 スレッド、`pool/{mod,qos,worker}`）L1 タイル `3×4` AVX2+FMA GEMM（`gemm/{mod,avx2/*,neon/*}`）＋純 Rust フォールバック（Linux は任意 `--features cblas` も可） |
+| `soh-ffi` | `soh_core.h`（ABI 版 6・35 公開関数）の C ABI 実装（`src/{lib,engine_api,session_api,session_query_api,lm_api,learner_api,learner_io,decode,types,fault}.rs`）。`staticlib`（`libsoh_ffi.a`）と `rlib`。`unsafe` と、辞書・モデル・個人学習ファイルの I/O は境界部分だけ |
+| `soh-dict` | 辞書ファイルを作るコマンド。中立のテキスト形式からの変換（本体は `soh-core`）と、Mozc の OSS 辞書・`SudachiDict` のデータからの変換（`src/mozc/`・`src/sudachi/`。規則ファイル用の小さな照合器 `pattern.rs` と、入力の識別に使う SHA-256 `sha256.rs` を含む） |
 
 `soh-core` のモジュール:
 
@@ -23,12 +23,12 @@ Soh の変換コア（Rust）。型と関数の正本は [`include/soh_core.h`](
 | `dict` | 辞書（項目、接続コスト、文節の境界の規則、順位付け表）。`dict::format` がファイルの配置（版 2、版 1 後方互換）、`dict::ranking` が順位付け節のバイナリ符号化・検査・二分探索、`dict::compile` が中立のテキスト形式からの変換、`dict::builtin` が組み込みの人工辞書。データは [`soh-core/data/`](soh-core/data/README.md) |
 | `lattice` | 共通接頭辞検索で作る語の格子、最小コスト経路、次点以降の経路の列挙（非公開） |
 | `candidate` | `CandidateGenerator`（生成）と `Ranker`（順位付け）の trait、基準の順位付け `DictionaryFirstRanker`、5 種の文字種（`ScriptForm`）、順位付けに渡す文全体の経路と語（`SentencePath`、`Word`） |
-| `ranking` | 辞書内蔵の順位付け節を使う `PairRanker`（`Ranker` trait 実装、835 組・22,050 ペア＋選好）。語幹照合、計算量有界の複合語分解、`て`/`で` 直後の補助動詞ガード、切り離しかな数字経路ペナルティ（`detached_kana_digit_path_penalty`）、節内文節境界跨ぎ共起・文法表駆動の単一 ASCII 識別子跨ぎ接頭辞共起橋渡し（`旧SWQoS 退役` 等）・伸縮時の前後文節共起引き継ぎ |
-| `generate` | 格子からの生成器（数字の別表記・未知外来語カタカナ格子 `UnknownKatakana` を含む）と、文字種の形の生成器。列挙の上限 |
-| `engine` | 辞書、生成器、順位付けを束ねる不変の `Engine`（`engine/{mod,scoring_ctx,priors,shortlist,probes,splice,beam,lm_rerank,veto,stray}`）。文節への分割の計画（`plan`）、文節ごとの一覧（`list`）、表記から読みの逆引き、一元化 `ScoringContext`、ゼロ遅延一次 `Top-8` 単一文節再結合、高負荷適応型多段ビーム予算配分、無句点文末の仮想句点識別、文脈連動 5.5 nats ユニグラム LM 常識拒否権＆現在節ストリップ再検証、反実仮想ラテンスロット孤立子音回復 |
-| `context` | セッション単位の任意機能フラグ（`SessionFeatures`）、作業文脈抽出・一時語彙生成器（`EphemeralVocabularyGenerator`）・上限付き加点（`ConversionBias`）（`context/{mod,work,bias}`）、メモリ内のみの明示選択短期適応（`AdaptationTable`）（契約 4.9・4.10） |
+| `ranking` | 辞書内蔵の順位付け節を使う `PairRanker`（`Ranker` trait 実装、843 組・22,234 ペア＋選好）。語幹照合、計算量有界の複合語分解、`て`/`で` 直後の補助動詞ガード、切り離しかな数字経路ペナルティ（`detached_kana_digit_path_penalty`）、節内文節境界跨ぎ共起・直接連接複合名詞（`フランクフルトリージョン｜増台` 等）および文法表駆動の単一 ASCII 識別子跨ぎ接頭辞共起橋渡し（`旧SWQoS 退役` 等）・伸縮時の前後文節共起引き継ぎ |
+| `generate` | 格子からの生成器（`generate/{mod,budget,forms}`：数字の別表記・未知外来語カタカナ格子 `UnknownKatakana` を含む）と、文字種の形の生成器。列挙の上限 |
+| `engine` | 辞書、生成器、順位付けを束ねる不変の `Engine`（`engine/{mod,plan_*,candidates,segments,scoring_ctx,priors,taper,shortlist,probes,splice,beam,lm_rerank,veto,stray}`）。文節への分割の計画（`plan`）、文節ごとの一覧（`list`）、表記から読みの逆引き、一元化 `ScoringContext`、ゼロ遅延一次 `Top-8` 単一文節再結合、高負荷適応型多段ビーム予算配分、無句点文末の仮想句点識別、受動的 `B2` / 明示的 `M3`・`M4` を分離した文脈連動 LM 常識拒否権＆現在節ストリップ再検証、反実仮想ラテンスロット孤立子音回復 |
+| `context` | セッション単位の任意機能フラグ（`SessionFeatures`）、作業文脈抽出・一時語彙生成器（`EphemeralVocabularyGenerator`）・受動的 `B2` シグナルと明示的 `M3`・`M4` 学習シグナルを分離した上限付き加点（`ConversionBias`）（`context/{mod,oov_guard,work,bias}`）、メモリ内のみの明示選択短期適応（`AdaptationTable`）（契約 4.9・4.10） |
 | `learner` | セッション間で共有・永続化できる 2 段有界 LRU 個人学習ストア（`PersonalLearner`）、直前学習の 16 件取消履歴、`forget_last`/`forget_reading`/`clear`/`stats`、および純粋なバイナリ直列化（`.sohlearn` v1、48 バイトヘッダー＋64 ビットチェックサム）（契約 4.12） |
-| `text` | UTF-16 コード単位の長さ、かな・全角半角の変換、漢数字、文字の区分 |
+| `text` | UTF-16 コード単位の長さ、かな・全角半角の変換、漢数字、文字種・モーラ・読みの区分（`text/{mod,forms}`） |
 | `key` | キーイベントの型（C の数値表現は `soh-ffi` 側） |
 
 ## 変換のしくみ
@@ -79,7 +79,7 @@ Soh の変換コア（Rust）。型と関数の正本は [`include/soh_core.h`](
 
 ## 辞書ファイル
 
-`soh-dict` が作り、`soh_engine_new_with_dictionary` が開きます。形式の版は **2**（版 1 も後方互換でそのまま開けます）です。配置は [`soh-core/src/dict/format.rs`](soh-core/src/dict/format.rs) と [`soh-core/src/dict/ranking.rs`](soh-core/src/dict/ranking.rs)、テキスト形式は [`soh-core/src/dict/compile.rs`](soh-core/src/dict/compile.rs) の先頭にあります。
+`soh-dict` が作り、`soh_engine_new_with_dictionary` が開きます。形式の版は **2**（版 1 も後方互換でそのまま開けます）です。配置は [`soh-core/src/dict/format.rs`](soh-core/src/dict/format.rs) と [`soh-core/src/dict/ranking/mod.rs`](soh-core/src/dict/ranking/mod.rs)、テキスト形式は [`soh-core/src/dict/compile/mod.rs`](soh-core/src/dict/compile/mod.rs) の先頭にあります。
 
 - 版 2 は 272 バイトのヘッダー（先頭 256 バイトは版 1 と同一、オフセット `256..272` に 10 番目の節 `section::RANKING` の `(offset u64, length u64)` を追加）と 10 の節（名前、接続行列、境界のビット列、読みの索引、読みの文字列、項目、表記の文字列、表記の索引、表記から項目への参照、順位付け表）。版 1（256 バイトヘッダー・9 節）は順位付けなしとして開けます。
 - `section::RANKING` は先頭 36 バイトのミニヘッダー（版・語数・語幹数・組数・最長語幹文字数・N/B/P・窓幅とフラグ）に続けて、4 バイト境界で整列した 5 配列（`words`・`stem_index`・`stem_word_refs`・`pairs`・`string_pool`）を持ちます。順位付け表がない辞書では長さ 0 です。
@@ -101,7 +101,7 @@ cargo run -p soh-dict -- info FILE
 
 ### Mozc の OSS 辞書のデータからの変換（`from-mozc`）
 
-`DIR` は上流のツリーを置いたディレクトリです（`DIR/src/data/dictionary_oss/…`）。読むファイル、各ファイルの意味、この変換が独自に決めていることは [`soh-dict/src/mozc.rs`](soh-dict/src/mozc.rs) の先頭にあります。Mozc のコードは実行もリンクもしません。
+`DIR` は上流のツリーを置いたディレクトリです（`DIR/src/data/dictionary_oss/…`）。読むファイル、各ファイルの意味、この変換が独自に決めていることは [`soh-dict/src/mozc/own_rules.rs`](soh-dict/src/mozc/own_rules.rs) と [`soh-dict/src/mozc/mod.rs`](soh-dict/src/mozc/mod.rs) にあります。Mozc のコードは実行もリンクもしません。
 
 読むファイル（`DIR` からの相対パス）:
 
@@ -109,13 +109,13 @@ cargo run -p soh-dict -- info FILE
 - `src/data/rules/segmenter.def`、`boundary.def`
 - `src/data/dictionary_manual/places.tsv`、`words.tsv` と `src/data/rules/user_pos.def`（上流のビルドが OSS 辞書へ足している語。`--without-manual-words` で読まない）
 - `src/data/emoji/emoji_data.tsv`（絵文字の表記と読み。`--without-emoji` で読まない）
-- `--extra-words FILE`（任意・複数回指定可。独自 Apache-2.0 現代ビジネス・開発・AI・地名補助語彙 `data/dictionary/supplement.tsv`、283 項目）および `--sudachi-csv FILE`（衝突安全・境界エネルギー保護付き `SudachiDict` 語彙 147,038 項目、`rules 15`）
+- `--extra-words FILE`（任意・複数回指定可。独自 Apache-2.0 現代ビジネス・開発・AI・地名補助語彙 `data/dictionary/supplement.tsv`、316 項目）および `--sudachi-csv FILE`（衝突安全・境界エネルギー保護付き `SudachiDict` 語彙 159,968 項目、`rules 15`）
 - `--ranking-pairs FILE` / `--ranking-preferences FILE`（任意。語の組み合わせ表と単独優先表の TSV。指定時のみ `section::RANKING` へ格納し、ハッシュ用の入力と規則に含める）
 
 この変換が独自に決めていること（コマンドの出力に全部出て、辞書の名前のハッシュに入ります）:
 
 - `boundary.def` の罰則（文頭の語、文末の語の品詞ごとのコスト）は、接続行列の文頭の行と文末の列に足し込みます。辞書の形式は変えていません。文頭・文末の ID を使う語がないことを確かめたうえで行うので、「文頭の語と文末の語のコストに罰則を足す」のと同じ合計になります（罰則をこの位置に足すという読み方は、比較用の試作の記録と同じです。上流の変換器のその箇所のソースは取得物に含まれておらず、ここでは確かめていません）。コアは、伸縮で固定した文節とその後ろの読みも文頭として扱うので、そこにも同じ罰則がかかります。
-- コアが作る語の品詞とコスト: 項目にないかなの連なりと打った文字のままの連なりは未知語の品詞（`名詞,サ変接続`）、数字の連なりは `名詞,数,アラビア数字`、記号は `記号,一般`。コストと未知かな語の最長文字数は `mozc.rs` の定数です（下の表）。
+- コアが作る語の品詞とコスト: 項目にないかなの連なりと打った文字のままの連なりは未知語の品詞（`名詞,サ変接続`）、数字の連なりは `名詞,数,アラビア数字`、記号は `記号,一般`。コストと未知かな語の最長文字数は `mozc/own_rules.rs` の定数です（下の表）。
 - 候補の列挙の幅は 7000 です。
 - 境界の規則を一つ足しています: 数字の連なりと助数詞の間では文節を区切りません（`3人` を一つの文節にする。`segmenter.def` はここで区切ります）。
 - 読みに含まれる全角チルダ（U+FF5E `～`）は、コアのローマ字表が `~` から作る波ダッシュ（U+301C `〜`）へ書き換えます。表記は元データのまま残します（U+FF5E のままだと打鍵から引けないため）。
@@ -127,7 +127,7 @@ cargo run -p soh-dict -- info FILE
 
 ### コスト定数と候補幅の根拠（暫定）
 
-`soh-dict/src/mozc.rs` と `soh-core/data/builtin/meta.tsv` が設定している定数です。いずれも自作の最小例で挙動を確かめて置いた**暫定値**であり、評価セットでの最適化や品質の根拠ではありません。
+`soh-dict/src/mozc/own_rules.rs` と `soh-core/data/builtin/meta.tsv` が設定している定数です。いずれも自作の最小例で挙動を確かめて置いた**暫定値**であり、評価セットでの最適化や品質の根拠ではありません。
 
 | 置き場所・定数 | 値 | 役割と根拠になった自作の例 |
 | --- | --- | --- |

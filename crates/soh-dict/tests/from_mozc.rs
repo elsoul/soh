@@ -1005,3 +1005,98 @@ fn emoji_data_tsv_skips_unreleased_e18_draft_codepoints_while_keeping_e17_and_un
         .iter()
         .any(|s| s == "\u{1FACC}" || s == "\u{1FAEB}"));
 }
+
+#[test]
+#[ignore = "verifies compiled target/dict/system.sohdict when built"]
+fn compiled_system_dictionary_includes_a_unit_compounds_and_preserves_rank1_defaults() {
+    use soh_core::{Key, KeyEvent, Session, SessionFeatures};
+
+    let dict_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dict/system.sohdict");
+    if !dict_path.exists() {
+        println!("skipped: target/dict/system.sohdict is not built");
+        return;
+    }
+    let dictionary =
+        Dictionary::from_image(Image::new(std::fs::read(&dict_path).unwrap())).unwrap();
+    let engine = std::sync::Arc::new(Engine::with_dictionary(dictionary));
+
+    let candidates_of = |text: &str| -> Vec<String> {
+        let reading = Reading::untyped(text);
+        engine
+            .convert_as_one(&reading, 0..reading.len())
+            .candidates
+            .into_iter()
+            .map(|c| c.surface)
+            .collect()
+    };
+
+    for (reading, expected_top1, expected_in_list) in [
+        ("ぞうだい", "増大", "増台"),
+        ("げんだい", "現代", "減台"),
+        ("ようたい", "幼体", "容態"),
+        ("ちゅうしょく", "昼食", "中食"),
+        ("ふしょう", "負傷", "府省"),
+        ("ないかい", "内科医", "内海"),
+    ] {
+        let cands = candidates_of(reading);
+        assert_eq!(
+            cands.first().map(String::as_str),
+            Some(expected_top1),
+            "{reading}: context-free rank 1 must remain {expected_top1}: {cands:?}"
+        );
+        assert!(
+            cands.iter().any(|s| s == expected_in_list),
+            "{reading}: {expected_in_list} must be present in candidates: {cands:?}"
+        );
+    }
+
+    // Multi-segment phrase (`リージョン｜ぞうだい`) ranks `増台` #1 zero-shot via PairRanker,
+    // while `負荷｜ぞうだい` ranks `増大` #1.
+    let phrase = Reading::untyped("りーじょんぞうだい");
+    let segs = engine.convert(&phrase, 0..phrase.len());
+    assert_eq!(segs.len(), 2);
+    assert_eq!(segs[0].candidates[0].surface, "リージョン");
+    let seg1_surfaces: Vec<&str> = segs[1]
+        .candidates
+        .iter()
+        .map(|c| c.surface.as_str())
+        .collect();
+    assert_eq!(
+        seg1_surfaces[0], "増台",
+        "segment 2 after `リージョン` must rank `増台` #1 zero-shot: {seg1_surfaces:?}"
+    );
+    assert!(seg1_surfaces.contains(&"増大"));
+
+    let fuka_phrase = Reading::untyped("ふかがぞうだい");
+    let fuka_segs = engine.convert(&fuka_phrase, 0..fuka_phrase.len());
+    assert_eq!(fuka_segs[0].candidates[0].surface, "負荷が");
+    assert_eq!(fuka_segs[1].candidates[0].surface, "増大");
+
+    // Cross-boundary committed `フランクフルトリージョン` + `ぞうだい` ranks `増台` #1 zero-shot
+    // via Bridge 3 compound-noun PairRanker forwarding even without LM or WorkContext.
+    let zoudai_r = Reading::untyped("ぞうだい");
+    let zs_plan = engine.plan_with_context_and_lm(
+        &zoudai_r,
+        0..zoudai_r.len(),
+        Some("フランクフルトリージョン"),
+        None,
+    );
+    let zs_shown: String = zs_plan.segments.iter().map(|s| s.shown.as_str()).collect();
+    assert_eq!(
+        zs_shown, "増台",
+        "Committed `フランクフルトリージョン` + `ぞうだい` must rank `増台` #1 zero-shot"
+    );
+
+    // WorkContext (`B2`): surrounding text mentioning `増台` promotes `増台` to rank 1.
+    let mut session = Session::new(std::sync::Arc::clone(&engine));
+    session.set_features(SessionFeatures::WORK_CONTEXT);
+    session.set_context(1, "来週サーバー増台を実施する。");
+    for ch in "zoudai".chars() {
+        session.handle_key(KeyEvent::plain(Key::Char(ch)));
+    }
+    let resp = session.handle_key(KeyEvent::plain(Key::Space));
+    assert_eq!(
+        resp.preedit, "増台",
+        "WorkContext mentioning `増台` must promote `増台` to rank 1"
+    );
+}

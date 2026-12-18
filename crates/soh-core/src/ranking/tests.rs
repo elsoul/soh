@@ -1414,3 +1414,127 @@ fn bound_prefix_bridges_across_single_inline_ascii_identifier_without_adversaria
         vec![0, 0]
     );
 }
+
+#[test]
+fn direct_compound_noun_join_bridges_across_commit_boundary_without_delimiter_or_hiragana_leakage()
+{
+    use crate::composer::Reading;
+    use crate::dict::compile::{build, PartEntry, Parts};
+    use crate::dict::ranking::{POS_NOMINAL, POS_OTHER};
+    use crate::dict::{Image, Specials, WordClass};
+
+    let n = 2usize;
+    let connection = vec![100i16; n * n];
+    let boundary = vec![true; n * n];
+    let specials = Specials {
+        bos_right: 0,
+        eos_left: 0,
+        unknown_kana: WordClass {
+            left: 0,
+            right: 0,
+            cost: 8_000,
+        },
+        unknown_kana_per_char: 2_000,
+        unknown_kana_max_chars: 6,
+        number: WordClass {
+            left: 0,
+            right: 0,
+            cost: 1_000,
+        },
+        literal: WordClass {
+            left: 0,
+            right: 0,
+            cost: 1_000,
+        },
+        symbol: WordClass {
+            left: 0,
+            right: 0,
+            cost: 1_000,
+        },
+        path_cost_margin: 8_000,
+    };
+    let entries = vec![
+        PartEntry {
+            reading: "りーじょん".into(),
+            surface: "リージョン".into(),
+            left: 1,
+            right: 1,
+            cost: 2_000,
+        },
+        PartEntry {
+            reading: "ふか".into(),
+            surface: "負荷".into(),
+            left: 1,
+            right: 1,
+            cost: 2_000,
+        },
+        PartEntry {
+            reading: "こと".into(),
+            surface: "こと".into(),
+            left: 1,
+            right: 1,
+            cost: 2_000,
+        },
+        PartEntry {
+            reading: "ぞうだい".into(),
+            surface: "増大".into(),
+            left: 1,
+            right: 1,
+            cost: 3_000,
+        },
+        PartEntry {
+            reading: "ぞうだい".into(),
+            surface: "増台".into(),
+            left: 1,
+            right: 1,
+            cost: 4_100,
+        },
+    ];
+    let compiled = build(Parts {
+        label: "compound-noun-bridge".into(),
+        specials,
+        right_count: n,
+        left_count: n,
+        connection,
+        boundary,
+        entries,
+        ranking: Some(RankingParts {
+            config: RankingConfig::default(),
+            pairs: vec![
+                pair(
+                    "増台",
+                    "ぞうだい",
+                    "リージョン",
+                    "りーじょん",
+                    PairPosition::Either,
+                    3,
+                ),
+                pair("増大", "ぞうだい", "負荷", "ふか", PairPosition::Either, 3),
+                pair("増台", "ぞうだい", "こと", "こと", PairPosition::Either, 3),
+            ],
+            preferences: Vec::new(),
+            pos_classes: vec![POS_OTHER, POS_NOMINAL],
+        }),
+    })
+    .unwrap();
+    let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+    let engine = Engine::with_dictionary(dict);
+
+    let convert_ctx = |ctx: Option<&str>, r_str: &str| -> String {
+        let r = Reading::untyped(r_str);
+        let plan = engine.plan_with_context_and_lm(&r, 0..r.len(), ctx, None);
+        plan.segments.iter().map(|s| s.shown.as_str()).collect()
+    };
+
+    assert_eq!(convert_ctx(None, "ぞうだい"), "増大");
+    assert_eq!(
+        convert_ctx(Some("フランクフルトリージョン"), "ぞうだい"),
+        "増台"
+    );
+    assert_eq!(convert_ctx(Some("負荷"), "ぞうだい"), "増大");
+    // Delimiters and pure-hiragana formal nouns do not bridge.
+    assert_eq!(convert_ctx(Some("リージョン "), "ぞうだい"), "増大");
+    assert_eq!(convert_ctx(Some("リージョン、"), "ぞうだい"), "増大");
+    assert_eq!(convert_ctx(Some("リージョン。"), "ぞうだい"), "増大");
+    assert_eq!(convert_ctx(Some("こと"), "ぞうだい"), "増大");
+}

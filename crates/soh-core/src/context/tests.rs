@@ -1,9 +1,31 @@
+#![cfg(test)]
 //! Unit tests for session work context, ephemeral vocabulary, and conversion bias.
 
-use super::work::looks_like_sino_on_yomi;
+use super::work::readings::looks_like_sino_on_yomi;
 use super::*;
 use crate::candidate::{SentencePath, Word};
 use crate::dict::Dictionary;
+use crate::learner::{PersonalLearner, PERSONAL_PAIR_BONUS};
+
+impl AdaptationTable {
+    fn preferred(&self, reading: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(r, _)| r == reading)
+            .map(|(_, s)| s.as_str())
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+impl WorkContext {
+    fn scope_id(&self) -> Option<u64> {
+        self.scope_id
+    }
+}
 
 #[test]
 fn session_features_validates_bits() {
@@ -327,10 +349,6 @@ number\t1\t1\t900
 literal\t1\t1\t900
 symbol\t1\t1\t900
 ";
-    // `恒星` (`こうせい`) is in dict, while `恒星時` is an exact 3-kanji context compound.
-    // `閏年` only has `うるうどし` in dict, while `閏月` (`じゅんげつ`) and `年` (`ねん` Sino-Japanese
-    // on-yomi low cost, `とし` kun-yomi higher cost) allow deriving `閏年 -> じゅんねん` even when
-    // `じゅんねん` is split into 2 words (`準[じゅん]` + `年[ねん]`) rather than a single dict entry.
     let entries = "\
 こうせいじ\t恒星時\t1\t1\t3200
 たいようじ\t太陽時\t1\t1\t3200
@@ -373,10 +391,12 @@ symbol\t1\t1\t900
         wc.derived_oov
     );
     assert!(
-            !wc.derived_oov.iter().any(|e| e.reading == "じゅんとし" || e.reading == "じゅんつき"),
-            "unattested hybrid on+kun readings `じゅんとし` / `じゅんつき` must not be synthesized: {:?}",
-            wc.derived_oov
-        );
+        !wc.derived_oov
+            .iter()
+            .any(|e| e.reading == "じゅんとし" || e.reading == "じゅんつき"),
+        "unattested hybrid on+kun readings `じゅんとし` / `じゅんつき` must not be synthesized: {:?}",
+        wc.derived_oov
+    );
 
     let empty_adapt = AdaptationTable::default();
     let bias = ConversionBias::from_session(
@@ -596,4 +616,299 @@ symbol\t1\t1\t900
     };
     assert!(!bias.path_introduces_exact_context_term(&base_p, &cand_p));
     assert!(bias.path_introduces_context_subterm(&base_p, &cand_p));
+}
+
+#[test]
+fn passive_b2_and_explicit_m3_m4_signals_stay_isolated_across_session_features() {
+    use crate::dict::compile::{compile, Source};
+    use crate::dict::Image;
+
+    let meta = "\
+label\tfeature-isolation-test
+bos_right_id\t0
+eos_left_id\t0
+unknown_kana\t1\t1\t9000\t2000
+number\t1\t1\t900
+literal\t1\t1\t900
+symbol\t1\t1\t900
+";
+    let entries = "\
+そこね\t底値\t1\t1\t3000
+そこね\t損ね\t1\t1\t3000
+かいてい\t海底\t1\t1\t3000
+かいてい\t改訂\t1\t1\t3000
+かいてい\t改定\t1\t1\t3000
+さいしゅう\t最終\t1\t1\t2500
+";
+    let compiled = compile(&Source {
+        meta,
+        entries: &[entries],
+        connection: "2 2\n* * 150\n",
+        boundary: "* * 1\n",
+    })
+    .expect("compile isolation test dict");
+    let dict = Dictionary::from_image(Image::new(compiled.image)).unwrap();
+    let view = dict.view();
+
+    let wc = WorkContext {
+        scope_id: Some(10),
+        terms: vec!["底値".to_owned()],
+        subterms: Vec::new(),
+        stems: Vec::new(),
+        ephemeral: vec![EphemeralEntry {
+            reading: "そふらぼ".to_owned(),
+            surface: "ソフラボ".to_owned(),
+        }],
+        derived_oov: Vec::new(),
+        lm_left_context: "直近の相場は".to_owned(),
+    };
+    let mut adapt = AdaptationTable::default();
+    adapt.record("そこね", "損ね");
+    adapt.record("みらいご", "未来語");
+
+    let learner = PersonalLearner::new();
+    learner
+        .record_explicit_choice(None, "かいてい", "改訂")
+        .unwrap();
+    learner
+        .record_explicit_choice(Some("最終"), "かいてい", "改定")
+        .unwrap();
+    learner
+        .record_explicit_choice(None, "しんぞうご", "新造語")
+        .unwrap();
+
+    let reading_all = "そこねとそふらぼとみらいごとしんぞうごとかいてい";
+    let w_sokone_b2 = Word {
+        reading: "そこね".into(),
+        surface: "底値".into(),
+        left: 1,
+        right: 1,
+        cost: 3_000,
+        from_dictionary: true,
+    };
+    let w_sokone_m3 = Word {
+        reading: "そこね".into(),
+        surface: "損ね".into(),
+        left: 1,
+        right: 1,
+        cost: 3_000,
+        from_dictionary: true,
+    };
+    let w_kaitei_m4 = Word {
+        reading: "かいてい".into(),
+        surface: "改訂".into(),
+        left: 1,
+        right: 1,
+        cost: 3_000,
+        from_dictionary: true,
+    };
+    let w_kaitei_pair = Word {
+        reading: "かいてい".into(),
+        surface: "改定".into(),
+        left: 1,
+        right: 1,
+        cost: 3_000,
+        from_dictionary: true,
+    };
+
+    // 0. NONE and LM_RERANK alone emit no bias even when all session stores are populated.
+    for flags in [SessionFeatures::NONE, SessionFeatures::LM_RERANK] {
+        assert!(ConversionBias::from_session(
+            flags,
+            &wc,
+            "直前",
+            &adapt,
+            Some(&learner),
+            reading_all
+        )
+        .is_none());
+    }
+
+    // 1. WORK_CONTEXT only: passive B2 + ephemeral + B3-Ctx active; zero M3 or M4 leak.
+    let b2 = ConversionBias::from_session(
+        SessionFeatures::WORK_CONTEXT,
+        &wc,
+        "直前",
+        &adapt,
+        Some(&learner),
+        reading_all,
+    )
+    .unwrap();
+    assert!(b2.has_context());
+    assert_eq!(b2.lm_left_context(), Some("直近の相場は"));
+    assert_eq!(b2.adapted_surface("そこね"), None);
+    assert!(b2.personal_preferred(view, None, "かいてい").is_none());
+    assert!(b2.personal_oov_words(view, reading_all, false).is_empty());
+    let b2_lm_extras = b2.extra_lattice_words_for_lm(view, reading_all);
+    assert_eq!(b2_lm_extras.len(), 1);
+    assert_eq!(b2_lm_extras[0].surface, "ソフラボ");
+    assert_eq!(
+        b2.segment_bonus(
+            Some(view),
+            None,
+            "そこね",
+            "底値",
+            std::slice::from_ref(&w_sokone_b2),
+            true
+        ),
+        CONTEXT_EXACT_SEGMENT_BONUS
+    );
+    assert_eq!(
+        b2.segment_bonus(
+            Some(view),
+            None,
+            "そこね",
+            "損ね",
+            std::slice::from_ref(&w_sokone_m3),
+            true
+        ),
+        0
+    );
+    assert_eq!(
+        b2.segment_bonus(
+            Some(view),
+            None,
+            "かいてい",
+            "改訂",
+            std::slice::from_ref(&w_kaitei_m4),
+            true
+        ),
+        0
+    );
+
+    // 2. SESSION_ADAPTATION only: explicit M3 active; zero B2, B3-Ctx, or M4 leak.
+    let m3 = ConversionBias::from_session(
+        SessionFeatures::SESSION_ADAPTATION,
+        &wc,
+        "直前",
+        &adapt,
+        Some(&learner),
+        reading_all,
+    )
+    .unwrap();
+    assert!(!m3.has_context());
+    assert_eq!(m3.lm_left_context(), None);
+    assert!(m3.ephemeral_entries().is_empty());
+    assert_eq!(m3.adapted_surface("そこね"), Some("損ね"));
+    assert!(m3.personal_preferred(view, None, "かいてい").is_none());
+    let m3_oovs = m3.extra_lattice_words_for_lm(view, reading_all);
+    assert_eq!(m3_oovs.len(), 1);
+    assert_eq!(m3_oovs[0].surface, "未来語");
+    assert_eq!(
+        m3.segment_bonus(
+            Some(view),
+            None,
+            "そこね",
+            "底値",
+            std::slice::from_ref(&w_sokone_b2),
+            true
+        ),
+        0
+    );
+    assert_eq!(
+        m3.segment_bonus(
+            Some(view),
+            None,
+            "そこね",
+            "損ね",
+            std::slice::from_ref(&w_sokone_m3),
+            true
+        ),
+        ADAPTATION_BONUS
+    );
+    assert_eq!(
+        m3.segment_bonus(
+            Some(view),
+            None,
+            "かいてい",
+            "改訂",
+            std::slice::from_ref(&w_kaitei_m4),
+            true
+        ),
+        0
+    );
+
+    // 3. PERSONAL_LEARNING only: explicit M4 active; zero B2, B3-Ctx, or M3 leak.
+    let m4 = ConversionBias::from_session(
+        SessionFeatures::PERSONAL_LEARNING,
+        &wc,
+        "直前",
+        &adapt,
+        Some(&learner),
+        reading_all,
+    )
+    .unwrap();
+    assert!(!m4.has_context());
+    assert_eq!(m4.lm_left_context(), None);
+    assert_eq!(m4.adapted_surface("そこね"), None);
+    let m4_oovs = m4.extra_lattice_words_for_lm(view, reading_all);
+    assert_eq!(m4_oovs.len(), 1);
+    assert_eq!(m4_oovs[0].surface, "新造語");
+    assert_eq!(
+        m4.segment_bonus(
+            Some(view),
+            None,
+            "そこね",
+            "底値",
+            std::slice::from_ref(&w_sokone_b2),
+            true
+        ),
+        0
+    );
+    assert_eq!(
+        m4.segment_bonus(
+            Some(view),
+            None,
+            "そこね",
+            "損ね",
+            std::slice::from_ref(&w_sokone_m3),
+            true
+        ),
+        0
+    );
+    assert!(
+        m4.segment_bonus(
+            Some(view),
+            None,
+            "かいてい",
+            "改訂",
+            std::slice::from_ref(&w_kaitei_m4),
+            true
+        ) > 0
+    );
+    assert_eq!(
+        m4.segment_bonus(
+            Some(view),
+            Some("最終"),
+            "かいてい",
+            "改定",
+            std::slice::from_ref(&w_kaitei_pair),
+            true
+        ),
+        PERSONAL_PAIR_BONUS
+    );
+
+    // 4. ALL combined: sentence_bonus_breakdown partitions B2 passive vs M3/M4 explicit cleanly.
+    let all = ConversionBias::from_session(
+        SessionFeatures::ALL,
+        &wc,
+        "直前",
+        &adapt,
+        Some(&learner),
+        reading_all,
+    )
+    .unwrap();
+    let two_seg_reading = "そこねかいてい";
+    let base_two = SentencePath {
+        cost: 6_000,
+        words: vec![w_sokone_b2.clone(), w_kaitei_m4.clone()],
+        segments: vec![0..1, 1..2],
+    };
+    let spans = segment_reading_spans(two_seg_reading, &base_two);
+    let trans = base_right_transitions(view, two_seg_reading, &base_two);
+    let bd =
+        all.sentence_bonus_breakdown(view, two_seg_reading, &base_two, &base_two, &spans, &trans);
+    assert_eq!(bd.b2_passive, CONTEXT_EXACT_SEGMENT_BONUS);
+    assert!(bd.explicit_or_ephemeral > 0);
+    assert_eq!(bd.b2_passive + bd.explicit_or_ephemeral, bd.total);
 }
