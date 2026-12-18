@@ -289,7 +289,7 @@ impl Engine {
             if !s4.lm_veto_timed_out && reading.has_recoverable_stray_romaji() {
                 if let Some(recovered_segments) = self.try_recover_stray_consonants(
                     reading,
-                    range,
+                    range.clone(),
                     &segments,
                     path,
                     lattice,
@@ -309,6 +309,31 @@ impl Engine {
                         bias,
                     };
                 }
+            }
+        }
+
+        if reading.has_n_omission_site() {
+            if let Some(recovered_segments) = self.try_recover_n_omissions(
+                reading,
+                range,
+                &segments,
+                path,
+                lattice,
+                bias.as_deref(),
+                lm,
+                lm_left_context,
+                s4.virtual_period,
+                s4.lm_deadline,
+                &s4.lm_vetoed_surfaces,
+                &mut s4.lm_veto_checks,
+                &mut s4.lm_veto_timed_out,
+            ) {
+                return ConversionPlan {
+                    segments: recovered_segments,
+                    paths: Vec::new(),
+                    chosen: 0,
+                    bias,
+                };
             }
         }
 

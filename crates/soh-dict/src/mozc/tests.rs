@@ -1058,61 +1058,76 @@ fn v033_ninatte_heiki_and_fullwidth_punct_calibrations() {
 fn calibrate_connection_rules_and_hiragana_kyou_pos_alignment() {
     let id_def = "\
 0 BOS/EOS,*,*,*,*,*,*
-1 助詞,係助詞,*,*,*,*,は
-2 動詞,自立,*,*,五段動詞,連用形,*
-3 名詞,サ変接続,*,*,*,*,*
-4 名詞,一般,*,*,*,*,*
-5 名詞,副詞可能,*,*,*,*,*
-6 名詞,副詞可能,*,*,*,*,今日
-7 名詞,接尾,一般,*,*,*,人
-8 名詞,接尾,助数詞,*,*,*,*
-9 名詞,接尾,助数詞,*,*,*,回
-10 名詞,数,アラビア数字,*,*,*,*
-11 形容詞,自立,*,*,形容詞・イ段,基本形,*
-12 接頭詞,名詞接続,*,*,*,*,お
-13 接頭詞,名詞接続,*,*,*,*,両
-14 記号,一般,*,*,*,*,*
-15 連体詞,*,*,*,*,*,*
+1 助動詞,*,*,*,特殊・ダ,体言接続,だ
+2 助詞,係助詞,*,*,*,*,は
+3 助詞,連体化,*,*,*,*,の
+4 動詞,自立,*,*,五段動詞,連用形,*
+5 名詞,サ変接続,*,*,*,*,*
+6 名詞,一般,*,*,*,*,*
+7 名詞,副詞可能,*,*,*,*,*
+8 名詞,副詞可能,*,*,*,*,今日
+9 名詞,接尾,一般,*,*,*,*
+10 名詞,接尾,一般,*,*,*,人
+11 名詞,接尾,助数詞,*,*,*,*
+12 名詞,接尾,助数詞,*,*,*,回
+13 名詞,数,アラビア数字,*,*,*,*
+14 形容詞,自立,*,*,形容詞・イ段,基本形,*
+15 接頭詞,名詞接続,*,*,*,*,お
+16 接頭詞,名詞接続,*,*,*,*,両
+17 記号,一般,*,*,*,*,*
+18 連体詞,*,*,*,*,*,*
 ";
-    let ids = 16usize;
+    let ids = 19usize;
     let mut grid = vec![1000i16; ids * ids];
-    // BOS -> 名詞,サ変接続 (3) = 1200; BOS -> 名詞,一般 (4) = 1000 (+200);
-    // BOS -> 名詞,副詞可能 (5) = 2176; BOS -> 今日 (6) = 4229 (+2053).
-    grid[3] = 1200;
-    grid[4] = 1000;
-    grid[5] = 2176;
-    grid[6] = 4229;
-    // 連体詞 (15) -> 名詞,一般 (4) = 800, -> 名詞,サ変接続 (3) = 2600 (capped to 800 + 200 = 1000).
-    grid[15 * ids + 4] = 800;
-    grid[15 * ids + 3] = 2600;
-    // 名詞,副詞可能 (5) -> 今日 (6) = 5268 gently capped to 2096 + 2053 + 700 = 4849;
-    // 助数詞,* (8) -> 今日 (6) = 5281 gently capped to 1487 + 2053 + 1450 = 4990;
-    // discrete counters 人 (7) / 回 (9) -> 今日 (6) capped at +700 over BOS offset.
-    grid[5 * ids + 5] = 2096;
-    grid[5 * ids + 6] = 5268;
-    grid[7 * ids + 5] = 3078;
-    grid[7 * ids + 6] = 6134;
-    grid[8 * ids + 5] = 1487;
-    grid[8 * ids + 6] = 5281;
-    grid[9 * ids + 5] = 2382;
-    grid[9 * ids + 6] = 5404;
-    // 名詞,一般 (4) -> 動詞 (2) = 3000, -> 形容詞 (11) = 3100, -> 助詞 (1) = 500.
-    grid[4 * ids + 2] = 3000;
-    grid[4 * ids + 11] = 3100;
-    grid[4 * ids + 1] = 500;
-    for r in [12usize, 13usize] {
-        grid[r * ids + 2] = 900;
-        grid[r * ids + 11] = 950;
-        grid[r * ids + 1] = 400;
+    // BOS -> 名詞,サ変接続 (5) = 1200; BOS -> 名詞,一般 (6) = 1000 (+200);
+    // BOS -> 名詞,副詞可能 (7) = 2176; BOS -> 今日 (8) = 4229 (+2053).
+    grid[5] = 1200;
+    grid[6] = 1000;
+    grid[7] = 2176;
+    grid[8] = 4229;
+    // 連体詞 (18) -> 名詞,一般 (6) = 343, -> 名詞,サ変接続 (5) = 2600 (capped to 343 + 200 = 543);
+    // 連体詞 (18) / 連体化 の (3) / 体言接続 だ (1) -> 今日 (8) capped at min(->adv + 2053, ->noun + 3229).
+    grid[18 * ids + 6] = 343;
+    grid[18 * ids + 5] = 2600;
+    grid[18 * ids + 7] = 1698;
+    grid[18 * ids + 8] = 6021;
+    grid[3 * ids + 6] = 401;
+    grid[3 * ids + 7] = 1854;
+    grid[3 * ids + 8] = 4836;
+    grid[ids + 6] = 452;
+    grid[ids + 7] = 2499;
+    grid[ids + 8] = 5278;
+    // 名詞,副詞可能 (7) -> 今日 (8) = 5268 gently capped to 2096 + 2053 + 700 = 4849;
+    // 助数詞,* (11) -> 今日 (8) = 5281 gently capped to 1487 + 2053 + 1450 = 4990;
+    // discrete counters 人 (10) / 回 (12) -> 今日 (8) capped at +700 over BOS offset.
+    grid[7 * ids + 7] = 2096;
+    grid[7 * ids + 8] = 5268;
+    grid[10 * ids + 7] = 3078;
+    grid[10 * ids + 8] = 6134;
+    grid[11 * ids + 7] = 1487;
+    grid[11 * ids + 8] = 5281;
+    grid[12 * ids + 7] = 2382;
+    grid[12 * ids + 8] = 5404;
+    // 名詞,一般 (6) -> 動詞 (4) = 3000, -> 形容詞 (14) = 3100, -> 助詞 (2) = 500.
+    grid[6 * ids + 4] = 3000;
+    grid[6 * ids + 14] = 3100;
+    grid[6 * ids + 2] = 500;
+    for r in [15usize, 16usize] {
+        grid[r * ids + 4] = 900;
+        grid[r * ids + 14] = 950;
+        grid[r * ids + 2] = 400;
     }
     let mut conn_text = format!("{ids}\n");
     for c in &grid {
         conn_text.push_str(&format!("{c}\n"));
     }
     let dict_text = "\
-きょう\t5\t5\t3464\tきょう
-きょう\t6\t6\t121\t今日
-すうじかん\t4\t4\t4963\t数時間
+きょう\t7\t7\t3464\tきょう
+きょう\t8\t8\t121\t今日
+きょう\t6\t6\t4844\t教
+きょう\t9\t9\t4247\t教
+おしえ\t6\t6\t5290\t教
+すうじかん\t6\t6\t4963\t数時間
 ";
     let inp = Inputs {
         id_def: id_def.to_owned(),
@@ -1132,39 +1147,54 @@ fn calibrate_connection_rules_and_hiragana_kyou_pos_alignment() {
     let (parts, _) = convert(&inp, "cal-conn@test").unwrap();
     let conn = |r: usize, l: usize| parts.connection[r * ids + l];
     assert_eq!(
-        conn(15, 3),
-        1000,
+        conn(18, 5),
+        343 + 200,
         "連体詞 -> 名詞,サ変接続 capped by BOS offset"
     );
     assert_eq!(
-        conn(5, 6),
+        conn(18, 8),
+        343 + (4229 - 1000),
+        "連体詞 -> 今日 capped by BOS offset over 名詞,一般"
+    );
+    assert_eq!(
+        conn(3, 8),
+        401 + (4229 - 1000),
+        "助詞,連体化,の -> 今日 capped by BOS offset over 名詞,一般"
+    );
+    assert_eq!(
+        conn(1, 8),
+        452 + (4229 - 1000),
+        "助動詞,体言接続,だ -> 今日 capped by BOS offset over 名詞,一般"
+    );
+    assert_eq!(
+        conn(7, 8),
         4849,
         "名詞,副詞可能 -> 今日 gently capped preserving 半分強"
     );
     assert_eq!(
-        conn(8, 6),
+        conn(11, 8),
         4990,
         "助数詞 -> 今日 gently capped preserving 1時間強"
     );
     assert_eq!(
-        conn(9, 6),
+        conn(12, 8),
         2382 + 2053 + 700,
         "discrete counter 回 -> 今日 capped at +700 over BOS offset"
     );
     assert_eq!(
-        conn(7, 6),
+        conn(10, 8),
         3078 + 2053 + 700,
         "person counter 人 -> 今日 capped at +700 over BOS offset"
     );
     let floor_off = NOUN_PREFIX_NON_NOMINAL_CONN_FLOOR_OFFSET as i16;
-    assert_eq!(conn(13, 2), 3000 + floor_off);
-    assert_eq!(conn(13, 11), 3100 + floor_off);
-    assert_eq!(conn(13, 1), 500 + floor_off);
+    assert_eq!(conn(16, 4), 3000 + floor_off);
+    assert_eq!(conn(16, 14), 3100 + floor_off);
+    assert_eq!(conn(16, 2), 500 + floor_off);
     // Honorific `お` exempt on predicates (動詞/形容詞) while floored before particles (助詞).
-    assert_eq!(conn(12, 2), 900);
-    assert_eq!(conn(12, 11), 950);
-    assert_eq!(conn(12, 1), 500 + floor_off);
-    // Hiragana `きょう` aligned to `(6, 6)` preserving exact BOS energy `2176 + 3464 == 4229 + 1411`.
+    assert_eq!(conn(15, 4), 900);
+    assert_eq!(conn(15, 14), 950);
+    assert_eq!(conn(15, 2), 500 + floor_off);
+    // Hiragana `きょう` aligned to `(8, 8)` preserving exact BOS energy `2176 + 3464 == 4229 + 1411`.
     let hira_kyou = parts
         .entries
         .iter()
@@ -1172,8 +1202,21 @@ fn calibrate_connection_rules_and_hiragana_kyou_pos_alignment() {
         .unwrap();
     assert_eq!(
         (hira_kyou.left, hira_kyou.right, hira_kyou.cost),
-        (6, 6, 1411)
+        (8, 8, 1411)
     );
+    // `教` entries keep exact upstream costs (not altered or banned).
+    let kyou_noun = parts
+        .entries
+        .iter()
+        .find(|e| e.reading == "きょう" && e.surface == "教" && e.left == 6)
+        .unwrap();
+    assert_eq!(kyou_noun.cost, 4844);
+    let kyou_suffix = parts
+        .entries
+        .iter()
+        .find(|e| e.reading == "きょう" && e.surface == "教" && e.left == 9)
+        .unwrap();
+    assert_eq!(kyou_suffix.cost, 4247);
     let suujikan = parts
         .entries
         .iter()

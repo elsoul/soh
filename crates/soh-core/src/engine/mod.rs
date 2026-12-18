@@ -136,6 +136,11 @@ pub struct ListedCandidate {
     pub surface: String,
     pub source: CandidateSource,
     pub cost: i64,
+    /// True when this candidate was synthesized from a noisy-channel typo
+    /// recovery reading (stray consonant deletion, V-C transposition, or
+    /// romaji `n`/`nn` omission) rather than the literal segment reading, so
+    /// explicit selection never records `(raw_reading -> surface)` into M3/M4.
+    pub(crate) typo_recovered: bool,
 }
 
 /// One segment of a conversion: a range of the reading, counted in scalar
@@ -165,9 +170,9 @@ pub struct SegmentPlan {
     /// Clean reading (with recovered stray romaji consonant(s) removed) when
     /// this segment absorbed a stray consonant; `None` for all normal segments.
     pub(super) clean_reading: Option<String>,
-    /// Raw stray-preserving surface over `range` so [`Engine::list`] always
+    /// Raw stray-preserving `(surface, source)` over `range` so [`Engine::list`]
     /// keeps the original conversion immediately reachable at candidate #2.
-    pub(super) raw_fallback: Option<String>,
+    pub(super) raw_fallback: Option<(String, CandidateSource)>,
 }
 
 /// How a range of a reading is split into segments and what each segment

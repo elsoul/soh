@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::candidate::SentenceReranker;
-use crate::composer::Reading;
+use crate::composer::{apply_n_omission_sites, Reading};
 use crate::context::{
     extract_lm_left_context, has_base_entry, is_shredded_katakana_chimera_surface,
     is_single_char_particle, ConversionBias,
@@ -126,7 +126,8 @@ impl Session {
                             && !conversion.reading.has_stray_romaji_in(seg.start..seg.end)
                         {
                             if let Some(item) = seg.items.get(seg.selected) {
-                                if !item.source.is_script_form()
+                                if !item.typo_recovered
+                                    && !item.source.is_script_form()
                                     && !is_emoji_surface(&item.surface)
                                     && !is_shredded_katakana_chimera_surface(&item.surface)
                                 {
@@ -158,8 +159,9 @@ impl Session {
 
 pub(super) fn stray_aware_bias_query(reading: &Reading, range: Range<usize>) -> Cow<'_, str> {
     let raw_slice = reading.slice(range.clone());
+    let mut extras: Vec<String> = Vec::new();
     if reading.has_recoverable_stray_romaji() {
-        let stray_indices = reading.stray_romaji_in(range);
+        let stray_indices = reading.stray_romaji_in(range.clone());
         if !stray_indices.is_empty() {
             let clean_query: String = raw_slice
                 .chars()
@@ -167,10 +169,30 @@ pub(super) fn stray_aware_bias_query(reading: &Reading, range: Range<usize>) -> 
                 .filter(|(i, _)| !stray_indices.iter().any(|s| s.local_idx == *i))
                 .map(|(_, c)| c)
                 .collect();
-            return Cow::Owned(format!("{raw_slice}\0{clean_query}"));
+            if !clean_query.is_empty() && clean_query != raw_slice {
+                extras.push(clean_query);
+            }
         }
     }
-    Cow::Borrowed(raw_slice)
+    if reading.has_n_omission_site() {
+        let n_sites = reading.n_omission_sites_in(range);
+        if !n_sites.is_empty() {
+            let (expanded, _, _) = apply_n_omission_sites(raw_slice, &n_sites);
+            if !expanded.is_empty() && expanded != raw_slice {
+                extras.push(expanded);
+            }
+        }
+    }
+    if extras.is_empty() {
+        Cow::Borrowed(raw_slice)
+    } else {
+        let mut out = String::from(raw_slice);
+        for extra in extras {
+            out.push('\0');
+            out.push_str(&extra);
+        }
+        Cow::Owned(out)
+    }
 }
 
 fn is_compound_morpheme_char(ch: char) -> bool {
@@ -213,7 +235,11 @@ fn eligible_oov_bound_compound(
     }
     let item_a = first.items.get(first.selected)?;
     let item_b = second.items.get(second.selected)?;
-    if item_a.source.is_script_form() || item_b.source.is_script_form() {
+    if item_a.typo_recovered
+        || item_b.typo_recovered
+        || item_a.source.is_script_form()
+        || item_b.source.is_script_form()
+    {
         return None;
     }
     if !is_compound_morpheme_surface(&item_a.surface)

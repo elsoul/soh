@@ -21,6 +21,7 @@ mod subspan;
 mod tests;
 mod viterbi;
 
+use crate::candidate::CandidateSource;
 use crate::dict::{IndexKind, View};
 use crate::text::{to_hiragana, to_katakana};
 
@@ -211,5 +212,76 @@ impl<'a> Lattice<'a> {
 
     fn exit_cost(&self, node: &Node, right: Option<u16>) -> i64 {
         right.map_or(0, |left| self.connection(node.right, left))
+    }
+
+    /// Total `bos_right -> ... -> eos_left` transition + node cost of `path`.
+    pub(crate) fn sentence_path_cost(&self, path: &[u32]) -> i64 {
+        let s = *self.dictionary.specials();
+        self.path_cost(path, Some(s.bos_right), Some(s.eos_left))
+            .unwrap_or(0)
+    }
+
+    /// True when `path` contains a single dictionary entry spanning strictly
+    /// before `start` through at least `end` whose surface differs from its reading.
+    pub(crate) fn path_has_converted_entry_covering(
+        &self,
+        path: &[u32],
+        start: usize,
+        end: usize,
+    ) -> bool {
+        path.iter().filter_map(|&idx| self.node(idx)).any(|n| {
+            n.start < start
+                && n.end >= end
+                && matches!(
+                    n.kind,
+                    NodeKind::Entry(eid) if self.dictionary.entry_surface(eid) != self.covered(n)
+                )
+        })
+    }
+
+    /// Classifies the [`CandidateSource`] of a lattice path from its entry count,
+    /// node count, unknown-katakana flag, and rendered `surface` vs `reading`.
+    pub(crate) fn classify_path_source(
+        entries: usize,
+        path_len: usize,
+        has_unknown_katakana: bool,
+        surface: &str,
+        reading: &str,
+    ) -> CandidateSource {
+        match (entries, path_len) {
+            (0, _) if surface == reading => CandidateSource::KanaFallback,
+            (0, _) if has_unknown_katakana => CandidateSource::KatakanaFallback,
+            (0, _) => CandidateSource::Composed,
+            (_, 1) => CandidateSource::BaseVocabulary,
+            _ => CandidateSource::Composed,
+        }
+    }
+
+    /// Lowest-cost `(surface, source)` for a single segment reading `text`.
+    pub(crate) fn best_span_surface_and_source(
+        view: View<'_>,
+        text: &str,
+        left_context: Option<u16>,
+        right_context: Option<u16>,
+    ) -> (String, CandidateSource) {
+        let lattice = Lattice::build(view, text, IndexKind::Reading);
+        let forward = lattice.forward(left_context);
+        let Some(path) = lattice.best_path(&forward, right_context) else {
+            return (text.to_owned(), CandidateSource::KanaFallback);
+        };
+        let (mut out, mut entries, mut has_unk_kata) = (String::new(), 0usize, false);
+        for node in path.iter().filter_map(|&idx| lattice.node(idx)) {
+            match node.kind {
+                NodeKind::Entry(_) => entries += 1,
+                NodeKind::UnknownKatakana => has_unk_kata = true,
+                _ => {}
+            }
+            lattice.write_output(node, &mut out);
+        }
+        if out.is_empty() {
+            return (text.to_owned(), CandidateSource::KanaFallback);
+        }
+        let source = Lattice::classify_path_source(entries, path.len(), has_unk_kata, &out, text);
+        (out, source)
     }
 }

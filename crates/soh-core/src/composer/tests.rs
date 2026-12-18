@@ -354,3 +354,56 @@ fn stray_romaji_provenance_tracks_isolated_hiragana_consonants_only() {
     c.insert('a', &t);
     assert_eq!(c.reading().text(), "こちらさいかいかのうになっていますあか");
 }
+
+#[test]
+fn n_omission_sites_track_live_romaji_provenance_only() {
+    use super::apply_n_omission_sites;
+
+    // Pattern A: `unyou` -> `うにょう` has one `nyo -> んよ` site at 1..3.
+    let (mut c, _t) = typed("unyou");
+    let r = c.reading();
+    assert_eq!(r.text(), "うにょう");
+    assert!(r.has_n_omission_site());
+    let sites = r.n_omission_sites_in(0..r.len());
+    assert_eq!(sites.len(), 1);
+    assert_eq!((sites[0].local_start, sites[0].local_len), (1, 2));
+    assert_eq!(sites[0].replacement, "んよ");
+    let (expanded, map, anchors) = apply_n_omission_sites(r.text(), &sites);
+    assert_eq!(expanded, "うんよう");
+    assert_eq!(map, vec![0, 1, 2, 3]);
+    assert_eq!(anchors, vec![(1, 2, 3)]);
+
+    // Chained 2-site Pattern A: `shikenunyou` -> `しけぬにょう` -> `しけんうんよう`.
+    let (mut c, _t) = typed("shikenunyou");
+    let r = c.reading();
+    assert_eq!(r.text(), "しけぬにょう");
+    let sites = r.n_omission_sites_in(0..r.len());
+    assert_eq!(sites.len(), 2);
+    let (expanded, map, _) = apply_n_omission_sites(r.text(), &sites);
+    assert_eq!(expanded, "しけんうんよう");
+    assert_eq!(map, vec![0, 1, 2, 2, 3, 4, 5]);
+
+    // Pattern B: `annai` -> `あんあい` (`nn` + `a` -> `んな`) -> `あんない`.
+    let (mut c, _t) = typed("annai");
+    let r = c.reading();
+    assert_eq!(r.text(), "あんあい");
+    assert!(r.has_n_omission_site());
+    let sites = r.n_omission_sites_in(0..r.len());
+    assert_eq!(sites.len(), 1);
+    assert_eq!((sites[0].local_start, sites[0].local_len), (2, 1));
+    assert_eq!(sites[0].replacement, "な");
+    let (expanded, map, _) = apply_n_omission_sites(r.text(), &sites);
+    assert_eq!(expanded, "あんない");
+    assert_eq!(map, vec![0, 1, 2, 3]);
+
+    // Explicit apostrophe `an'ai`, word-initial `namae`, post-`ん`/`っ` `anna` (`n'`/`nn+no`),
+    // and reconverted `Reading::untyped` must NOT mark an omission site.
+    let (mut c_apos, _) = typed("an'ai");
+    assert!(!c_apos.reading().has_n_omission_site());
+    let (mut c_init, _) = typed("namae");
+    assert!(!c_init.reading().has_n_omission_site());
+    let (mut c_triple, _) = typed("annnai");
+    assert!(!c_triple.reading().has_n_omission_site());
+    assert!(!Reading::untyped("うにょう").has_n_omission_site());
+    assert!(!Reading::untyped("あんあい").has_n_omission_site());
+}

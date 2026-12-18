@@ -13,6 +13,7 @@
 
 mod budget;
 mod forms;
+mod n_omission;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,7 @@ pub use budget::{
     MAX_SPLIT_PATH_CANDIDATES,
 };
 pub use forms::{number_forms, ScriptFormGenerator};
+pub(crate) use n_omission::{generate_n_omission_candidates, N_OMISSION_PRIOR_COST};
 
 /// The word a node stands for, for a ranker that asked for words.
 pub(crate) fn word_of(lattice: &Lattice<'_>, node: &Node) -> Word {
@@ -152,13 +154,13 @@ impl CandidateGenerator for LatticeGenerator {
                     lattice.write_output(node, &mut surface);
                     before = Some(node);
                 }
-                let source = match (entries, path.len()) {
-                    (0, _) if surface == request.reading => CandidateSource::KanaFallback,
-                    (0, _) if has_unknown_katakana => CandidateSource::KatakanaFallback,
-                    (0, _) => CandidateSource::Composed,
-                    (_, 1) => CandidateSource::BaseVocabulary,
-                    _ => CandidateSource::Composed,
-                };
+                let source = Lattice::classify_path_source(
+                    entries,
+                    path.len(),
+                    has_unknown_katakana,
+                    &surface,
+                    request.reading,
+                );
                 let is_first = budgets.is_none();
                 let b = budgets.get_or_insert_with(|| {
                     PathBudgets::from_first_path(

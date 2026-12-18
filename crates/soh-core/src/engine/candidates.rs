@@ -9,11 +9,11 @@ use crate::candidate::{
 };
 use crate::composer::Reading;
 use crate::context::{ConversionBias, EphemeralVocabularyGenerator};
-use crate::generate::MAX_READING_CHARS;
+use crate::generate::{generate_n_omission_candidates, MAX_READING_CHARS};
 use crate::ranking::{extract_intra_clause_left_words, neighbor_pair_bonuses};
 use crate::text::to_katakana;
 
-use super::segments::{is_permutation, merge_duplicates, put_first};
+use super::segments::{insert_n_omission_candidates, is_permutation, merge_duplicates, put_first};
 use super::veto::current_clause_left_context;
 use super::{ConversionPlan, ConvertedSegment, Engine, ListedCandidate};
 
@@ -104,12 +104,22 @@ impl Engine {
             with_words: self.ranker.needs().words || bias.is_some(),
             sentence: None,
         };
-        let candidates = self.candidates_with_neighbors(
+        let mut candidates = self.candidates_with_neighbors(
             &request,
             prev_surface,
             left_neighbors,
             right_neighbors,
             bias.as_deref(),
+        );
+        insert_n_omission_candidates(
+            &mut candidates,
+            generate_n_omission_candidates(
+                &self.dictionary,
+                reading,
+                range.clone(),
+                left_context,
+                None,
+            ),
         );
         ConvertedSegment {
             range,
@@ -140,6 +150,16 @@ impl Engine {
             sentence,
         };
         let mut candidates = self.candidates_with(&request, prev_surface, bias);
+        insert_n_omission_candidates(
+            &mut candidates,
+            generate_n_omission_candidates(
+                &self.dictionary,
+                reading,
+                range.clone(),
+                left_context,
+                right_context,
+            ),
+        );
         if let Some(shown) = shown {
             put_first(&mut candidates, shown);
         }
@@ -159,6 +179,7 @@ impl Engine {
             surface: text.to_owned(),
             source: CandidateSource::KanaFallback,
             cost: UNRANKED_COST,
+            typo_recovered: false,
         }];
         let katakana = to_katakana(text);
         if katakana != text {
@@ -167,6 +188,7 @@ impl Engine {
                 surface: katakana,
                 source: CandidateSource::KatakanaFallback,
                 cost: UNRANKED_COST,
+                typo_recovered: false,
             });
         }
         ConvertedSegment {
@@ -213,6 +235,7 @@ impl Engine {
                 surface: candidate.surface,
                 source: candidate.source,
                 cost: candidate.cost,
+                typo_recovered: false,
             })
             .collect()
     }

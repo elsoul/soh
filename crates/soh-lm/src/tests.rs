@@ -3352,4 +3352,349 @@ fn real_soh_lm_v5_continuous_heteronym_sahen_and_kai_calibration() {
             "zero-shot LM conversion mismatch on {romaji:?}"
         );
     }
+
+    // Continuous noisy-channel romaji `n`/`nn` omission recovery (Pattern A & B,
+    // chained multi-site, candidate-list augmentation, literal protection, and M3/M4 hygiene).
+    let inspect_session_conversion =
+        |left_ctx: Option<&str>, use_lm: bool, romaji: &str| -> (String, Vec<String>) {
+            let mut session = soh_core::Session::new(engine.clone());
+            if use_lm {
+                session.set_lm(Some(lm.clone()));
+                session.set_features(
+                    soh_core::SessionFeatures::WORK_CONTEXT | soh_core::SessionFeatures::LM_RERANK,
+                );
+            }
+            if let Some(ctx) = left_ctx {
+                session.set_context(1, ctx);
+            }
+            for ch in romaji.chars() {
+                session.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Char(ch)));
+            }
+            let resp = session.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space));
+            let preedit = resp.preedit.to_string();
+            let count = session
+                .handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space))
+                .candidate_count;
+            let cands: Vec<String> = (0..count)
+                .filter_map(|i| session.candidate(i as usize).map(|c| c.text.to_string()))
+                .collect();
+            (preedit, cands)
+        };
+
+    // 1. Rank-1 rescue across Pattern A (`nn -> n`), chained 2-site omissions, and Pattern B (`nnn -> nn`).
+    let mut mismatches: Vec<String> = Vec::new();
+    for (romaji, expected) in [
+        ("unyou", "運用"),
+        ("unei", "運営"),
+        ("senyou", "専用"),
+        ("hanyou", "汎用"),
+        ("konya", "今夜"),
+        ("hanei", "反映"),
+        ("sa-ba-nounyou", "サーバーの運用"),
+        ("unyouwokaishisuru", "運用を開始する"),
+        ("shikenunyou", "試験運用"),
+        ("honbanunyou", "本番運用"),
+        ("anzenunyou", "安全運用"),
+        ("ri-jonunyou", "リージョン運用"),
+        ("kakuninonegaishimasu", "確認お願いします"),
+        ("geninwoshiraberu", "原因を調べる"),
+        ("taishounohaniwokimeru", "対象の範囲を決める"),
+        ("zeningasankashita", "全員が参加した"),
+        ("kinyuukikandehataraku", "金融機関で働く"),
+        ("annai", "案内"),
+        ("hannou", "反応"),
+        ("kannai", "館内"),
+        ("honnewohanasu", "本音を話す"),
+        ("gamenni", "画面に"),
+        ("kantanni", "簡単に"),
+        ("fubenna", "不便な"),
+        ("gomenne", "ごめんね"),
+        ("shinnyuushain", "新入社員"),
+        ("cgengonounyou", "c言語の運用"),
+        ("pdfnoannai", "pdfの案内"),
+    ] {
+        let (got, _) = inspect_session_conversion(None, true, romaji);
+        if got != expected {
+            mismatches.push(format!("rank1 {romaji}: got={got:?} expected={expected:?}"));
+        }
+    }
+    // Dictionary-only fallback (`use_lm = false`) also rescues shredded OOV omissions (`unyou`, `annai`, `shikenunyou`).
+    for (romaji, expected) in [
+        ("unyou", "運用"),
+        ("senyou", "専用"),
+        ("annai", "案内"),
+        ("shikenunyou", "試験運用"),
+    ] {
+        let (got, cands) = inspect_session_conversion(None, false, romaji);
+        if got != expected || cands.len() < 2 {
+            mismatches.push(format!("no_lm {romaji}: got={got:?} cands={cands:?}"));
+        }
+    }
+    if inspect_session_conversion(Some("フランクフルトリージョン"), true, "unyou").0 != "運用"
+    {
+        mismatches.push("ctx+unyou failed".to_owned());
+    }
+
+    // 2. Literal protection + candidate-list rescue on established valid Japanese words.
+    for (romaji, expected_rank1, expected_in_menu) in [
+        ("kinyuu", "記入", "金融"),
+        ("kanyuu", "加入", "勧誘"),
+        ("zenin", "是認", "全員"),
+        ("shinnyuu", "親友", "侵入"),
+        ("kinnen", "禁煙", "近年"),
+        ("konnyaku", "婚約", "こんにゃく"),
+        ("tani", "他に", "単位"),
+        ("honne", "本絵", "本音"),
+    ] {
+        let (got, cands) = inspect_session_conversion(None, true, romaji);
+        if got != expected_rank1 {
+            mismatches.push(format!(
+                "protect1 {romaji}: got={got:?} expected={expected_rank1:?}"
+            ));
+        }
+        if !cands.iter().any(|c| c == expected_in_menu) {
+            mismatches.push(format!(
+                "menu {romaji}: missing {expected_in_menu:?} in {cands:?}"
+            ));
+        }
+    }
+    {
+        let mut comp = soh_core::composer::Composer::new();
+        for ch in "tani".chars() {
+            comp.insert(ch, engine.romaji());
+        }
+        let r_tani = comp.reading();
+        let seg_tani = engine.convert_as_one(&r_tani, 0..r_tani.len());
+        if !seg_tani.candidates.iter().any(|c| c.surface == "谷")
+            || !seg_tani.candidates.iter().any(|c| c.surface == "単位")
+        {
+            mismatches.push(format!("convert_as_one tani: {:?}", seg_tani.candidates));
+        }
+    }
+    for (romaji, expected) in [
+        ("kinouhaamedatta", "昨日は雨だった"),
+        ("shoruinikinyuusuru", "書類に記入する"),
+        ("fukaitaniwowataru", "深い谷を渡る"),
+        ("genjouwozeninsuru", "現状を是認する"),
+        ("shinnyuutoasobu", "親友と遊ぶ"),
+        ("kinnennnokeikou", "禁煙の傾向"),
+        ("konnyakuwohappyousuru", "婚約を発表する"),
+        ("kinenshashinwotoru", "記念写真を撮る"),
+        ("onajinaiyoukakuninsuru", "同じ内容確認する"),
+        ("kanarazukakuninshimasu", "必ず確認します"),
+        ("konokinousukidesu", "この機能好きです"),
+        ("henyo", "へにょ"),
+    ] {
+        let (got, _) = inspect_session_conversion(None, true, romaji);
+        if got != expected {
+            mismatches.push(format!(
+                "protect_sent {romaji}: got={got:?} expected={expected:?}"
+            ));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "romaji n/nn omission mismatches:\n{}",
+        mismatches.join("\n")
+    );
+    // Untyped / reconverted reading `"うにょう"` must never trigger keystroke `n`-omission rescue.
+    let untyped_unyou = soh_core::Reading::untyped("うにょう");
+    let untyped_segs =
+        engine.convert_with_lm(&untyped_unyou, 0..untyped_unyou.len(), Some(lm.as_ref()));
+    let untyped_surf: String = untyped_segs
+        .iter()
+        .filter_map(|s| s.candidates.first().map(|c| c.surface.as_str()))
+        .collect();
+    assert_ne!(
+        untyped_surf, "運用",
+        "Reading::untyped must not trigger keystroke n-omission"
+    );
+
+    // 3. M3/M4 learning hygiene: explicitly selecting an `n`-omission candidate (`金融` on `kinyuu`
+    //    or `運用` on `unyou`) must NEVER pollute M3 adaptation or M4 personal learning.
+    let hygiene_learner = std::sync::Arc::new(soh_core::PersonalLearner::new());
+    let mut h_sess = soh_core::Session::new(engine.clone());
+    h_sess.set_lm(Some(lm.clone()));
+    h_sess.set_learner(Some(hygiene_learner.clone()));
+    h_sess.set_features(soh_core::SessionFeatures::ALL);
+    for ch in "kinyuu".chars() {
+        h_sess.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Char(ch)));
+    }
+    h_sess.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space));
+    let open_resp = h_sess.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space));
+    let list_id = open_resp.candidate_list_id;
+    let kinyuu_id = (0..open_resp.candidate_count)
+        .filter_map(|i| h_sess.candidate(i as usize))
+        .find(|c| c.text == "金融")
+        .expect("金融 in kinyuu list")
+        .id;
+    let commit_resp = h_sess
+        .choose_candidate(list_id, kinyuu_id)
+        .expect("choose 金融");
+    assert_eq!(commit_resp.commit, "金融");
+    assert_eq!(
+        hygiene_learner.stats().unwrap().unigram_count,
+        0,
+        "selecting typo-recovered 金融 on kinyuu must not record M4 entry"
+    );
+    // Next clean typing of `kinyuu` in the same session still yields `記入` (M3 also unpolluted).
+    for ch in "kinyuu".chars() {
+        h_sess.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Char(ch)));
+    }
+    assert_eq!(
+        h_sess
+            .handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space))
+            .preedit,
+        "記入"
+    );
+    h_sess.cancel();
+
+    // 4. B2 check: 0-entry raw hiragana `#2` (`みんあ` on `minna` over `Dictionary::builtin()`)
+    //    must carry `CandidateSource::KanaFallback` (`is_script_form() == true`) and never pollute M3/M4.
+    {
+        let builtin_engine = std::sync::Arc::new(soh_core::Engine::new());
+        let mut b_sess = soh_core::Session::new(builtin_engine);
+        b_sess.set_learner(Some(hygiene_learner.clone()));
+        b_sess.set_features(soh_core::SessionFeatures::ALL);
+        for ch in "minna".chars() {
+            b_sess.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Char(ch)));
+        }
+        assert_eq!(
+            b_sess
+                .handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space))
+                .preedit,
+            "みんな"
+        );
+        let minna_list_id = b_sess
+            .handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space))
+            .candidate_list_id;
+        let (minna_fb_id, minna_fb_text, minna_fb_src) = {
+            let fb = b_sess.candidate(1).expect("#2 raw fallback on minna");
+            (fb.id, fb.text.to_string(), fb.source)
+        };
+        assert_eq!(minna_fb_text, "みんあ");
+        assert_eq!(minna_fb_src, soh_core::CandidateSource::KanaFallback);
+        b_sess
+            .choose_candidate(minna_list_id, minna_fb_id)
+            .expect("choose #2 みんあ");
+        assert_eq!(hygiene_learner.stats().unwrap().unigram_count, 0);
+        for ch in "minna".chars() {
+            b_sess.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Char(ch)));
+        }
+        assert_eq!(
+            b_sess
+                .handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space))
+                .preedit,
+            "みんな"
+        );
+    }
+
+    // 5. B1 check: explicitly selecting a dictionary-backed `#2` raw restore candidate
+    //    (e.g. `#2 あん愛` on `annai`) MUST record M3/M4 and win `#1` on subsequent
+    //    conversions (both M3 in-session and M4 fresh session).
+    for ch in "annai".chars() {
+        h_sess.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Char(ch)));
+    }
+    h_sess.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space));
+    let annai_list_id = h_sess
+        .handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space))
+        .candidate_list_id;
+    let (annai_fb_id, annai_fb_text, annai_fb_src) = {
+        let fb = h_sess.candidate(1).expect("#2 raw fallback on annai");
+        (fb.id, fb.text.to_string(), fb.source)
+    };
+    assert_eq!(annai_fb_text, "あん愛");
+    assert_eq!(annai_fb_src, soh_core::CandidateSource::Composed);
+    h_sess
+        .choose_candidate(annai_list_id, annai_fb_id)
+        .expect("choose #2 あん愛");
+    assert_eq!(hygiene_learner.stats().unwrap().unigram_count, 1);
+    for ch in "annai".chars() {
+        h_sess.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Char(ch)));
+    }
+    assert_eq!(
+        h_sess
+            .handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space))
+            .preedit,
+        "あん愛",
+        "M3 adaptation on #2 raw restore must win #1 over n-omission"
+    );
+    h_sess.cancel();
+
+    let mut m4_only = soh_core::Session::new(engine.clone());
+    m4_only.set_lm(Some(lm.clone()));
+    m4_only.set_learner(Some(hygiene_learner.clone()));
+    m4_only.set_features(
+        soh_core::SessionFeatures::PERSONAL_LEARNING | soh_core::SessionFeatures::LM_RERANK,
+    );
+    for ch in "annai".chars() {
+        m4_only.handle_key(soh_core::KeyEvent::plain(soh_core::Key::Char(ch)));
+    }
+    assert_eq!(
+        m4_only
+            .handle_key(soh_core::KeyEvent::plain(soh_core::Key::Space))
+            .preedit,
+        "あん愛",
+        "M4 personal learner on #2 raw restore must win #1 in fresh session"
+    );
+}
+
+#[test]
+fn real_soh_lm_v5_prenominal_kyou_and_teaching_suffix_guards() {
+    let dict_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dict/system.sohdict");
+    let lm_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/lm/system.sohlm");
+    if !dict_path.is_file() || !lm_path.is_file() {
+        return;
+    }
+    let dict = soh_core::Dictionary::from_image(soh_core::Image::new(
+        std::fs::read(&dict_path).expect("read system.sohdict"),
+    ))
+    .expect("open system.sohdict");
+    let engine = soh_core::Engine::with_dictionary(dict);
+    let lm = std::sync::Arc::new(SohLm::open(&lm_path).expect("open system.sohlm"));
+    let glm = GenerousLm(lm);
+
+    let convert = |reading_str: &str| -> String {
+        let reading = soh_core::Reading::untyped(reading_str);
+        let plan = engine.plan_with_lm(&reading, 0..reading.len(), Some(&glm));
+        plan.segments.iter().map(|s| s.shown.as_str()).collect()
+    };
+
+    for (reading, expected) in [
+        ("このきょう", "この今日"),
+        ("このきょうの", "この今日の"),
+        ("そのきょう", "その今日"),
+        ("あのきょう", "あの今日"),
+        ("どのきょう", "どの今日"),
+        ("こんなきょう", "こんな今日"),
+        ("そんなきょう", "そんな今日"),
+        ("どんなきょう", "どんな今日"),
+        ("おなじきょう", "同じ今日"),
+        ("とくべつなきょう", "特別な今日"),
+        ("だいじなきょう", "大事な今日"),
+        ("きのうのきょう", "昨日の今日"),
+        ("このきょうかしょ", "この教科書"),
+        ("このきょうしつ", "この教室"),
+        ("このきょういく", "この教育"),
+        ("このきょうだい", "この兄弟"),
+        ("このおしえ", "この教え"),
+        ("きりすときょう", "キリスト教"),
+        ("ぶっきょう", "仏教"),
+        ("いすらむきょう", "イスラム教"),
+        ("かとりっくきょう", "カトリック教"),
+        ("はんぶんきょう", "半分強"),
+        ("1じかんきょう", "1時間強"),
+        ("3わりきょう", "3割強"),
+    ] {
+        assert_eq!(convert(reading), expected, "reading={reading}");
+    }
+
+    // `教` remains selectable in single-word candidates for `きょう` (no word banning).
+    let kyou_r = soh_core::Reading::untyped("きょう");
+    let one = engine.convert_as_one(&kyou_r, 0..kyou_r.len());
+    assert_eq!(one.candidates[0].surface, "今日");
+    assert!(
+        one.candidates.iter().any(|c| c.surface == "教"),
+        "教 must remain selectable in きょう candidates"
+    );
 }

@@ -3,6 +3,7 @@
 //! produced which part of the reading (section 4.2).
 
 mod atom;
+mod n_omission;
 mod reading;
 #[cfg(test)]
 mod tests;
@@ -12,6 +13,7 @@ use crate::text::{is_kana, utf16_len, LONG_VOWEL_MARK};
 
 pub use atom::Atom;
 use atom::{take_first_unit, take_last_unit};
+pub(crate) use n_omission::{apply_n_omission_sites, has_lexical_anchor_at_site, NOmissionSite};
 pub use reading::Reading;
 pub(crate) use reading::StrayRomaji;
 
