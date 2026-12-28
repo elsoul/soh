@@ -1,6 +1,6 @@
-// Soh acceptance runner (ABI 4) — what a run of typed keys must show.
+// Soh acceptance runner (ABI 6) — what a run of typed keys must show.
 //
-// Written from contract 4.3 (docs/architecture/core-boundary.md) only, for the
+// Reference romaji syllable oracle used by the
 // fuzz profile that types whole syllables at the end of the composition and
 // compares the preedit after each one. It covers the spellings the contract
 // guarantees and nothing else: for a spelling outside that range it returns

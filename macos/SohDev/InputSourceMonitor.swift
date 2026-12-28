@@ -2,7 +2,7 @@ import Carbon
 import Cocoa
 
 /// Watches which keyboard input source is selected, from inside the input
-/// method process (docs/architecture/core-boundary.md, section 3.1).
+/// method process.
 ///
 /// Two things can change without the active input context being told:
 ///

@@ -9,8 +9,6 @@
 # scripts/fetch-dictionary.sh first (network), or pass --fetch here.
 # macos/scripts/build.sh copies target/dict/system.sohdict into the bundle
 # when it exists; without it the app runs on the built-in synthetic dictionary.
-#
-# Owner: integration lead. See docs/decisions/0002-candidate-generation-foundation.md.
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 cd "$SOH_ROOT"
 

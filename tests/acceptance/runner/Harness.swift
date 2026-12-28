@@ -1,9 +1,8 @@
 // Soh acceptance runner (ABI 6) — session tracking, always-on checks, and step execution.
 //
-// Every response that crosses the boundary is checked against the rules of
-// docs/architecture/core-boundary.md and include/soh_core.h, whether or not the
-// case states an expectation for it. Check IDs (U.., T.., S.., C.., A.., E.., B.., M..)
-// are listed in docs/evaluation/m2-acceptance.md.
+// Every response that crosses the boundary is checked against the C ABI v6
+// invariants declared in include/soh_core.h, whether or not the case states an
+// expectation for it.
 
 import Foundation
 

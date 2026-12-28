@@ -4,10 +4,7 @@
 # no window, starts no input method server and does not touch the system's
 # input sources.
 #
-# A pass here is not a native input check; see docs/development/macos-dev-build.md.
-#
 # Usage: macos/scripts/test-host.sh [--skip-core]
-# Owner: macOS input.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 build_core=1

@@ -3,11 +3,10 @@
 <plist version="1.0">
 <dict>
 	<!--
-	  Development build of the Soh input method. The bundle identifier is a
-	  provisional value for local development; the release identifier is not
-	  decided. Text Input Sources requires ".inputmethod." in the identifier
-	  of an input method and the bundle identifier as the prefix of every
-	  input mode identifier.
+	  Local development build of the Soh input method (`SohDev`; release packages
+	  use `com.elsoullabo.inputmethod.Soh`). Text Input Sources requires
+	  ".inputmethod." in the identifier of an input method and the bundle
+	  identifier as the prefix of every input mode identifier.
 	  macos/scripts/build.sh sets LSMinimumSystemVersion when it assembles
 	  the bundle.
 

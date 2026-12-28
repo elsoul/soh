@@ -17,7 +17,7 @@ Canonical drop-in location for official Soh visual assets (app icons, key visual
 | `soh-hero-light.png` / `soh-hero-dark.png` | PNG `2400×1350` (16:9, 2×) | README hero & `soh.elsoul.nl` first-view visual |
 | `soh-ogp-1200x630.png` | PNG `1200×630` | Social share card (X, GitHub social preview, OpenGraph) |
 
-> **Privacy rule (`AGENTS.md`)**: Commit only official brand artwork and synthetic UI illustrations here. Never place real work screenshots or personal text in this directory.
+> **Privacy note**: Only official brand artwork and synthetic UI illustrations belong in this directory (never user screenshots or personal text).
 
 ## Adopted key visuals
 

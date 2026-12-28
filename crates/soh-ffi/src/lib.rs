@@ -8,7 +8,7 @@
 //! dictionary given to `soh_engine_new_with_dictionary`, read into memory
 //! once, read-only.
 //!
-//! Rules implemented here (see `docs/architecture/core-boundary.md`):
+//! Boundary invariants implemented here (`include/soh_core.h`):
 //! - Every function runs inside `catch_unwind`. A caught panic returns
 //!   `SOH_STATUS_PANIC` and poisons the session until `soh_session_cancel`.
 //! - Null pointers are checked first, then the poisoned flag, then the

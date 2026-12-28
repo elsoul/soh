@@ -7,7 +7,7 @@ import InputMethodKit
 ///
 /// There is no input state machine here. The composition, the segments, the
 /// candidates and the input mode are the core's; the host asks for them
-/// (docs/architecture/core-boundary.md, section 2). The only composition
+/// through `include/soh_core.h`. The only composition
 /// data the host keeps is `renderedPreedit`, the copy of the marked text it
 /// last sent to the client.
 ///

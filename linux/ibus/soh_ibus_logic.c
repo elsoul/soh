@@ -156,7 +156,7 @@ SohIBusAction soh_ibus_classify_key(uint32_t keyval,
     }
 
     /* Candidate number pick (1..9, including keypad) when lookup table is visible
-     * and no Control/Alt/Super modifier is held (core-boundary.md §4.2). */
+     * and no Control/Alt/Super modifier is held. */
     if (!has_cmd_mod && candidates_visible && session_state == SOH_STATE_CONVERTING) {
         uint32_t d = 0u;
         if (keyval >= (uint32_t)'1' && keyval <= (uint32_t)'9') {

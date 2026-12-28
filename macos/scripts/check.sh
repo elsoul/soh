@@ -17,10 +17,7 @@
 #   9. core conversion, context, and ranking modules stay within line-count
 #      budgets (scripts/check-module-budgets.sh)
 #
-# These checks say nothing about whether input works on a Mac.
-#
 # Usage: macos/scripts/check.sh
-# Owner: macOS input.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 binary="$SOH_APP/Contents/MacOS/$SOH_APP_NAME"

@@ -7,7 +7,7 @@ import OSLog
 // synthetic key events and a fake text client, without InputMethodKit's
 // server, without a window and without touching the system's input sources.
 //
-// It checks the host's side of docs/architecture/core-boundary.md (ABI 6):
+// It checks the host's side of the C ABI v6 boundary (include/soh_core.h):
 // the order in which a response is applied, UTF-16 ranges and the underline
 // of each segment, when the candidate list is shown, choosing a candidate by
 // its number, how keys are handed to the core, input modes, requests that
@@ -21,9 +21,6 @@ import OSLog
 // that starts this program has a compiled system dictionary, it passes the
 // path in SOH_TEST_DICTIONARY, and a few more scenarios run on that one;
 // what they expect does not depend on the dictionary's content.
-//
-// This is not a native input check. A real client, the real candidate panel
-// and the system's event delivery are outside it.
 
 // MARK: Fake client
 

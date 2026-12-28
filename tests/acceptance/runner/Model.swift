@@ -1,7 +1,7 @@
 // Soh acceptance runner (ABI 6) — case file model and validation.
 //
-// Case files are JSON written from the contract (docs/architecture/core-boundary.md)
-// and the header (include/soh_core.h), never from the implementation. Unknown
+// Case files are JSON written against the C ABI v6 contract (include/soh_core.h),
+// never from internal implementation details. Unknown
 // keys are rejected so that a mistyped expectation cannot pass silently.
 
 import Foundation

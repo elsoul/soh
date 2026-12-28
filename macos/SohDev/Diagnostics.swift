@@ -6,7 +6,7 @@ import os
 /// from the core's session or the client. Readings, preedit, candidates,
 /// committed text, reconversion text and surrounding context text therefore
 /// cannot reach the log through this type, and no other file may use `Logger`,
-/// `print` or `NSLog` (docs/architecture/core-boundary.md, section 7).
+/// `print` or `NSLog`.
 ///
 /// The only text that is logged is the name of the dictionary the engine
 /// runs on (`EngineLabel`) and the name of the loaded local language model

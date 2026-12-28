@@ -8,7 +8,7 @@
 #
 # list, current and status only read. register, enable, select and disable
 # change the user's input source settings; prefer install.sh, select.sh,
-# restore.sh and uninstall.sh for those. Owner: macOS input.
+# restore.sh and uninstall.sh for those.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 ensure_imctl
 exec "$SOH_IMCTL" "$@"

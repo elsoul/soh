@@ -7,7 +7,6 @@
 # if an earlier one had nothing to do, so the script can be run again.
 #
 # Usage: macos/scripts/uninstall.sh [--dry-run]
-# Owner: macOS input.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 parse_common_options "$@"
 ensure_imctl
