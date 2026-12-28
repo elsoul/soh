@@ -10,7 +10,6 @@
 #   scripts/fetch-dictionary.sh --verify   verify only; no network access
 #
 # Exit status: 0 when every file matches the manifest, 1 otherwise.
-# Owner: integration lead. See docs/decisions/0002-candidate-generation-foundation.md.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

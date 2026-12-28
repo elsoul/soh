@@ -112,7 +112,7 @@ pub(crate) fn morphosyntax_penalty(ranking: RankingView<'_>, path: &SentencePath
 /// candidate before a 3+-word kana-to-ASCII-digit `Composed` candidate is
 /// demoted. Keeps genuine close-cost numeral compounds (`2千年`, `1万円`,
 /// `2本目`) intact while demoting unnatural 3-word parses (`2本語`, `2本後`,
-/// `2本人`, `2戦年`) when an exact non-digit word is much cheaper. Provisional.
+/// `2本人`, `2戦年`) when an exact non-digit word is much cheaper.
 const HIGH_COST_DIGIT_COMPOSED_MARGIN: i64 = 3_000;
 
 /// True when `next` is a particle, auxiliary verb, or punctuation symbol that

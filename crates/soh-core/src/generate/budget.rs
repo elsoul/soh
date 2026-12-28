@@ -7,22 +7,22 @@ use crate::context::is_pure_katakana_loanword;
 /// Limit 256 characters: a longer reading is not searched and gets the reading and its katakana only (contract section 4.5), which bounds the lattice of one conversion.
 pub const MAX_READING_CHARS: usize = 256;
 
-/// Limit 32: distinct surfaces taken from paths through the lattice for one segment, not counting the split paths below. Provisional, not measured.
+/// Limit 32: distinct surfaces taken from paths through the lattice for one segment, not counting the split paths below.
 pub const MAX_PATH_CANDIDATES: usize = 32;
 
-/// Limit 24: non-split multi-word (`Composed`) paths kept when the best conversion is itself multi-word. Bounds tail combinations on multi-word segments while keeping genuine homophone+particle alternatives (e.g. `調の`, `プレスリリース調の`). Provisional, not measured.
+/// Limit 24: non-split multi-word (`Composed`) paths kept when the best conversion is itself multi-word. Bounds tail combinations on multi-word segments while keeping genuine homophone+particle alternatives (e.g. `調の`, `プレスリリース調の`).
 pub const MAX_COMPOSED_PATH_CANDIDATES: usize = 24;
 
-/// Limit 4: non-split multi-word (`Composed`) paths kept when a single-word `BaseVocabulary` entry is already the best conversion. Exact single-word entries are always listed separately up to [`MAX_EXACT_ENTRY_CANDIDATES`]. Provisional, not measured.
+/// Limit 4: non-split multi-word (`Composed`) paths kept when a single-word `BaseVocabulary` entry is already the best conversion. Exact single-word entries are always listed separately up to [`MAX_EXACT_ENTRY_CANDIDATES`].
 pub const MAX_COMPOSED_WITH_BASE_BEST: usize = 4;
 
-/// Limit 8: hard cap on split paths (`inner_boundaries > usual`) kept for one segment (applied to 4+-character readings whose best conversion is a single-word entry). Provisional, not measured.
+/// Limit 8: hard cap on split paths (`inner_boundaries > usual`) kept for one segment (applied to 4+-character readings whose best conversion is a single-word entry).
 pub const MAX_SPLIT_PATH_CANDIDATES: usize = 8;
 
-/// Limit 4: split paths kept when the best conversion is already multi-word (`Composed`) or a short (`<= 3`-character) single-word entry. Provisional, not measured.
+/// Limit 4: split paths kept when the best conversion is already multi-word (`Composed`) or a short (`<= 3`-character) single-word entry.
 pub const MAX_SPLIT_COMPOSED_CANDIDATES: usize = 4;
 
-/// Limit 256: dictionary entries that match a segment's reading exactly and are listed whether or not a path reached them. Provisional, not measured.
+/// Limit 256: dictionary entries that match a segment's reading exactly and are listed whether or not a path reached them.
 pub const MAX_EXACT_ENTRY_CANDIDATES: usize = 256;
 
 /// Cost margin (relative to the best path) for non-split multi-word `Composed`

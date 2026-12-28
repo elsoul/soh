@@ -1,5 +1,4 @@
 # Sourced by build scripts. Finds cargo without assuming a login shell PATH.
-# Owner: integration lead.
 set -euo pipefail
 
 SOH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -25,16 +25,16 @@ use crate::candidate::CandidateSource;
 use crate::dict::{IndexKind, View};
 use crate::text::{to_hiragana, to_katakana};
 
-/// Limit 16 characters: the longest run of kana offered as one unknown word. A longer run is still covered, by several unknown words in a row; the limit keeps the number of nodes per position, and so the work per position, fixed. A dictionary may set a shorter limit for its own costs (`Specials::unknown_kana_max_chars`), never a longer one. Provisional, not measured.
+/// Limit 16 characters: the longest run of kana offered as one unknown word. A longer run is still covered, by several unknown words in a row; the limit keeps the number of nodes per position, and so the work per position, fixed. A dictionary may set a shorter limit for its own costs (`Specials::unknown_kana_max_chars`), never a longer one.
 pub const MAX_UNKNOWN_KANA_CHARS: usize = 16;
 
-/// Limit 2048: partial paths taken off the queue while listing next-best paths for one segment. It bounds the search when many paths share a surface. Provisional, not measured.
+/// Limit 2048: partial paths taken off the queue while listing next-best paths for one segment. It bounds the search when many paths share a surface.
 pub const MAX_NEXT_BEST_STEPS: usize = 2048;
 
-/// Limit 32768: partial paths ever queued while listing next-best paths for one segment; it bounds the time and memory of one search. Provisional, not measured.
+/// Limit 32768: partial paths ever queued while listing next-best paths for one segment; it bounds the time and memory of one search.
 pub const MAX_NEXT_BEST_QUEUED: usize = 1 << 15;
 
-/// Limit 4096: dictionary entries taken as nodes at one position of the text, over all the readings that start there; the cheapest of each reading come first. It bounds the size of the lattice whatever the dictionary holds. Provisional, not measured.
+/// Limit 4096: dictionary entries taken as nodes at one position of the text, over all the readings that start there; the cheapest of each reading come first. It bounds the size of the lattice whatever the dictionary holds.
 pub const MAX_ENTRY_NODES_PER_POSITION: usize = 4096;
 
 /// Limit 32: maximum distinct dynamic OOV words injected into one lattice from

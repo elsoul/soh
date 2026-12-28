@@ -1,7 +1,7 @@
 import Foundation
 
 /// The input modes of Soh as the system knows them, and the core mode each
-/// one stands for (docs/architecture/core-boundary.md, sections 3.1 and 4.6).
+/// one stands for (`include/soh_core.h`).
 ///
 /// Info.plist declares two input modes under `ComponentInputModeDict`, the
 /// same way the system's own Japanese input method declares its hiragana and

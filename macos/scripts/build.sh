@@ -19,7 +19,6 @@
 #   --skip-core  reuse target/release/libsoh_ffi.a instead of rebuilding it
 #
 # This only writes under target/. It does not install or register anything.
-# Owner: macOS input.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 configuration=debug

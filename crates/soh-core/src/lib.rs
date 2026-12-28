@@ -1,8 +1,7 @@
 //! Soh conversion core (`soh-core`, C ABI v6).
 //!
-//! OS-independent and free of `unsafe`. It implements the behaviour described
-//! in `docs/architecture/core-boundary.md`; the C ABI over it is the
-//! `soh-ffi` crate.
+//! OS-independent and free of `unsafe`. The C ABI over this crate (`include/soh_core.h`)
+//! is implemented by the `soh-ffi` crate.
 //!
 //! - [`romaji`]: the romaji table and the spelling of kana back into romaji.
 //! - [`composer`]: incremental romaji-to-kana with a caret, and the record

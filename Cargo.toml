@@ -1,4 +1,4 @@
-# Workspace root. Owner: integration lead (see docs/architecture/core-boundary.md).
+# Soh Cargo workspace root.
 [workspace]
 resolver = "2"
 members = ["crates/*"]

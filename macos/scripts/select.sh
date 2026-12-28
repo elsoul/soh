@@ -8,7 +8,6 @@
 # This changes the user's current input source.
 #
 # Usage: macos/scripts/select.sh [--alphanumeric] [--dry-run]
-# Owner: macOS input.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 target="$SOH_MODE_ID"
 options=()

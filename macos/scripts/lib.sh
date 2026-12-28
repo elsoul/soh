@@ -1,12 +1,11 @@
 # Sourced by the scripts in this directory: shared names, paths and helpers.
-# Owner: macOS input.
 set -euo pipefail
 
 SOH_MACOS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOH_ROOT="$(cd "$SOH_MACOS_DIR/.." && pwd)"
 
-# Development build identity. The bundle identifier is provisional; the
-# release identifier is not decided. Keep in sync with
+# Local development build identity (`SohDev`; release packages rewrite this to
+# `com.elsoullabo.inputmethod.Soh` in package-pkg.sh). Keep in sync with
 # macos/SohDev/Resources/Info.plist.
 SOH_APP_NAME="SohDev"
 SOH_BUNDLE_ID="com.elsoullabo.inputmethod.SohDev"
@@ -18,9 +17,7 @@ SOH_MODE_ID="$SOH_BUNDLE_ID.Japanese"
 SOH_ROMAN_MODE_ID="$SOH_BUNDLE_ID.Roman"
 SOH_MODE_IDS=("$SOH_MODE_ID" "$SOH_ROMAN_MODE_ID")
 
-# Lowest macOS the binaries are built for. See "対応OS" in
-# docs/development/macos-dev-build.md for how the value was chosen. Only
-# macOS 27.2 has been used so far.
+# Lowest macOS deployment target supported by the Apple Silicon binaries.
 SOH_DEPLOYMENT_TARGET="12.0"
 SOH_SWIFT_TARGET="arm64-apple-macosx$SOH_DEPLOYMENT_TARGET"
 

@@ -1,6 +1,6 @@
 //! C-compatible mirror of `include/soh_core.h`.
 //!
-//! The header is the source of truth and is owned by the integration lead.
+//! `include/soh_core.h` is the C ABI source of truth.
 //! Every constant and struct here must match it exactly; the layout checks at
 //! the bottom fail the build when the two drift apart.
 

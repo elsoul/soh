@@ -462,7 +462,7 @@ fn fullwidth_tilde_in_readings_becomes_wave_dash_while_surfaces_stay_unchanged()
     assert_eq!(entry(&parts, "で\u{301C}す", "で\u{FF5E}す").len(), 1);
     assert_eq!(entry(&parts, "ね\u{301C}", "ね\u{FF5E}").len(), 1);
 
-    // Specials and own_rules reflect the provisional constants and rewrite rule.
+    // Specials and own_rules reflect the configured constants and rewrite rule.
     assert_eq!(parts.specials.unknown_kana.cost, UNKNOWN_KANA_COST);
     assert_eq!(
         parts.specials.unknown_kana_per_char,

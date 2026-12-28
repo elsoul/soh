@@ -34,7 +34,6 @@ enum KeyTranslation {
             // and Control+Shift+; on a US keyboard is ":". `characters` is
             // not usable here: it is the control character (U+0008 for
             // Control+H), and it loses Shift (";" for Control+Shift+;).
-            // Seen on macOS 27.2; see docs/development/macos-dev-build.md.
             guard let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first,
                 isPrintable(scalar)
             else { return other }

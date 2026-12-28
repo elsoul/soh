@@ -8,8 +8,7 @@
  * Every soh_* function forwards to the real one (renamed real_soh_* in a
  * private copy of the static library) and then, depending on the environment
  * variable SOH_FAULT, corrupts the result in one specific way. Each fault is a
- * contract violation the runner is expected to report. The numbers are listed
- * in docs/evaluation/m2-acceptance.md. */
+ * contract violation the runner is expected to report. */
 #include "soh_core.h"
 #include <stdlib.h>
 #include <string.h>

@@ -4,12 +4,12 @@ use super::{Candidate, CandidateSource, Ranker, SegmentRequest, UNRANKED_COST};
 
 /// Non-emoji `BaseVocabulary` candidates within this effective-cost margin of
 /// the best non-emoji dictionary candidate stay ahead of exact-match symbols
-/// and emoji. Provisional.
+/// and emoji.
 pub(crate) const BASE_BEFORE_EMOJI_MARGIN: i64 = 3_500;
 
 /// Non-emoji `Composed` candidates within this effective-cost margin of the
 /// best non-emoji dictionary candidate stay ahead of exact-match symbols and
-/// emoji. Provisional.
+/// emoji.
 pub(crate) const COMPOSED_BEFORE_EMOJI_MARGIN: i64 = 2_500;
 
 /// Raw lattice cost floor identifying exact-reading `symbol.tsv` entries

@@ -16,7 +16,6 @@
 #
 # Usage: macos/scripts/install.sh [--dry-run]
 #   --dry-run  print the changing commands instead of running them
-# Owner: macOS input.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 parse_common_options "$@"
 

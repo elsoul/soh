@@ -123,7 +123,7 @@ void soh_ibus_menu_render_response(SohIBusEngine *self,
         }
     }
 
-    /* 1. Commit text first (core-boundary.md §4). */
+    /* 1. Commit text first. */
     if (commit_copy != NULL) {
         IBusText *commit_text = ibus_text_new_from_string(commit_copy);
         ibus_engine_commit_text(engine, commit_text);

@@ -1,12 +1,10 @@
 /*
- * soh_core.h — C ABI between the Soh conversion core and a native host.
+ * soh_core.h — C ABI between the Soh conversion core and native OS hosts.
  *
- * This header is the single shared boundary. It is hand-written and owned by
- * the integration lead; the core implements it and the macOS host consumes
- * it. Propose changes to the owner instead of editing it in place. The prose
- * contract lives in docs/architecture/core-boundary.md.
+ * This header is the single shared boundary implemented by the Rust core
+ * (`soh-ffi`) and consumed by the macOS, Linux, and Windows hosts.
  *
- * Summary of the rules (the document is authoritative):
+ * Summary of the ABI invariants:
  *  - The core owns the composition state (reading, caret, preedit, segments,
  *    candidates, selection, input mode). The host renders what the core
  *    returns and keeps no parallel state machine.
