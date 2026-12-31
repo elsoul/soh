@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the production macOS release bundle (`Soh.app`) and packages it into a
-# distributable macOS installer package (`target/packages/Soh-<version>-arm64.pkg`).
+# distributable macOS installer package (`target/packages/Soh-<version>-universal.pkg`).
 #
 # Installs to `/Library/Input Methods/Soh.app` with:
 #   - Release-optimized Swift host (`-O`) + statically linked Rust core
@@ -16,7 +16,7 @@
 # Options:
 #   --version <ver>        Release version string (default: 0.8.3)
 #   --build-number <num>   Numeric CFBundleVersion (default: 83)
-#   --skip-core            Reuse target/release/libsoh_ffi.a
+#   --skip-core            Reuse both target/<triple>/release/libsoh_ffi.a archives
 #   --allow-minimal        Allow building without target/dict or target/lm (testing only)
 #   --sign-app <identity>  Developer ID Application signing identity (default: ad-hoc `-`)
 #   --sign-pkg <identity>  Developer ID Installer signing identity (default: unsigned)
@@ -81,7 +81,7 @@ REL_APP="$REL_OUT/$REL_APP_NAME.app"
 PKG_DIR="$SOH_ROOT/target/packages"
 PKG_WORK="$REL_OUT/pkg-work"
 COMPONENT_PKG="$PKG_WORK/Soh-component.pkg"
-FINAL_PKG="$PKG_DIR/Soh-${version}-arm64.pkg"
+FINAL_PKG="$PKG_DIR/Soh-${version}-universal.pkg"
 
 if [ "$allow_minimal" = 0 ]; then
   [ -f "$SOH_DICT_SOURCE" ] || die "missing $SOH_DICT_SOURCE (run scripts/build-dictionary.sh --fetch, or pass --allow-minimal)"
@@ -95,7 +95,29 @@ if [ -f "$SOH_LM_SOURCE" ] && [ -z "$(notice_files "$SOH_LM_NOTICES")" ]; then
   die "language model $SOH_LM_SOURCE has no notices in $SOH_LM_NOTICES"
 fi
 
-core_lib="$(prepare_core_lib "$build_core")"
+export MACOSX_DEPLOYMENT_TARGET="$SOH_DEPLOYMENT_TARGET"
+mkdir -p "$REL_OUT"
+core_lib="$REL_OUT/libsoh_ffi.a"
+archives=()
+for triple in aarch64-apple-darwin x86_64-apple-darwin; do
+  if [ "$build_core" = 1 ]; then
+    (cd "$SOH_ROOT" && cargo build --locked --release -p soh-ffi --target "$triple")
+  fi
+  archives+=("$SOH_ROOT/target/$triple/release/libsoh_ffi.a")
+done
+lipo -create "${archives[@]}" -output "$core_lib"
+
+# Only shipped binaries need both slices. Artwork tools run on the build host.
+compile_universal() {
+  local output="$1" arch
+  shift
+  for arch in arm64 x86_64; do
+    xcrun swiftc -sdk "$sdk" -target "$arch-apple-macosx$SOH_DEPLOYMENT_TARGET" \
+      -swift-version 6 -O "$@" -o "$output.$arch"
+  done
+  lipo -create "$output.arm64" "$output.x86_64" -output "$output"
+  rm "$output.arm64" "$output.x86_64"
+}
 
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 swift_flags=(-sdk "$sdk" -target "$SOH_SWIFT_TARGET" -swift-version 6)
@@ -105,15 +127,14 @@ rm -rf "$REL_APP" "$PKG_WORK"
 mkdir -p "$contents/MacOS" "$contents/Resources/en.lproj" "$contents/Resources/ja.lproj" \
   "$REL_OUT/tools" "$PKG_DIR" "$PKG_WORK/scripts" "$PKG_WORK/resources" "$PKG_WORK/payload/Library/Input Methods"
 
-echo "== compile release host ($REL_APP_NAME $version, $SOH_SWIFT_TARGET)"
-xcrun swiftc "${swift_flags[@]}" -O \
+echo "== compile release host ($REL_APP_NAME $version, universal)"
+compile_universal "$contents/MacOS/$REL_APP_NAME" \
   -module-name "$REL_APP_NAME" \
   -import-objc-header "$SOH_ROOT/include/soh_core.h" \
   "$SOH_MACOS_DIR"/SohDev/*.swift \
   "$core_lib" \
   -Xlinker -framework -Xlinker Accelerate \
-  -Xlinker -dead_strip \
-  -o "$contents/MacOS/$REL_APP_NAME"
+  -Xlinker -dead_strip
 
 echo "== compile release resources & Hinomaru ruby app icon"
 resources="$SOH_MACOS_DIR/SohDev/Resources"
@@ -156,15 +177,13 @@ xcrun swiftc "${swift_flags[@]}" -O "$SOH_MACOS_DIR/tools/make-icon.swift" \
 build_app_icns "$contents/Resources/Soh.icns"
 
 # Include helper CLI inside the bundle for clean postinstall registration.
-xcrun swiftc "${swift_flags[@]}" -O "$SOH_MACOS_DIR/sohimctl/main.swift" \
-  -o "$contents/Resources/sohimctl"
+compile_universal "$contents/Resources/sohimctl" "$SOH_MACOS_DIR/sohimctl/main.swift"
 
 echo "== compile Soh Easy Setup Wizard (Contents/Helpers/Soh Setup.app)"
 SETUP_APP="$contents/Helpers/Soh Setup.app"
 SETUP_CONTENTS="$SETUP_APP/Contents"
 mkdir -p "$SETUP_CONTENTS/MacOS" "$SETUP_CONTENTS/Resources/en.lproj" "$SETUP_CONTENTS/Resources/ja.lproj"
-xcrun swiftc "${swift_flags[@]}" -O "$SOH_MACOS_DIR"/SohSetup/*.swift \
-  -o "$SETUP_CONTENTS/MacOS/SohSetup"
+compile_universal "$SETUP_CONTENTS/MacOS/SohSetup" "$SOH_MACOS_DIR"/SohSetup/*.swift
 cp "$contents/Resources/Soh.icns" "$SETUP_CONTENTS/Resources/Soh.icns"
 printf 'APPL????' >"$SETUP_CONTENTS/PkgInfo"
 cat >"$SETUP_CONTENTS/Info.plist" <<EOF
@@ -269,18 +288,21 @@ plutil -lint "$SETUP_CONTENTS/Info.plist"
 plutil -lint "$SETUP_CONTENTS/Resources/en.lproj/InfoPlist.strings"
 plutil -lint "$SETUP_CONTENTS/Resources/ja.lproj/InfoPlist.strings"
 [ -s "$contents/Resources/Soh.icns" ] || die "missing Soh.icns"
-for check_bin in "$contents/MacOS/$REL_APP_NAME" "$SETUP_CONTENTS/MacOS/SohSetup"; do
-  [ "$(lipo -archs "$check_bin")" = "arm64" ] || die "expected arm64-only executable: $check_bin"
-  libs="$(otool -L "$check_bin" | tail -n +2 | awk '{ print $1 }')"
-  bad_libs="$(echo "$libs" | grep -v -E '^(/usr/lib/|/System/Library/Frameworks/)' || true)"
-  [ -z "$bad_libs" ] || die "unexpected non-system libraries in $check_bin: $bad_libs"
-  net_libs="$(echo "$libs" | grep -i -E 'CFNetwork|Network\.framework|libnetwork|libcurl|WebKit|libresolv|MultipeerConnectivity' || true)"
-  [ -z "$net_libs" ] || die "networking libraries linked in $check_bin: $net_libs"
-  imports="$(nm -u "$check_bin" | awk '{ print $NF }')"
-  net_syms="$(echo "$imports" | grep -E '^_(socket|connect|bind|listen|accept|send|sendto|sendmsg|recv|recvfrom|recvmsg|getaddrinfo|gethostbyname|getnameinfo|res_[a-z_0-9]+|nw_[a-z_0-9]+|CFSocket[A-Za-z]*|CFStream[A-Za-z]*|CFHost[A-Za-z]*|CFHTTP[A-Za-z]*|CFURLConnection[A-Za-z]*|curl_[a-z_]+)$|NSURLSession|NSURLConnection|NSStream|NSNetService|NWConnection|URLSession' || true)"
-  [ -z "$net_syms" ] || die "networking symbols imported in $check_bin: $net_syms"
-  cap_syms="$(echo "$imports" | grep -E 'CGWindowListCreateImage|CGDisplayCreateImage|CGDisplayStream|SCStream|SCShareableContent|SCScreenshot|AXUIElement|AXIsProcessTrusted|AXObserver|CGEventTap|CGEventPost|IOHIDManager|CGRequestScreenCaptureAccess|CGPreflightScreenCaptureAccess' || true)"
-  [ -z "$cap_syms" ] || die "capture/Accessibility symbols imported in $check_bin: $cap_syms"
+for check_bin in "$contents/MacOS/$REL_APP_NAME" "$SETUP_CONTENTS/MacOS/SohSetup" "$contents/Resources/sohimctl"; do
+  lipo -verify_arch arm64 x86_64 "$check_bin" || die "missing slice: $check_bin"
+  lipo -info "$check_bin"
+  for arch in arm64 x86_64; do
+    libs="$(otool -arch "$arch" -L "$check_bin" | tail -n +2 | awk '{ print $1 }')"
+    bad_libs="$(echo "$libs" | grep -v -E '^(/usr/lib/|/System/Library/Frameworks/)' || true)"
+    [ -z "$bad_libs" ] || die "unexpected non-system libraries in $check_bin: $bad_libs"
+    net_libs="$(echo "$libs" | grep -i -E 'CFNetwork|Network\.framework|libnetwork|libcurl|WebKit|libresolv|MultipeerConnectivity' || true)"
+    [ -z "$net_libs" ] || die "networking libraries linked in $check_bin: $net_libs"
+    imports="$(nm -arch "$arch" -u "$check_bin" | awk '{ print $NF }')"
+    net_syms="$(echo "$imports" | grep -E '^_(socket|connect|bind|listen|accept|send|sendto|sendmsg|recv|recvfrom|recvmsg|getaddrinfo|gethostbyname|getnameinfo|res_[a-z_0-9]+|nw_[a-z_0-9]+|CFSocket[A-Za-z]*|CFStream[A-Za-z]*|CFHost[A-Za-z]*|CFHTTP[A-Za-z]*|CFURLConnection[A-Za-z]*|curl_[a-z_]+)$|NSURLSession|NSURLConnection|NSStream|NSNetService|NWConnection|URLSession' || true)"
+    [ -z "$net_syms" ] || die "networking symbols imported in $check_bin: $net_syms"
+    cap_syms="$(echo "$imports" | grep -E 'CGWindowListCreateImage|CGDisplayCreateImage|CGDisplayStream|SCStream|SCShareableContent|SCScreenshot|AXUIElement|AXIsProcessTrusted|AXObserver|CGEventTap|CGEventPost|IOHIDManager|CGRequestScreenCaptureAccess|CGPreflightScreenCaptureAccess' || true)"
+    [ -z "$cap_syms" ] || die "capture/Accessibility symbols imported in $check_bin: $cap_syms"
+  done
 done
 "$SETUP_CONTENTS/MacOS/SohSetup" --test-ui-headless --bundle "$REL_APP" >/dev/null
 echo "release bundle + Soh Setup.app security & UI checks: PASS (0 network symbols, 0 capture symbols)"
@@ -392,7 +414,7 @@ cat >"$PKG_WORK/resources/en.lproj/welcome.html" <<EOF
   <li><strong>100% On-Device Privacy:</strong> Zero network calls, zero telemetry, and no screen-capture or Accessibility permissions required.</li>
   <li><strong>Context-Aware &amp; Fast:</strong> Sub-millisecond keystroke response (&lt; 1 ms) and ~12&ndash;20 ms contextual conversion with pollution-free personal learning.</li>
   <li><strong>Install Location:</strong> <code>/Library/Input Methods/Soh.app</code></li>
-  <li><strong>System Requirements:</strong> macOS ${SOH_DEPLOYMENT_TARGET} or later (Apple Silicon arm64)</li>
+  <li><strong>System Requirements:</strong> macOS ${SOH_DEPLOYMENT_TARGET} or later (Apple Silicon / Intel)</li>
 </ul>
 </body></html>
 EOF
@@ -408,7 +430,7 @@ cat >"$PKG_WORK/resources/ja.lproj/welcome.html" <<EOF
   <li><strong>完全オンデバイス（通信 0 バイト）：</strong>入力内容やテレメトリの外部送信は一切なく、画面収録・アクセシビリティ権限も不要です。</li>
   <li><strong>文脈を読む高速変換：</strong>毎打鍵 1 ms 未満・変換約 12〜20 ms で直前の文脈に沿った自然な候補を選び、誤学習で普段の変換を壊しません。</li>
   <li><strong>インストール先：</strong><code>/Library/Input Methods/Soh.app</code></li>
-  <li><strong>動作環境：</strong>macOS ${SOH_DEPLOYMENT_TARGET} 以降（Apple Silicon arm64）</li>
+  <li><strong>動作環境：</strong>macOS ${SOH_DEPLOYMENT_TARGET} 以降（Apple Silicon / Intel）</li>
 </ul>
 </body></html>
 EOF
@@ -451,7 +473,7 @@ cat >"$PKG_WORK/distribution.xml" <<EOF
   <title>Soh ${version}</title>
   <organization>com.elsoullabo</organization>
   <domains enable_localSystem="true"/>
-  <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+  <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
   <background file="pkg-bg-light.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
   <background-darkAqua file="pkg-bg-dark.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
   <welcome file="welcome.html" mime-type="text/html"/>

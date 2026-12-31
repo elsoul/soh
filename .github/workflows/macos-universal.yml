@@ -1,0 +1,39 @@
+name: macOS Universal build
+on:
+  push:
+    branches: [codex/27-macos-universal]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.repository == 'elsoul/soh'
+    runs-on: [self-hosted, macOS, ARM64, macmini]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain
+        run: |
+          echo "$HOME/.cargo/bin:/opt/homebrew/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+          xcrun swiftc --version
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build resources
+        run: |
+          ./scripts/fetch-dictionary.sh
+          ./scripts/build-dictionary.sh
+          ./scripts/build-lm.sh --fetch
+      - name: Package and verify both slices
+        run: |
+          ./macos/scripts/package-pkg.sh
+          ./macos/scripts/package-dmg.sh
+          cd target/packages
+          shasum -a 256 -c Soh-*-universal.*.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Soh-universal-preview
+          path: target/packages/Soh-*-universal.*
+          if-no-files-found: error
+          retention-days: 7

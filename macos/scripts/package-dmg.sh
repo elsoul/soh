@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Wraps a built macOS installer package (`Soh-<version>-arm64.pkg`) into a
-# branded macOS disk image (`target/packages/Soh-<version>-arm64.dmg`) with:
+# Wraps a built macOS installer package (`Soh-<version>-universal.pkg`) into a
+# branded macOS disk image (`target/packages/Soh-<version>-universal.dmg`) with:
 #   - Custom Soh volume icon (`.VolumeIcon.icns` generated from assets/brand/soh-icon-1024.png)
 #   - Custom Soh Finder icon applied to `Install Soh.pkg` inside the DMG
 #     (preserving the exact .pkg data-fork bytes, signature, and stapled ticket)
@@ -12,7 +12,7 @@
 #
 # Options:
 #   --version <ver>        Release version string (default: 0.8.3)
-#   --pkg <path>           Input .pkg path (default: target/packages/Soh-<ver>-arm64.pkg)
+#   --pkg <path>           Input .pkg path (default: target/packages/Soh-<ver>-universal.pkg)
 #   --sign-app <identity>  Developer ID Application signing identity for .dmg (default: unsigned)
 #   -h, --help             Show this help
 #
@@ -54,13 +54,13 @@ require_arm64
 
 PKG_DIR="$SOH_ROOT/target/packages"
 if [ -z "$input_pkg" ]; then
-  input_pkg="$PKG_DIR/Soh-${version}-arm64.pkg"
+  input_pkg="$PKG_DIR/Soh-${version}-universal.pkg"
 fi
 [ -f "$input_pkg" ] || die "missing input package: $input_pkg (run macos/scripts/package-pkg.sh first)"
 
 REL_OUT="$SOH_ROOT/target/macos-release"
 DMG_WORK="$REL_OUT/dmg-work"
-FINAL_DMG="$PKG_DIR/Soh-${version}-arm64.dmg"
+FINAL_DMG="$PKG_DIR/Soh-${version}-universal.dmg"
 RW_DMG="$DMG_WORK/Soh-${version}-rw.dmg"
 VOL_NAME="Soh ${version}"
 MOUNT_DIR=""
