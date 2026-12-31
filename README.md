@@ -86,6 +86,8 @@ Then enable **both `Soh` and `Soh 英数`** in **System Settings → Keyboard �
 The source build packages the IME, setup app and control tool for Intel and Apple silicon (macOS 12+). The published v0.8.3 installers above remain arm64-only.
 
 ```bash
+# Use full Xcode for macOS 12. For CLT without Intel compatibility libraries,
+# export SOH_INTEL_MIN=14.0 for a macOS 14+ Intel preview.
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ./macos/scripts/package-pkg.sh
 ./macos/scripts/package-dmg.sh

@@ -42,6 +42,7 @@ jobs:
           ./scripts/build-lm.sh --fetch
       - name: Package and verify both slices
         run: |
+          python3 scripts/release/test-update-channels.py
           ./macos/scripts/package-pkg.sh
           ./macos/scripts/package-dmg.sh
           cd target/packages

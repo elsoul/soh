@@ -329,9 +329,21 @@ ditto --norsrc "$REL_APP" "$PKG_WORK/payload/Library/Input Methods/$REL_APP_NAME
 xattr -cr "$PKG_WORK/payload"
 codesign --verify --strict "$PKG_WORK/payload/Library/Input Methods/$REL_APP_NAME.app"
 
-cat >"$PKG_WORK/scripts/preinstall" <<'EOF'
+cat >"$PKG_WORK/scripts/preinstall" <<EOF
 #!/bin/sh
 set -eu
+minimum=${SOH_DEPLOYMENT_TARGET%%.*}
+intel_minimum=${intel_min%%.*}
+EOF
+cat >>"$PKG_WORK/scripts/preinstall" <<'EOF'
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" != 1 ]; then
+  minimum=$intel_minimum
+fi
+version="$(sw_vers -productVersion)"
+if [ "${version%%.*}" -lt "$minimum" ]; then
+  echo "Soh requires macOS $minimum or later on this Mac" >&2
+  exit 1
+fi
 # Stop any running Soh input method process and wait briefly for its
 # synchronous SIGTERM personal-learning flush before replacing the bundle.
 pkill -x Soh 2>/dev/null || true
@@ -447,7 +459,7 @@ cat >"$PKG_WORK/resources/ja.lproj/welcome.html" <<EOF
   <li><strong>完全オンデバイス（通信 0 バイト）：</strong>入力内容やテレメトリの外部送信は一切なく、画面収録・アクセシビリティ権限も不要です。</li>
   <li><strong>文脈を読む高速変換：</strong>毎打鍵 1 ms 未満・変換約 12〜20 ms で直前の文脈に沿った自然な候補を選び、誤学習で普段の変換を壊しません。</li>
   <li><strong>インストール先：</strong><code>/Library/Input Methods/Soh.app</code></li>
-  <li><strong>動作環境：</strong>macOS ${SOH_DEPLOYMENT_TARGET} 以降（Apple Silicon / Intel）</li>
+  <li><strong>動作環境：</strong>macOS ${SOH_DEPLOYMENT_TARGET} 以降（Apple Silicon）、macOS ${intel_min} 以降（Intel）</li>
 </ul>
 </body></html>
 EOF
