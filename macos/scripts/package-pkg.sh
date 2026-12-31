@@ -95,6 +95,13 @@ if [ -f "$SOH_LM_SOURCE" ] && [ -z "$(notice_files "$SOH_LM_NOTICES")" ]; then
   die "language model $SOH_LM_SOURCE has no notices in $SOH_LM_NOTICES"
 fi
 
+# Some standalone Command Line Tools only ship arm64 Swift back-deployment libraries.
+intel_min="${SOH_INTEL_MIN:-$SOH_DEPLOYMENT_TARGET}"
+case "$intel_min" in
+  "$SOH_DEPLOYMENT_TARGET"|14.0) ;;
+  *) die "unsupported Intel deployment target: $intel_min" ;;
+esac
+echo "Minimum macOS: arm64 $SOH_DEPLOYMENT_TARGET, x86_64 $intel_min"
 export MACOSX_DEPLOYMENT_TARGET="$SOH_DEPLOYMENT_TARGET"
 mkdir -p "$REL_OUT"
 core_lib="$REL_OUT/libsoh_ffi.a"
@@ -109,10 +116,12 @@ lipo -create "${archives[@]}" -output "$core_lib"
 
 # Only shipped binaries need both slices. Artwork tools run on the build host.
 compile_universal() {
-  local output="$1" arch
+  local output="$1" arch minimum
   shift
   for arch in arm64 x86_64; do
-    xcrun swiftc -sdk "$sdk" -target "$arch-apple-macosx$SOH_DEPLOYMENT_TARGET" \
+    minimum="$SOH_DEPLOYMENT_TARGET"
+    if [ "$arch" = x86_64 ]; then minimum="$intel_min"; fi
+    xcrun swiftc -sdk "$sdk" -target "$arch-apple-macosx$minimum" \
       -swift-version 6 -O "$@" -o "$output.$arch"
   done
   lipo -create "$output.arm64" "$output.x86_64" -output "$output"
@@ -268,6 +277,11 @@ cp "$SOH_ROOT/THIRD_PARTY_NOTICES.md" "$contents/Resources/legal/THIRD_PARTY_NOT
 # cleanly without writing ._* sidecars; we verify zero extracted ._* files below.
 xattr -cr "$REL_APP"
 
+for plist in "$contents/Info.plist" "$SETUP_CONTENTS/Info.plist"; do
+  plutil -replace LSMinimumSystemVersionByArchitecture -json \
+    "{\"arm64\":\"$SOH_DEPLOYMENT_TARGET\",\"x86_64\":\"$intel_min\"}" "$plist"
+done
+
 echo "== sign app bundle ($sign_app)"
 if [ "$sign_app" = "-" ]; then
   codesign --force --sign - --identifier "${REL_BUNDLE_ID}.sohimctl" --timestamp=none "$contents/Resources/sohimctl"
@@ -417,7 +431,7 @@ cat >"$PKG_WORK/resources/en.lproj/welcome.html" <<EOF
   <li><strong>100% On-Device Privacy:</strong> Zero network calls, zero telemetry, and no screen-capture or Accessibility permissions required.</li>
   <li><strong>Context-Aware &amp; Fast:</strong> Sub-millisecond keystroke response (&lt; 1 ms) and ~12&ndash;20 ms contextual conversion with pollution-free personal learning.</li>
   <li><strong>Install Location:</strong> <code>/Library/Input Methods/Soh.app</code></li>
-  <li><strong>System Requirements:</strong> macOS ${SOH_DEPLOYMENT_TARGET} or later (Apple Silicon / Intel)</li>
+  <li><strong>System Requirements:</strong> macOS ${SOH_DEPLOYMENT_TARGET} or later (Apple Silicon), macOS ${intel_min}+ (Intel)</li>
 </ul>
 </body></html>
 EOF

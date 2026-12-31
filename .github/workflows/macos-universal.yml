@@ -1,5 +1,7 @@
 name: macOS Universal build
 on:
+  push:
+    branches: [codex/27-macos-universal]
   workflow_dispatch:
 concurrency:
   group: soh-universal-${{ github.ref }}
@@ -19,7 +21,19 @@ jobs:
         run: |
           echo "$HOME/.cargo/bin:/opt/homebrew/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+          for developer in /Applications/Xcode*.app/Contents/Developer; do
+            if [ -x "$developer/usr/bin/xcodebuild" ]; then
+              export DEVELOPER_DIR="$developer"
+              echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+              break
+            fi
+          done
           xcrun swiftc --version
+          compat="$(dirname "$(xcrun -f swiftc)")/../lib/swift/macosx/libswiftCompatibility56.a"
+          if ! lipo -archs "$compat" | grep -qw x86_64; then
+            echo "::warning::No Intel back-deployment libraries. Preview requires macOS 14 on Intel."
+            echo "SOH_INTEL_MIN=14.0" >> "$GITHUB_ENV"
+          fi
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Build resources
         run: |
