@@ -289,7 +289,10 @@ plutil -lint "$SETUP_CONTENTS/Resources/en.lproj/InfoPlist.strings"
 plutil -lint "$SETUP_CONTENTS/Resources/ja.lproj/InfoPlist.strings"
 [ -s "$contents/Resources/Soh.icns" ] || die "missing Soh.icns"
 for check_bin in "$contents/MacOS/$REL_APP_NAME" "$SETUP_CONTENTS/MacOS/SohSetup" "$contents/Resources/sohimctl"; do
-  lipo -verify_arch arm64 x86_64 "$check_bin" || die "missing slice: $check_bin"
+  case "$(lipo -archs "$check_bin")" in
+    "arm64 x86_64"|"x86_64 arm64") ;;
+    *) die "expected arm64 and x86_64: $check_bin" ;;
+  esac
   lipo -info "$check_bin"
   for arch in arm64 x86_64; do
     libs="$(otool -arch "$arch" -L "$check_bin" | tail -n +2 | awk '{ print $1 }')"

@@ -3,6 +3,9 @@ on:
   push:
     branches: [codex/27-macos-universal]
   workflow_dispatch:
+concurrency:
+  group: soh-universal-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

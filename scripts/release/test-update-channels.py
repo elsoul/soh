@@ -122,6 +122,8 @@ class UpdateChannelTests(unittest.TestCase):
             macos_pkg_sha256=pkg_sha,
             windows_exe_sha256=exe_sha,
         )
+        self.assertEqual(manifest["platforms"]["macos-x86_64"], manifest["platforms"]["macos-arm64"])
+        self.assertTrue(manifest["platforms"]["macos-x86_64"]["artifact"].endswith("-universal.pkg"))
         self.assertEqual(manifest["platforms"]["macos-arm64"]["team_id"], "WQKVF95A8W")
         self.assertTrue(manifest["platforms"]["macos-arm64"]["zero_network_binary_gate"])
 
