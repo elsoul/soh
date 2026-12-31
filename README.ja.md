@@ -78,7 +78,16 @@
 ./macos/scripts/install.sh
 ```
 
-導入後、**システム設定 → キーボード → テキスト入力 → 入力ソース → 編集… → + → 日本語** から **`Soh` と `Soh 英数` の両方** を追加してください。配布用パッケージ（`target/packages/Soh-0.8.3-arm64.{pkg,dmg}`）は `./macos/scripts/package-pkg.sh && ./macos/scripts/package-dmg.sh` で生成できます。
+導入後、**システム設定 → キーボード → テキスト入力 → 入力ソース → 編集… → + → 日本語** から **`Soh` と `Soh 英数` の両方** を追加してください。
+公開済みの v0.8.3 は Apple Silicon 専用です。ソースからは Apple Silicon 搭載 Mac で Intel Mac と Apple Silicon の両方に対応する配布物（macOS 12 以降、`target/packages/Soh-<version>-universal.{pkg,dmg}`）を生成できます。
+
+```bash
+# macOS 12 対応にはフル版 Xcode を使用します。Intel 互換ライブラリを含まない
+# Command Line Tools では export SOH_INTEL_MIN=14.0 で Intel 版のみ 14 以降になります。
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./macos/scripts/package-pkg.sh
+./macos/scripts/package-dmg.sh
+```
 
 #### Linux（Ubuntu 26.04 / IBus）
 

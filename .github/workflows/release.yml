@@ -58,6 +58,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Determine version
         id: ver
@@ -89,8 +91,8 @@ jobs:
           ./scripts/check-module-budgets.sh
           VECLIB_MAXIMUM_THREADS=1 cargo test --release --workspace -- --test-threads=1
 
-          PKG="target/packages/Soh-${SOH_REL_VERSION}-arm64.pkg"
-          DMG="target/packages/Soh-${SOH_REL_VERSION}-arm64.dmg"
+          PKG="target/packages/Soh-${SOH_REL_VERSION}-universal.pkg"
+          DMG="target/packages/Soh-${SOH_REL_VERSION}-universal.dmg"
 
           if [ -n "${APPLE_CERT_P12_BASE64:-}" ] && [ -n "${APPLE_CERT_PASSWORD:-}" ] && \
              [ -n "${APPLE_SIGN_APP_IDENTITY:-}" ] && [ -n "${APPLE_SIGN_PKG_IDENTITY:-}" ]; then
@@ -166,10 +168,10 @@ jobs:
         with:
           name: macos-pkg
           path: |
-            target/packages/Soh-*-arm64.dmg
-            target/packages/Soh-*-arm64.dmg.sha256
-            target/packages/Soh-*-arm64.pkg
-            target/packages/Soh-*-arm64.pkg.sha256
+            target/packages/Soh-*-universal.dmg
+            target/packages/Soh-*-universal.dmg.sha256
+            target/packages/Soh-*-universal.pkg
+            target/packages/Soh-*-universal.pkg.sha256
 
   ubuntu-deb:
     if: github.event_name != 'workflow_dispatch' || !inputs.publish_windows_only

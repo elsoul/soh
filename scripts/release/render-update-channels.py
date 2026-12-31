@@ -54,7 +54,7 @@ def render_homebrew_cask(version: str, pkg_sha256: str, repo: str = DEFAULT_REPO
   version "{version}"
   sha256 "{pkg_sha256}"
 
-  url "https://github.com/{repo}/releases/download/v#{{version}}/Soh-#{{version}}-arm64.pkg",
+  url "https://github.com/{repo}/releases/download/v#{{version}}/Soh-#{{version}}-universal.pkg",
       verified: "github.com/{repo}/"
   name "Soh"
   desc "Local-first, zero-network Japanese input method powered by an on-device LM"
@@ -65,10 +65,9 @@ def render_homebrew_cask(version: str, pkg_sha256: str, repo: str = DEFAULT_REPO
     strategy :github_latest
   end
 
-  depends_on arch: :arm64
   depends_on macos: ">= :monterey"
 
-  pkg "Soh-#{{version}}-arm64.pkg"
+  pkg "Soh-#{{version}}-universal.pkg"
 
   # Normal upgrades (`brew upgrade --cask soh`) run preinstall/postinstall in-place,
   # flushing and preserving ~/Library/Application Support/Soh personal learning.
@@ -183,8 +182,8 @@ def build_release_manifest(
     base = f"https://github.com/{repo}/releases/download/v{version}"
     platforms: dict[str, object] = {
         "macos-arm64": {
-            "artifact": f"Soh-{version}-arm64.pkg",
-            "url": f"{base}/Soh-{version}-arm64.pkg",
+            "artifact": f"Soh-{version}-universal.pkg",
+            "url": f"{base}/Soh-{version}-universal.pkg",
             "sha256": validate_sha256(macos_pkg_sha256, "macOS .pkg"),
             "bundle_id": APPLE_BUNDLE_ID,
             "team_id": APPLE_TEAM_ID,
@@ -192,14 +191,16 @@ def build_release_manifest(
             "zero_network_binary_gate": True,
         }
     }
+    platforms["macos-x86_64"] = platforms["macos-arm64"]
     if macos_dmg_sha256:
         platforms["macos-arm64-dmg"] = {
-            "artifact": f"Soh-{version}-arm64.dmg",
-            "url": f"{base}/Soh-{version}-arm64.dmg",
+            "artifact": f"Soh-{version}-universal.dmg",
+            "url": f"{base}/Soh-{version}-universal.dmg",
             "sha256": validate_sha256(macos_dmg_sha256, "macOS .dmg"),
             "team_id": APPLE_TEAM_ID,
             "notarized": True,
         }
+        platforms["macos-x86_64-dmg"] = platforms["macos-arm64-dmg"]
     if linux_deb_sha256:
         platforms["linux-amd64"] = {
             "artifact": f"soh-ibus_{version}_amd64.deb",
@@ -239,8 +240,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--version", required=True, help="Release version without leading v (e.g. 0.4.0)")
     ap.add_argument("--repo", default=DEFAULT_REPO, help="GitHub owner/repo (default: elsoul/soh)")
-    ap.add_argument("--macos-pkg-sha256", required=True, help="SHA-256 of Soh-<ver>-arm64.pkg")
-    ap.add_argument("--macos-dmg-sha256", default=None, help="Optional SHA-256 of Soh-<ver>-arm64.dmg")
+    ap.add_argument("--macos-pkg-sha256", required=True, help="SHA-256 of Soh-<ver>-universal.pkg")
+    ap.add_argument("--macos-dmg-sha256", default=None, help="Optional SHA-256 of Soh-<ver>-universal.dmg")
     ap.add_argument("--linux-deb-sha256", default=None, help="Optional SHA-256 of soh-ibus_<ver>_amd64.deb")
     ap.add_argument("--windows-exe-sha256", default=None, help="Optional SHA-256 of Soh-<ver>-x64-setup.exe")
     ap.add_argument(

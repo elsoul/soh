@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cryptographically verified, fail-closed updater CLI for Soh (macOS arm64 & Ubuntu amd64).
+# Cryptographically verified, fail-closed updater CLI for Soh (macOS universal & Ubuntu amd64).
 #
 # Architectural guarantee:
 #   - Standalone user-invoked tool; NEVER linked into or auto-spawned by Soh.app or ibus-engine-soh.
@@ -144,8 +144,17 @@ if [ -z "$PKG_FILE" ]; then
   esac
 
   if [ "$OS" = "Darwin" ]; then
-    [ "$ARCH" = "arm64" ] || die "prebuilt macOS packages require Apple Silicon (arm64); detected $ARCH"
-    ASSET="Soh-${VERSION}-arm64.pkg"
+    case "$ARCH" in
+      arm64|x86_64) ;;
+      *) die "unsupported macOS architecture: $ARCH" ;;
+    esac
+    # Published releases through 0.8.3 only contain an arm64 installer.
+    case "$VERSION" in
+      0.[0-7].*|0.8.[0-3])
+        [ "$ARCH" = arm64 ] || die "v$VERSION requires Apple Silicon"
+        ASSET="Soh-${VERSION}-arm64.pkg" ;;
+      *) ASSET="Soh-${VERSION}-universal.pkg" ;;
+    esac
   elif [ "$OS" = "Linux" ]; then
     [ "$ARCH" = "x86_64" ] || die "prebuilt Ubuntu packages require x86_64; detected $ARCH"
     ASSET="soh-ibus_${VERSION}_amd64.deb"
@@ -233,16 +242,23 @@ if [ "$OS" = "Darwin" ]; then
     "$APP_BUNDLE/Contents/Helpers/Soh Setup.app/Contents/MacOS/SohSetup" \
     "$APP_BUNDLE/Contents/Resources/sohimctl"; do
     [ -f "$check_bin" ] || die "missing expected binary in payload: $check_bin"
-    libs="$(otool -L "$check_bin" | tail -n +2 | awk '{ print $1 }')"
-    bad_libs="$(echo "$libs" | grep -v -E '^(/usr/lib/|/System/Library/Frameworks/)' || true)"
-    [ -z "$bad_libs" ] || die "non-system libraries linked in $check_bin: $bad_libs"
-    net_libs="$(echo "$libs" | grep -i -E 'CFNetwork|Network\.framework|libnetwork|libcurl|WebKit|libresolv|MultipeerConnectivity' || true)"
-    [ -z "$net_libs" ] || die "AIR-GAP VIOLATION: networking libraries linked in $check_bin: $net_libs"
-    imports="$(nm -u "$check_bin" | awk '{ print $NF }')"
-    net_syms="$(echo "$imports" | grep -E '^_(socket|connect|bind|listen|accept|send|sendto|sendmsg|recv|recvfrom|recvmsg|getaddrinfo|gethostbyname|getnameinfo|res_[a-z_0-9]+|nw_[a-z_0-9]+|CFSocket[A-Za-z]*|CFStream[A-Za-z]*|CFHost[A-Za-z]*|CFHTTP[A-Za-z]*|CFURLConnection[A-Za-z]*|curl_[a-z_]+)$|NSURLSession|NSURLConnection|NSStream|NSNetService|NWConnection|URLSession' || true)"
-    [ -z "$net_syms" ] || die "AIR-GAP VIOLATION: networking symbols imported in $check_bin: $net_syms"
-    cap_syms="$(echo "$imports" | grep -E 'CGWindowListCreateImage|CGDisplayCreateImage|CGDisplayStream|SCStream|SCShareableContent|SCScreenshot|AXUIElement|AXIsProcessTrusted|AXObserver|CGEventTap|CGEventPost|IOHIDManager|CGRequestScreenCaptureAccess|CGPreflightScreenCaptureAccess' || true)"
-    [ -z "$cap_syms" ] || die "PRIVACY VIOLATION: capture/Accessibility symbols imported in $check_bin: $cap_syms"
+    slices="$(lipo -archs "$check_bin")"
+    case " $slices " in
+      *" $ARCH "*) ;;
+      *) die "missing $ARCH slice: $check_bin" ;;
+    esac
+    for arch in $slices; do
+      libs="$(otool -arch "$arch" -L "$check_bin" | tail -n +2 | awk '{ print $1 }')"
+      bad_libs="$(echo "$libs" | grep -v -E '^(/usr/lib/|/System/Library/Frameworks/)' || true)"
+      [ -z "$bad_libs" ] || die "non-system libraries linked in $check_bin: $bad_libs"
+      net_libs="$(echo "$libs" | grep -i -E 'CFNetwork|Network\.framework|libnetwork|libcurl|WebKit|libresolv|MultipeerConnectivity' || true)"
+      [ -z "$net_libs" ] || die "AIR-GAP VIOLATION: networking libraries linked in $check_bin: $net_libs"
+      imports="$(nm -arch "$arch" -u "$check_bin" | awk '{ print $NF }')"
+      net_syms="$(echo "$imports" | grep -E '^_(socket|connect|bind|listen|accept|send|sendto|sendmsg|recv|recvfrom|recvmsg|getaddrinfo|gethostbyname|getnameinfo|res_[a-z_0-9]+|nw_[a-z_0-9]+|CFSocket[A-Za-z]*|CFStream[A-Za-z]*|CFHost[A-Za-z]*|CFHTTP[A-Za-z]*|CFURLConnection[A-Za-z]*|curl_[a-z_]+)$|NSURLSession|NSURLConnection|NSStream|NSNetService|NWConnection|URLSession' || true)"
+      [ -z "$net_syms" ] || die "AIR-GAP VIOLATION: networking symbols imported in $check_bin: $net_syms"
+      cap_syms="$(echo "$imports" | grep -E 'CGWindowListCreateImage|CGDisplayCreateImage|CGDisplayStream|SCStream|SCShareableContent|SCScreenshot|AXUIElement|AXIsProcessTrusted|AXObserver|CGEventTap|CGEventPost|IOHIDManager|CGRequestScreenCaptureAccess|CGPreflightScreenCaptureAccess' || true)"
+      [ -z "$cap_syms" ] || die "PRIVACY VIOLATION: capture/Accessibility symbols imported in $check_bin: $cap_syms"
+    done
   done
   echo "== [Gate 3 PASS] Binary Air-Gap Audit on Soh v${NEW_VER}: 0 network libs, 0 socket/HTTP symbols, 0 capture symbols"
 

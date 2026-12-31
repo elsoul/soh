@@ -120,8 +120,14 @@ class UpdateChannelTests(unittest.TestCase):
         manifest = render_mod.build_release_manifest(
             "0.4.0",
             macos_pkg_sha256=pkg_sha,
+            macos_dmg_sha256=pkg_sha,
             windows_exe_sha256=exe_sha,
         )
+        self.assertNotIn("depends_on arch:", cask1)
+        self.assertIn("-universal.pkg", cask1)
+        self.assertEqual(manifest["platforms"]["macos-x86_64-dmg"], manifest["platforms"]["macos-arm64-dmg"])
+        self.assertEqual(manifest["platforms"]["macos-x86_64"], manifest["platforms"]["macos-arm64"])
+        self.assertTrue(manifest["platforms"]["macos-x86_64"]["artifact"].endswith("-universal.pkg"))
         self.assertEqual(manifest["platforms"]["macos-arm64"]["team_id"], "WQKVF95A8W")
         self.assertTrue(manifest["platforms"]["macos-arm64"]["zero_network_binary_gate"])
 

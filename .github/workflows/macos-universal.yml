@@ -1,0 +1,53 @@
+name: macOS Universal build
+on:
+  workflow_dispatch:
+concurrency:
+  group: soh-universal-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.repository == 'elsoul/soh'
+    runs-on: [self-hosted, macOS, ARM64, macmini]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain
+        run: |
+          echo "$HOME/.cargo/bin:/opt/homebrew/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+          for developer in /Applications/Xcode*.app/Contents/Developer; do
+            if [ -x "$developer/usr/bin/xcodebuild" ]; then
+              export DEVELOPER_DIR="$developer"
+              echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+          xcrun swiftc --version
+          compat="$(dirname "$(xcrun -f swiftc)")/../lib/swift/macosx/libswiftCompatibility56.a"
+          if ! lipo -archs "$compat" | grep -qw x86_64; then
+            echo "::warning::No Intel back-deployment libraries. Preview requires macOS 14 on Intel."
+            echo "SOH_INTEL_MIN=14.0" >> "$GITHUB_ENV"
+          fi
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build resources
+        run: |
+          ./scripts/fetch-dictionary.sh
+          ./scripts/build-dictionary.sh
+          ./scripts/build-lm.sh --fetch
+      - name: Package and verify both slices
+        run: |
+          python3 scripts/release/test-update-channels.py
+          ./macos/scripts/package-pkg.sh
+          ./macos/scripts/package-dmg.sh
+          cd target/packages
+          shasum -a 256 -c Soh-*-universal.*.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Soh-universal-preview
+          path: target/packages/Soh-*-universal.*
+          if-no-files-found: error
+          retention-days: 7
