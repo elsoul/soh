@@ -148,7 +148,13 @@ if [ -z "$PKG_FILE" ]; then
       arm64|x86_64) ;;
       *) die "unsupported macOS architecture: $ARCH" ;;
     esac
-    ASSET="Soh-${VERSION}-universal.pkg"
+    # Published releases through 0.8.3 only contain an arm64 installer.
+    case "$VERSION" in
+      0.[0-7].*|0.8.[0-3])
+        [ "$ARCH" = arm64 ] || die "v$VERSION requires Apple Silicon"
+        ASSET="Soh-${VERSION}-arm64.pkg" ;;
+      *) ASSET="Soh-${VERSION}-universal.pkg" ;;
+    esac
   elif [ "$OS" = "Linux" ]; then
     [ "$ARCH" = "x86_64" ] || die "prebuilt Ubuntu packages require x86_64; detected $ARCH"
     ASSET="soh-ibus_${VERSION}_amd64.deb"

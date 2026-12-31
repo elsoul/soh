@@ -81,9 +81,12 @@ Double-clicking **`Install Soh.pkg`** inside `Soh-0.8.3-arm64.dmg` installs `/Li
 Then enable **both `Soh` and `Soh 英数`** in **System Settings → Keyboard → Text Input → Input Sources → Edit… → + → Japanese**.  
 > **Tip:** Using **`Soh 英数`** for alphanumeric input (instead of switching out to macOS `ABC`) keeps your preceding English/code tokens in Soh's ephemeral 192-character paragraph buffer, improving conversion accuracy on the Japanese phrase immediately following English text.
 
-**Build distributable installers (`target/packages/Soh-0.8.3-arm64.{pkg,dmg}`):**
+**Build universal installers on Apple silicon (`target/packages/Soh-<version>-universal.{pkg,dmg}`)**
+
+The source build packages the IME, setup app and control tool for Intel and Apple silicon (macOS 12+). The published v0.8.3 installers above remain arm64-only.
 
 ```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ./macos/scripts/package-pkg.sh
 ./macos/scripts/package-dmg.sh
 ```

@@ -1,7 +1,5 @@
 name: macOS Universal build
 on:
-  push:
-    branches: [codex/27-macos-universal]
   workflow_dispatch:
 concurrency:
   group: soh-universal-${{ github.ref }}
